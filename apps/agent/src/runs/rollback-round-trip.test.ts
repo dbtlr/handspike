@@ -1,6 +1,9 @@
 import { chmodSync, cpSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import type { Formula } from '@handspike/engine/formula/formula.js';
+import { builtInFormulas } from '@handspike/engine/formulas/index.js';
+import { procedureStep } from '@handspike/engine/formulas/procedures.js';
 import { writeCheckout } from '@handspike/hub/src/apply/fixture.js';
 import { attemptToContinue, stepsInPlace } from '@handspike/hub/src/database/attempts.js';
 import { procedureStore } from '@handspike/hub/src/database/procedures.js';
@@ -15,13 +18,17 @@ import { startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 // A rollback between the real Hub and the real Agent: docs/procedures.md, "When a failed step rolls
 // back", on one Node with real Bash in a scratch home.
 
-async function fixture(text: string, sudo?: string) {
+async function fixture(text: string, sudo?: string, formulas?: ReadonlyMap<string, Formula>) {
   const checkout = writeCheckout({
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
     'fleet/procedures/update.yaml': text,
   });
   const scratch = makeScratchDirectory('agent-rollback');
-  const trip = await startRoundTrip(scratch, { fleet: checkout, sudo });
+  const trip = await startRoundTrip(scratch, {
+    fleet: checkout,
+    sudo,
+    ...(formulas && { formulas }),
+  });
   onTestFinished(async () => stopRoundTrip(trip));
   const { hub } = trip;
   const { database } = hub;
@@ -218,6 +225,52 @@ test('a root step that may still run past its limit starts no rollback', async (
   expect(exists('downs')).toBe(false);
   expect(stepsInPlace(database, run)).toMatchObject([{ step: 'migrate', unknown: 'apply' }]);
 }, 30_000);
+
+// The built-in formulas, with the outer limit of a procedure step's launcher passing first, as it can
+// behind a slow sudo.
+const stepFormula = builtInFormulas.get(procedureStep.name)!;
+const cutLaunchers = new Map(builtInFormulas).set(procedureStep.name, {
+  ...stepFormula,
+  apply: async (ctx, ...rest) => {
+    const { executor } = ctx;
+    const run: typeof executor.run = async (program, args, options) =>
+      executor.run(program, args, {
+        ...options,
+        ...(args.at(-1)?.startsWith('echo half') && !args.includes('-n') && { timeoutMs: 1000 }),
+      });
+    return stepFormula.apply({ ...ctx, executor: { ...executor, run } }, ...rest);
+  },
+});
+
+test.each(['user', 'root'])(
+  'a %s step whose launcher the outer limit ended starts no rollback and no other step',
+  async (elevation) => {
+    const { database, exists, start } = await fixture(
+      `inputs: [version]
+stages:
+  - name: server
+    on: {node: node-a}
+    steps:
+      - name: migrate
+        elevation: ${elevation}
+        apply: echo half > data; sleep 20
+        down: echo down >> downs
+      - {name: next, apply: touch next}
+`,
+      scriptedSudo(false),
+      cutLaunchers,
+    );
+    const run = await start();
+    const store = procedureStore(database);
+    await until(() => store.get(run)?.state === 'stopped', 'the procedure stops');
+    expect(store.get(run)?.reason).toMatch(
+      /outcome of action migrate on node-a is unknown: .*may still run.*Check node-a/u,
+    );
+    expect(store.rollbackUnder(run)).toBeUndefined();
+    expect(['downs', 'next'].filter(exists)).toEqual([]);
+  },
+  30_000,
+);
 
 test('a user step whose launcher was killed starts no rollback', async () => {
   const { database, exists, start } = await fixture(`inputs: [version]

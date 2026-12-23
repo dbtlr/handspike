@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 
+import type { CredentialHash } from '@handspike/api/credential.js';
 import type { DriftSnapshot } from '@handspike/api/drift.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { canonicalJson } from '@handspike/api/json.js';
@@ -14,6 +15,7 @@ import {
   recordOccurrence,
 } from './activity.js';
 import { takeUpHold } from './network-hold.js';
+import { pairingOf } from './pairing.js';
 import { runFolder } from './runs.js';
 import { readJsonObject } from './stores.js';
 
@@ -29,9 +31,15 @@ export const allowedClockSkew = 5 * 60 * 1000;
 
 /**
  * Records `report` from `node` and returns the answer: the last entry the Hub holds from the
- * report's log, `recorded`, or a `log_conflict` when the Agent's log and the Hub's have forked.
+ * report's log, `recorded`, or a `log_conflict` when the Agent's log and the Hub's have forked. With
+ * `agent`, the hash of the credential the report came with, it records nothing and answers `unpaired`
+ * once that credential is not the Node's: its pairing can end while the report uploads.
  */
-export type RecordReport = (node: NodeIdentity, report: Report) => ReportAnswer;
+export type RecordReport = {
+  (node: NodeIdentity, report: Report): ReportAnswer;
+  (node: NodeIdentity, report: Report, agent: CredentialHash): ReportAnswer | Unpaired;
+};
+export type Unpaired = { readonly outcome: 'unpaired' };
 
 type LogRow = { log: string };
 type EntryRow = { sequence: number; digest: string | null };
@@ -133,6 +141,7 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
     [string]
   >('SELECT thing, outcome, heard_at FROM node_drift_thing WHERE node = ?');
   const clearDriftThings = database.query('DELETE FROM node_drift_thing WHERE node = ?');
+  const clearDrift = database.query('DELETE FROM node_drift WHERE node = ?');
   const writeDrift = database.query(
     `INSERT INTO node_drift (node, heard_at, checked_at, omitted, retired_omitted) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (node) DO UPDATE SET
@@ -232,6 +241,11 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
       insertGap.run(node, at, previous, last?.sequence ?? null, identity, createdAt, originText);
     }
     writeState.run(node, identity, null, '{}');
+    // Drift says how things on the Node departed from what the Agent of the earlier log had reached. A
+    // machine paired in place of another starts with none, and an Agent that goes on reports its own.
+    clearDriftThings.run(node);
+    clearRetiredThings.run(node);
+    clearDrift.run(node);
     // The Node left every other log, so a run accepted under one that the Hub does not hold as
     // ended is lost.
     runs.loseLeftRuns(node, at);
@@ -362,11 +376,25 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
     return answer(node, report, outcome);
   });
 
-  return (node, report) => {
+  const recordFrom = database.transaction(
+    (node: NodeIdentity, report: Report, agent: CredentialHash): ReportAnswer | Unpaired =>
+      pairingOf(database, node) === agent ? record(node, report) : { outcome: 'unpaired' },
+  );
+
+  function recordReport(node: NodeIdentity, report: Report): ReportAnswer;
+  function recordReport(
+    node: NodeIdentity,
+    report: Report,
+    agent: CredentialHash,
+  ): ReportAnswer | Unpaired;
+  function recordReport(node: NodeIdentity, report: Report, agent?: CredentialHash) {
     const broken = verifyChain(report.after?.digest, report.entries);
     if (broken !== undefined) {
       throw new RangeError(`Entry ${broken} of the report does not chain to the one before it.`);
     }
-    return record.immediate(node, report);
-  };
+    return agent === undefined
+      ? record.immediate(node, report)
+      : recordFrom.immediate(node, report, agent);
+  }
+  return recordReport;
 }

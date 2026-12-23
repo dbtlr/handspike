@@ -179,11 +179,11 @@ const serve = (forCheckout: string | undefined): Server<undefined> => {
     },
     requests: {
       ...requests,
-      apply: async (node: NodeIdentity, body: string) => {
+      apply: async (node: NodeIdentity, body: string, accepted: () => boolean) => {
         const before = beforeApply;
         beforeApply = undefined;
         await before?.();
-        return requests.apply(node, body);
+        return requests.apply(node, body, accepted);
       },
       run: (node: NodeIdentity, run: string) => {
         if (failedRunReads > 0) {

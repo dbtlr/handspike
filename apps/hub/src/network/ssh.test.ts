@@ -71,7 +71,9 @@ test('an incomplete adoption holds the network change and its dependents before 
     'layers/base/scripts.yaml': `route: {changesNetwork: true, check: 'false', apply: 'true', outputs: [addr]}
 later: {check: 'true', apply: 'true', inputs: {IP: {step: route, output: addr}}}`,
   });
-  nodeReporter(database, node).report({ formulas: [{ name: 'scripts.step', version: 2 }] });
+  nodeReporter(database, node, () => at).report({
+    formulas: [{ name: 'scripts.step', version: 2 }],
+  });
   const result = await planNode({ checkout, database, now: () => at }, node, 'operator', {});
   if (result.kind !== 'planned') {
     throw new Error(JSON.stringify(result));
@@ -108,7 +110,9 @@ test('the access identity choice is local and holds the barrier and its dependen
 later: {check: 'true',apply: 'true',inputs: {IP: {step: route, output: addr}}}
 other: {check: 'true',apply: 'true'}`,
   });
-  nodeReporter(database, node).report({ formulas: [{ name: 'scripts.step', version: 2 }] });
+  nodeReporter(database, node, () => at).report({
+    formulas: [{ name: 'scripts.step', version: 2 }],
+  });
   const plan = async (identity: boolean) => {
     const result = await planNode({ checkout, database, now }, node, 'operator', { identity });
     if (result.kind !== 'planned') {

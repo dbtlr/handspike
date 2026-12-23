@@ -98,7 +98,7 @@ test('a Node the Hub cannot plan for shows its declarations, and a warning that 
   });
   expect(planned.stages[0]?.nodes[1]?.listed?.[0]).not.toHaveProperty('changes');
   expect(planned.warnings).toContainEqual(
-    expect.stringMatching(/^node-b: .*cannot preview.*stage clients.*never reported/u),
+    expect.stringMatching(/^node-b: .*cannot preview.*stage clients.*not reported since/u),
   );
   expect(describeProcedurePlan(planned).join('\n')).toMatch(
     /node-b\n {4}file ~\/tool \(.*\): not previewed/u,

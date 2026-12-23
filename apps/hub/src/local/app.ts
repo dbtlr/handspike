@@ -12,7 +12,11 @@ import { z } from 'zod';
 
 import type { InventoryRefreshAnswer } from '../inventory/refresh.js';
 import type { Recovery } from '../network/recovery.js';
-import { rollbackRequestSchema, startRequestSchema } from '../procedures/start.js';
+import {
+  machineChoicesOf,
+  rollbackRequestSchema,
+  startRequestSchema,
+} from '../procedures/start.js';
 import type { RollbackRequest, StartAnswer, StartRequest } from '../procedures/start.js';
 import type { OperatorRequests } from '../requests/requests.js';
 import type { OperatorUpdateAnswer } from '../update/operator.js';
@@ -159,11 +163,12 @@ export function localApp(settings: LocalAppSettings): Hono {
     forProcedure(
       'the procedure',
       startRequestSchema,
-      async (procedure, { digest, from, inputs, onFailure }) =>
+      async (procedure, { digest, from, inputs, machines, onFailure }) =>
         settings.startProcedure({
           digest,
           from,
           inputs: new Map(Object.entries(inputs)),
+          machines: machineChoicesOf(machines),
           onFailure,
           procedure,
         }),
@@ -172,8 +177,12 @@ export function localApp(settings: LocalAppSettings): Hono {
   app.post(
     localRollbackRoute,
     limited,
-    forProcedure('the rollback of', rollbackRequestSchema, async (procedure, { digest }) =>
-      settings.startRollback({ digest, procedure }),
+    forProcedure('the rollback of', rollbackRequestSchema, async (procedure, body) =>
+      settings.startRollback({
+        digest: body.digest,
+        machines: machineChoicesOf(body.machines),
+        procedure,
+      }),
     ),
   );
   if (settings.verify) {

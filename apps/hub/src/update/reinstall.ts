@@ -38,6 +38,7 @@ import type { HubOperation } from '../database/hub-runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import type { SshRoute } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
+import { provesPairing } from '../network/ssh.js';
 import type { SshAccount, SshConnect, SshConnection } from '../ssh/connection.js';
 import { SshConnectionError } from '../ssh/errors.js';
 import { knownHostsName, pinnedKeys, readKnownHosts } from '../ssh/known-hosts.js';
@@ -48,8 +49,10 @@ import type { Reinstall, ReinstallResult } from './runner.js';
 // adoption without pairing, carried out as a run the Hub carries out itself, with the
 // same formulas: it puts the Agent's and the CLI's binaries at the Hub's version in place, stops the
 // Agent's service, records the step's attempt with the newly placed Agent's `expect-attempt`, and
-// starts the service or leaves it for the next desktop login. The binaries go in place before the
-// service stops, so a failed copy never stops a working Agent. It keeps its own image until it stops.
+// starts the service or leaves it for the next desktop login. A machine that does not prove the Node's
+// current pairing keeps its programs and its Agent as they are, since the route can lead to a machine
+// that was replaced. Connecting can still place the Hub's own executor copy there.
+// The binaries go in place before the service stops, so a failed copy never stops a working Agent. It keeps its own image until it stops.
 // The service keeps the listen address it has: the reinstall reads it from the installed service
 // file on the machine, as `service status` reads it, and names the Agent's default listen address
 // when it can read none. An address that is not loopback, which the Agent refuses, becomes the
@@ -176,6 +179,12 @@ async function reinstallOver(
       : failed(message);
   }
   try {
+    if (!(await provesPairing(context.database, node, connection, account))) {
+      return {
+        detail: `The machine at ${route.address}:${String(route.port)} did not prove the current pairing of ${node}, so the Hub did not replace its programs or touch its Agent.`,
+        kind: 'unreached',
+      };
+    }
     updateStore(context.database).recordTarget(node, connection.target, 'ssh', context.now());
     return await reinstallRun(context, node, attempt, connection, account);
   } finally {

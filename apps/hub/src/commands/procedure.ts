@@ -1,3 +1,4 @@
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { planDigestSchema } from '@handspike/api/requests.js';
 import { failureChoiceSchema, procedureNameSchema } from '@handspike/engine/fleet/procedures.js';
 import { Command, optionSet } from '@loomcli/core';
@@ -15,6 +16,7 @@ import type {
   ProcedureRunResult,
   ProcedureStatusResult,
 } from '../actions/procedure.js';
+import { machineChoiceSchema } from '../database/attempts.js';
 import type { ProcedurePlan } from '../procedures/plan.js';
 import type { RollbackPlan } from '../procedures/rollback-plan.js';
 import { databaseOption } from './database-option.js';
@@ -34,6 +36,29 @@ const inputValue = z.string().transform((given, context) => {
     return z.NEVER;
   }
   return { name: given.slice(0, split), value: given.slice(split + 1) };
+});
+
+const machineOf = z.string().transform((given, context) => {
+  const [node, machine, ...rest] = given.split('=');
+  const parsed = z
+    .object({ machine: machineChoiceSchema, node: nodeIdentitySchema })
+    .safeParse({ machine, node });
+  if (!parsed.success || rest.length > 0) {
+    context.addIssue({ code: 'custom', message: 'Give each machine as node=same or node=new.' });
+    return z.NEVER;
+  }
+  return parsed.data;
+});
+
+/** What an operator says of the Nodes of an attempt, on a plan and on a start alike. */
+const machineOption = optionSet({
+  machine: {
+    description:
+      'For a Node paired again or revoked since the latest attempt worked on it: node-a=same when it is still the same machine, whose work a rollback takes back, or node-a=new when it is another machine or was set up afresh, whose work a rollback leaves alone. Give it once for each such Node, and the same to the plan and the start.',
+    multiple: true,
+    type: 'string',
+    validate: machineOf,
+  },
 });
 
 /** What an operator says of a run, on its plan and on its start alike. */
@@ -65,6 +90,7 @@ export const procedurePlanCommand = new Command('plan', {
 })
   .argument('procedure', procedureArgument)
   .options(requestOptions)
+  .options(machineOption)
   .option('rollback', {
     description:
       'Plan the rollback of the latest attempt, for procedure rollback. The Hub kept its input values, so give no --with, --from or --on-failure.',
@@ -82,12 +108,13 @@ export const procedureRunCommand = new Command('run', {
   .argument('procedure', procedureArgument)
   .option('digest', {
     description:
-      'The digest of the plan you reviewed, with the same inputs, --from and --on-failure.',
+      'The digest of the plan you reviewed, with the same inputs, --from, --on-failure and --machine.',
     required: true,
     type: 'string',
     validate: planDigestSchema,
   })
   .options(requestOptions)
+  .options(machineOption)
   .options(databaseOption)
   .result<ProcedureRunResult>({ views: { json: json() } })
   .action(runProcedure);
@@ -98,11 +125,12 @@ export const procedureRollbackCommand = new Command('rollback', {
 })
   .argument('procedure', procedureArgument)
   .option('digest', {
-    description: 'The digest of the rollback plan you reviewed.',
+    description: 'The digest of the rollback plan you reviewed, with the same --machine.',
     required: true,
     type: 'string',
     validate: planDigestSchema,
   })
+  .options(machineOption)
   .options(databaseOption)
   .result<ProcedureRollbackResult>({ views: { json: json() } })
   .action(rollBackProcedure);

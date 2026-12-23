@@ -12,6 +12,7 @@ import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { pairingOf } from '../database/pairing.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
@@ -124,6 +125,7 @@ function planOf(run: readonly RunOperation[], held: readonly HeldOperation[] = [
     changes: [],
     held,
     node: nodeA,
+    pairing: pairingOf(database, nodeA),
     plannedAt: at(5),
     run: run.map((each) => ({ description: `write ${each.id}`, operation: each })),
   };
@@ -442,6 +444,29 @@ test('a Node whose pairing was revoked gets no push and no mark', async () => {
   expect(result).toEqual({ behind: false, kind: 'not-pushed', refusal: { kind: 'not-paired' } });
   expect(behind()).toBeUndefined();
   expect(calls).toEqual([]);
+});
+
+test('a push whose pairing ends before its answer leaves the next pairing owed nothing', async () => {
+  answers.run = () => {
+    pairForTest(database, nodeA, at(8));
+    return { body: { code: 'too_many_runs' }, status: 503 };
+  };
+  const result = await applyPlan(context(), planOf([operation('files.file:a')]));
+  expect(result).toMatchObject({ behind: false, kind: 'not-pushed' });
+  expect(behind()).toBeUndefined();
+  expect(runStore(database).list(nodeA)).toMatchObject([{ outcome: 'withdrawn' }]);
+});
+
+test('a plan made under an earlier pairing is pushed and recorded under no other', async () => {
+  const plan = planOf([operation('files.file:a')]);
+  pairForTest(database, nodeA, at(8));
+  expect(await applyPlan(context(), plan)).toMatchObject({
+    behind: false,
+    kind: 'not-pushed',
+    refusal: { kind: 'state-moved' },
+  });
+  expect(calls).toEqual([]);
+  expect(runStore(database).list(nodeA)).toEqual([]);
 });
 
 test('an Agent that refuses the push leaves the Node unreached, with the run', async () => {

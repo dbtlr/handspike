@@ -1,6 +1,6 @@
 import { sha256 } from '../capture/files.js';
 import { redactText } from '../capture/redact.js';
-import { OutcomeUnknownError } from '../executor/bounded.js';
+import { OutcomeUnknownError, unknownAtLimit } from '../executor/bounded.js';
 import type { Executor, RunOptions } from '../executor/executor.js';
 import { asRoot, NeedsSudoError, requireSudo } from '../executor/sudo.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
@@ -119,7 +119,8 @@ esac
 `;
 
 // How long the launcher has past the limit to stop a script and say whether it did. Only a launcher
-// that cannot work, or that a sudo in front of it outlives, takes longer.
+// that cannot work, or that a slow sudo in front of it delays, takes longer. It is then told to
+// stop, and nothing says whether it stopped the script, so the outcome is unknown.
 const stopMs = 15_000;
 
 export const failureAdvice =
@@ -183,16 +184,18 @@ export async function parseBash(
       throw new Error(`${action} timed out`);
     }
     const limit = (remainingMs / 1000).toFixed(3);
-    const result = await launchWith([limit, ...args], {
-      timeoutMs: remainingMs + stopMs,
-      ...(root
-        ? {
-            input: Object.entries(env)
-              .map(([key, value]) => `${key}=${value}\0`)
-              .join(''),
-          }
-        : { env }),
-    });
+    const result = await unknownAtLimit(
+      launchWith([limit, ...args], {
+        timeoutMs: remainingMs + stopMs,
+        ...(root
+          ? {
+              input: Object.entries(env)
+                .map(([key, value]) => `${key}=${value}\0`)
+                .join(''),
+            }
+          : { env }),
+      }),
+    );
     if (result?.code === stopped) {
       throw new Error(`${action} timed out at its limit of ${seconds} s, and was stopped`);
     }

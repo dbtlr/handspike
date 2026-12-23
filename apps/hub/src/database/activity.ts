@@ -49,7 +49,14 @@ type Activity = z.infer<typeof evidenceSchema> & {
   node: NodeIdentity;
   source: 'agent' | 'operator' | 'job';
   subject: string;
-  event: ActivityPayload['event'] | Occurrence['event'] | 'working' | 'skipped' | 'planned';
+  event:
+    | ActivityPayload['event']
+    | Occurrence['event']
+    | 'working'
+    | 'skipped'
+    | 'planned'
+    | 'replaced'
+    | 'revoked';
   occurredAt: string;
   recordedAt: string;
 };
@@ -337,6 +344,25 @@ export function recordNetworkHold(
     run,
     source: 'operator',
     subject: 'network:recovery',
+  });
+}
+
+/** Records that the pairing of `node` was replaced or revoked, and in `reason` what the Hub set aside. */
+export function recordPairingEnd(
+  database: Database,
+  node: NodeIdentity,
+  event: 'replaced' | 'revoked',
+  reason: string,
+  at: string,
+) {
+  append(database, {
+    event,
+    node,
+    occurredAt: at,
+    reason: activityReason(reason),
+    recordedAt: at,
+    source: 'operator',
+    subject: 'pairing',
   });
 }
 

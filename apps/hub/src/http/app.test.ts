@@ -59,6 +59,14 @@ beforeEach(() => {
   database = new Database(':memory:', { strict: true });
   database.run('PRAGMA foreign_keys = ON');
   migrate(database, migrations);
+  // The recorder looks the Agent's credential up itself, in the transaction of the report.
+  const pairedAt = '2026-12-02T11:00:00.000Z';
+  database.run('INSERT INTO node (identity, paired_at) VALUES (?, ?)', [nodeA, pairedAt]);
+  database.run("INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, ?, 'agent', ?)", [
+    credentialHash(agentCredential),
+    nodeA,
+    pairedAt,
+  ]);
 });
 
 afterEach(() => {

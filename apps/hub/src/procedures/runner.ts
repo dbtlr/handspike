@@ -10,8 +10,10 @@ import { settleRuns } from '../apply/apply.js';
 import { defaultStopBoundMs, within } from '../apply/finisher.js';
 import { takePushLock } from '../apply/push-lock.js';
 import { agentConnections } from '../database/agent-connections.js';
-import { latestRecorded, stepsInPlace } from '../database/attempts.js';
+import { attemptWork, latestRecorded } from '../database/attempts.js';
+import type { RecordedMachine } from '../database/attempts.js';
 import { networkDetail, networkHold } from '../database/network-hold.js';
+import { pairingOf } from '../database/pairing.js';
 import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
 import type {
   ProcedureRunIdentity,
@@ -22,7 +24,9 @@ import type {
 import { runStore } from '../database/runs.js';
 import type { RunChange, RunRecord } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
+import { finishWithout } from '../rollouts/missed.js';
 import type { RunPusher } from '../runs/push.js';
+import { recordRaising } from '../store/state.js';
 import {
   describeChange,
   describeDownChange,
@@ -33,6 +37,7 @@ import {
 } from './describe.js';
 import { downsOf } from './downs.js';
 import { listedNetworkProblem } from './listed.js';
+import { describeUndecided, undecidedNodes } from './machines.js';
 import {
   downOperations,
   networkProblem,
@@ -41,12 +46,17 @@ import {
   rollbackSizeProblem,
   stageOperations,
 } from './operations.js';
-import { finishWithout, recordRelease, sendPart } from './part.js';
+import { recordRelease, sendPart } from './part.js';
 import type { RolloutReading } from './part.js';
 import { checkStages, composeProcedure, earlierSteps, startChecks, stepDigest } from './plan.js';
 import type { ComposedProcedure } from './plan.js';
 import { oldPackageCapture, startProblems, stillGoing, waitsFor } from './readiness.js';
-import { checkRollback, composeRollback, rollbackStartProblems } from './rollback-plan.js';
+import {
+  checkRollback,
+  composeRollback,
+  rollbackNodes,
+  rollbackStartProblems,
+} from './rollback-plan.js';
 import type { ComposedRollback } from './rollback-plan.js';
 import { hasDowns, readDowns, rollbackAfter } from './rollback.js';
 import type { RollbackRequest, StartAnswer, StartRequest } from './start.js';
@@ -59,6 +69,9 @@ import type { RollbackRequest, StartAnswer, StartRequest } from './start.js';
 // Node of the stage is Ready and idle, and then, holding the push lock of each, records the stage as
 // running and sends it to all of them at once. A running stage is settled from the runs it sent:
 // their statuses come from the Agents' reports, never from here.
+//
+// The end of a Node's pairing stops a run or a rollback from outside, in the transaction that records
+// it, so the Hub asks before each move and each push whether the record still says that it runs.
 //
 // A rollback goes the same way, from its own record: its stages are in the order they roll back, and
 // what it sends of each are downs in place of steps.
@@ -201,6 +214,8 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
   const stopping = Promise.withResolvers<void>();
   let stopped = false;
   const isStopped = (): boolean => stopped;
+  const goesOn = (identity: ProcedureRunIdentity): boolean =>
+    !stopped && store.running().includes(identity);
   const limit = `${String(Math.round(limitMs / 60_000))} minutes`;
 
   // Waits until the next look, or until the runner stops.
@@ -464,13 +479,13 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       nodes.map(async ({ node, work }) => {
         try {
           if (rollout !== undefined && checkout !== undefined) {
-            const admit = () => !stopped;
+            const admit = () => goesOn(identity);
             await sendPart({ admit, checkout, database, now, pusher }, at, rollout, node);
             return;
           }
           const { changes, operations } = work();
           await pusher.pushRun(node, operations, {
-            admit: () => !stopped,
+            admit: () => goesOn(identity),
             changes,
             procedure: at,
           });
@@ -499,7 +514,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     const old = new Map<NodeIdentity, string>();
     try {
       read = await stage.read();
-      if (!('reason' in read) && read.rollout !== undefined && !isStopped()) {
+      if (!('reason' in read) && read.rollout !== undefined && goesOn(identity)) {
         for (const node of locks.keys()) {
           const problem = oldPackageCapture(context, node, read.rollout.stage);
           if (problem !== undefined) {
@@ -520,7 +535,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       releaseAll(locks);
       throw error;
     }
-    if ('reason' in read || isStopped()) {
+    if ('reason' in read || !goesOn(identity)) {
       releaseAll(locks);
       return 'reason' in read ? read : { old: new Map() };
     }
@@ -564,7 +579,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       const known = old.get(node);
       return known?.heardAt === reports.get(node)?.heardAt ? known?.problem : undefined;
     };
-    while (!isStopped()) {
+    while (goesOn(identity)) {
       const time = elapsed();
       const [never] = read.nodes.flatMap((each) => cannotSend(each, stage) ?? []);
       if (never !== undefined) {
@@ -684,7 +699,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       }
     };
 
-    while (!isStopped()) {
+    while (goesOn(identity)) {
       const time = elapsed();
       const nodes = stage.nodes();
       const failures: string[] = [];
@@ -887,6 +902,30 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     launch(identity);
   }
 
+  // Records a start that `composed` was made for, unless a pairing it says something of has ended since.
+  // Another process records the end of a pairing, so the look and the record are one transaction.
+  function recordUnlessPairedAgain(
+    identity: ProcedureRunIdentity,
+    attempt: ProcedureRunIdentity | undefined,
+    { machines, nodes }: { machines: readonly RecordedMachine[]; nodes: readonly NodeIdentity[] },
+    record: () => void,
+  ): StartAnswer {
+    recordAndLaunch(identity, () => {
+      recordRaising(database, () => {
+        const moved =
+          machines.some(({ node, pairing }) => (pairingOf(database, node) ?? null) !== pairing) ||
+          (attempt !== undefined &&
+            undecidedNodes(nodes, attemptWork(database, attempt), machines).length > 0);
+        if (!moved) {
+          record();
+        }
+      });
+    });
+    return goingOn(identity) === undefined
+      ? { outcome: 'plan-changed' }
+      : { outcome: 'started', run: identity };
+  }
+
   // The answer to a start while a run or a rollback of the same procedure is still going.
   function refusedWhileGoing(procedure: string): StartAnswer | undefined {
     const going = stillGoing(database, procedure);
@@ -935,12 +974,16 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         return { outcome: 'plan-changed' };
       }
       const { mayMiss, nodes: checked } = startChecks(composed);
-      const problems = startProblems(context, checked, mayMiss);
+      const problems = [
+        ...describeUndecided(composed.undecided),
+        ...startProblems(context, checked, mayMiss),
+      ];
       if (problems.length > 0) {
         return { outcome: 'refused', problems };
       }
       const identity = newProcedureRunIdentity();
-      recordAndLaunch(identity, () => {
+      const { continues, machines } = composed;
+      return recordUnlessPairedAgain(identity, continues, { machines, nodes: checked }, () => {
         store.record(
           {
             digest,
@@ -948,6 +991,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
             from: request.from,
             identity,
             inputs: Object.fromEntries(request.inputs),
+            machines,
             onFailure: composed.onFailure,
             onFailureGiven: request.onFailure !== undefined,
             order: composed.order,
@@ -965,9 +1009,8 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
           now(),
         );
       });
-      return { outcome: 'started', run: identity };
     },
-    startRollback: async ({ digest, procedure }) => {
+    startRollback: async ({ digest, machines: choices, procedure }) => {
       if (isStopped()) {
         return { outcome: 'stopping' };
       }
@@ -980,7 +1023,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       }
       let composed: ComposedRollback;
       try {
-        composed = await composeRollback({ checkout, database }, procedure);
+        composed = await composeRollback({ checkout, database }, procedure, choices);
         if (composed.digest !== digest) {
           return { outcome: 'plan-changed' };
         }
@@ -997,22 +1040,25 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         return since;
       }
       // A report can settle a down, or a run or rollback can come and go, while the folder is read.
-      const { after, attempt, inPlace, stages } = composed;
+      const { after, attempt, inPlace, machines, stages } = composed;
       if (
         latestRecorded(database, procedure) !== after ||
-        canonicalJson(stepsInPlace(database, attempt)) !== canonicalJson(inPlace)
+        canonicalJson(attemptWork(database, attempt).inPlace) !== canonicalJson(inPlace)
       ) {
         return { outcome: 'plan-changed' };
       }
-      const problems = rollbackStartProblems(context, composed);
+      const problems = [
+        ...describeUndecided(composed.undecided),
+        ...rollbackStartProblems(context, composed),
+      ];
       if (problems.length > 0) {
         return { outcome: 'refused', problems };
       }
       const identity = newProcedureRunIdentity();
-      recordAndLaunch(identity, () => {
-        store.recordRollback({ attempt, digest, identity, stages }, now());
+      const nodes = rollbackNodes(composed);
+      return recordUnlessPairedAgain(identity, attempt, { machines, nodes }, () => {
+        store.recordRollback({ attempt, digest, identity, machines, stages }, now());
       });
-      return { outcome: 'started', run: identity };
     },
     stop: async () => {
       stopped = true;

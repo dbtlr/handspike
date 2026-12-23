@@ -4,6 +4,8 @@ import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { thingsOfId } from '@handspike/engine/plan/declarations.js';
 import { escapeControlCharacters } from '@loomcli/core';
 
+import { behindStore } from '../database/behind.js';
+import { isPaired } from '../database/pairing.js';
 import { procedureStore } from '../database/procedures.js';
 import type {
   ProcedureRunRecord,
@@ -15,7 +17,6 @@ import { releaseStore } from '../database/releases.js';
 import { runStore } from '../database/runs.js';
 import type { RecordedOperation, RunRecord } from '../database/runs.js';
 import { sameStage } from '../rollouts/gate.js';
-import { isPaired } from '../rollouts/missed.js';
 
 // What a procedure run did, read from the Hub's database: how far each stage got, and each step's
 // status on each Node as the latest report left it, so a Node that reports after the procedure
@@ -28,10 +29,15 @@ export type NodeOutcome =
   | 'running'
   | 'completed'
   | 'failed'
-  /** The Hub cannot tell: the Node went away, or its Agent restarted while a step ran. */
+  /**
+   * The Hub cannot tell: the Node went away or had yet to report as the procedure stopped, or its
+   * Agent restarted while a step ran.
+   */
   | 'unknown'
   /** The last stage finished without the Node, which has yet to match what the stage released. */
   | 'to-catch-up'
+  /** The same for a Node whose pairing ended since: the Hub sends it nothing until an apply. */
+  | 'missed'
   | 'caught-up'
   /** The same for a machine that was not paired. */
   | 'skipped';
@@ -162,13 +168,13 @@ function partOutcome(
   { missed, part }: RecordedNode,
   run: RunRecord | undefined,
   givenUp: boolean,
-  owes: boolean,
+  owed: 'to-catch-up' | 'missed' | 'caught-up',
 ): NodeOutcome {
   if (missed === 'unpaired') {
     return 'skipped';
   }
   if (missed !== undefined) {
-    return owes ? 'to-catch-up' : 'caught-up';
+    return owed;
   }
   if (part === undefined || (part.sends && (run === undefined || run.outcome === 'refused'))) {
     return 'not-started';
@@ -182,13 +188,23 @@ export function procedureStatus(database: Database, record: ProcedureRunRecord):
   const runs = runStore(database);
   const store = procedureStore(database);
   const releases = releaseStore(database);
-  const owes = (node: NodeIdentity, stage: string) =>
-    releases.missed(node).some((each) => sameStage(each, { procedure: record.procedure, stage }));
+  const behind = behindStore(database);
+  // Only a Node that is behind catches up, and one is not once its pairing ended.
+  const owed = (node: NodeIdentity, stage: string) => {
+    const at = { procedure: record.procedure, stage };
+    if (!releases.missed(node).some((each) => sameStage(each, at))) {
+      return 'caught-up';
+    }
+    return behind.get(node) === undefined ? 'missed' : 'to-catch-up';
+  };
   return {
     catchUp: record.stages.flatMap(({ name, nodes }) =>
       nodes.flatMap(({ missed, node }) => {
-        const owed = missed === 'unpaired' ? !isPaired(database, node) : owes(node, name);
-        return missed !== undefined && owed ? [node] : [];
+        const waits =
+          missed === 'unpaired'
+            ? !isPaired(database, node)
+            : missed !== undefined && owed(node, name) === 'to-catch-up';
+        return waits ? [node] : [];
       }),
     ),
     digest: record.digest,
@@ -207,7 +223,7 @@ export function procedureStatus(database: Database, record: ProcedureRunRecord):
           return {
             listed: listedStatuses(each, run),
             node,
-            outcome: partOutcome(each, run, givenUp, owes(node, name)),
+            outcome: partOutcome(each, run, givenUp, owed(node, name)),
             ...(identity !== undefined && { run: identity }),
             steps: [],
           };
@@ -260,6 +276,7 @@ const outcomeWords: Readonly<Record<NodeOutcome, string>> = {
   'caught-up': 'caught up',
   completed: 'completed',
   failed: 'did not complete',
+  missed: 'missed the stage, and is sent nothing until you apply',
   'not-started': 'not started',
   running: 'running',
   skipped: 'skipped, it was not paired',

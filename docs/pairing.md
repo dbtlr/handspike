@@ -117,11 +117,13 @@ A machine that was rebuilt, or whose credentials may have leaked, sends a new pa
 (IFS= read -r -s -p 'Pairing code: ' code && handspike-hub node approve node-a --code "$code" --replace)
 ```
 
-The approval ends the Node's earlier credentials, and closes its Agent connection by the next check. Until you approve, the Node keeps its earlier pairing.
+The approval ends the Node's earlier credentials, and closes its Agent connection by the next check. A request that the Hub had let in under them, and whose body still arrives, gets 401 and changes nothing. Until you approve, the Node keeps its earlier pairing.
 
 A revoked Node, and a Node to pair again, need no `--replace`.
 
-A pairing does not end a network hold. When the Agent still holds after a network change, its first report names the hold, and `node list` shows it. [Recover the hold](network-recovery.md#recover-a-hold-the-hub-did-not-record) before you apply. To pair a Node again while `node list` shows a hold on it, use `pair` and `node approve`. `node adopt` refuses a held Node, unless an earlier adoption of that Node did not finish.
+Once the new Agent has reported, plan the Node and apply what it needs. Until that report, the Hub makes no plan for the Node.
+
+`node adopt` refuses a Node with a network hold, unless an earlier adoption of that Node did not finish. To pair such a Node again, use `pair` and `node approve`, or revoke it first.
 
 ## Revoke a Node
 
@@ -130,6 +132,32 @@ handspike-hub node revoke node-a
 ```
 
 The Hub refuses the Node's Agent and CLI at once, closes its Agent connection by the next check, and leaves it out of its work. It keeps the Node's recorded state and history, and the Hub's SSH access to it. To bring the Node back, pair it again.
+
+## What a new pairing or a revocation sets aside
+
+A Node's name can pass to a new machine, and leaked credentials can be used by someone else. So the Hub sends nothing by itself that the earlier pairing was owed. This holds for `node approve`, with or without `--replace`, for a `node adopt` that pairs the machine again, and for `node revoke`. Each command prints what it set aside, and `node activity` keeps it under the subject `pairing`.
+
+| Made under the earlier pairing | What the Hub does with it |
+|---|---|
+| Work that an apply still owed the Node | The Node is no longer behind. The Hub sends nothing until you apply. |
+| A run that had not ended | The run is recorded as lost or withdrawn. The outcome of an operation that was at work is unknown, so check the Node. |
+| A [procedure](procedures.md) or a rollback that is running, with the Node among its Nodes | It stops, also for its other Nodes, before it sends anything more. [What the other Nodes do](procedures.md#what-stops-a-procedure) depends on the stage. |
+| What a procedure did on the Node | It is kept. A rollback, or a run that continues a stopped attempt, starts only once you [say whether the Node is still the same machine](procedures.md#when-a-node-was-paired-again-since). |
+| A [last stage](procedures.md#how-a-rollout-stage-runs) that finished without the Node | `procedure status` keeps it, and says that the Node missed the stage. The Hub sends it nothing until you apply. |
+| A network hold | The Hub drops it. When the machine is the same, its Agent still holds, and names the hold in its next report. The Hub then takes it up, and you [recover it](network-recovery.md#recover-a-hold-the-hub-did-not-record) before you apply. |
+| An Agent update that failed or never came back, and needs for sudo that earlier runs found | The Hub forgets them, and finds them again if they still hold. It starts no update by itself before the new Agent's first report, unless `node adopt` paired the machine. |
+| The inventory | It goes with the pairing. The new Agent sends its own. |
+
+The Hub keeps these for the Node's name: its activity and the records of its runs, what the stages of procedures released for it, and the SSH routes to it. Until the new Agent reports, `state` and `node list` show the earlier machine's last report, captures and drift.
+
+### When an adopted Node becomes a new machine
+
+The SSH route that `node adopt` recorded stays with the Node's name, and no command changes it yet. `node adopt` refuses another address.
+
+- **At the same address**, the new machine has other host keys, so the Hub's login fails.
+- **At another address**, the route still leads to the old machine. The Hub can log in there while that machine is up and accepts the Hub's key. It replaces no program there, because the old machine cannot prove the new pairing.
+
+**Approve no network change on such a Node.** That covers a step or a package with `changesNetwork: true`, and a VPN or firewall package that the Hub marks itself. The [connection check](network-recovery.md) after the change needs the adopted login, which cannot prove the new pairing. The Node would stay held, and `node verify-network` could not clear the hold.
 
 ## When `pair` ends without a pairing
 
@@ -152,7 +180,9 @@ The Hub refuses the Node's Agent and CLI at once, closes its Agent connection by
 
 `handspike-hub store reset` removes the trust anchor with the rest of the store, and the Hub makes a new one when it next serves. Every Agent and CLI then refuses the Hub, and `node list` shows every Node as `to pair again`. The CLI says that the Hub could not be reached or verified.
 
-Pair each Node again as in [Pair a Node](#pair-a-node), with no `--replace`. A Node's `pair` takes the new anchor. An upgrade that ends the pairings an older Hub made leaves the Nodes in the same state, and they pair again the same way.
+The reset alone does not end the old Agent and CLI credentials on the Hub. The Hub accepts them until you pair the Node again or [revoke it](#revoke-a-node). A program that does not check the Hub's certificate can still use them to report as the Node, to read its state and, with the `apply` grant, to ask for an apply. The Hub pushes nothing to such a Node. When credentials may have leaked, revoke the Node at once.
+
+Pair each Node again as in [Pair a Node](#pair-a-node), with no `--replace`. The new pairing [sets aside the same work](#what-a-new-pairing-or-a-revocation-sets-aside) as a replacement. The reset itself sets none of it aside. A Node's `pair` takes the new anchor. An upgrade that ends the pairings an older Hub made leaves the Nodes in the same state, and they pair again the same way.
 
 ## What each `node approve` refusal means
 

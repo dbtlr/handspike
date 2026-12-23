@@ -36,6 +36,13 @@ export function networkDetail({ checks, detail, node, phase }: NetworkHold) {
   return `${detail} ${when}${recoveryAdvice(node)}${checks === 'access' ? ' Supply --identity-file FILE on the Hub.' : ''}`;
 }
 
+/**
+ * Drops the hold on `node` when its pairing ends, and says whether it had one. The Agent of the same
+ * machine still holds, and its next report has the Hub take that hold up again. It is no `cleared` hold.
+ */
+export const dropHold = (database: Database, node: NodeIdentity): boolean =>
+  database.query('DELETE FROM network_hold WHERE node = ?').run(node).changes > 0;
+
 /** What the state answer and `node list` show of the hold on `node`, when it has one. */
 export function networkHoldView(
   database: Database,

@@ -174,7 +174,10 @@ test('an apply whose only work waits for a stage pushes nothing and leaves the N
 test('a request from the Node’s CLI gets the same hold, and says the Node is not behind', async () => {
   const checkout = clientCheckout({ 'layers/base/grants.yaml': '- apply\n' });
   const handlers = requestHandlers(context(checkout));
-  const answers = await Promise.all([handlers.plan(nodeA, ''), handlers.apply(nodeA, '')]);
+  const answers = await Promise.all([
+    handlers.plan(nodeA, ''),
+    handlers.apply(nodeA, '', () => true),
+  ]);
   const [plan, applied] = await Promise.all(answers.map(async (each) => each.json()));
   const held = [{ id: tool, reason: { rollout: clients } }];
   expect(plan).toMatchObject({ behind: null, outcome: 'planned', plan: { held, run: [] } });

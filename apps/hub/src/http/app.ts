@@ -170,6 +170,10 @@ const limited = (maxSize: number) =>
  * The CLI's requests, plan, apply, the run read, and state, are served to a CLI caller only, and
  * to an Agent caller they do not exist; each acts on the caller's own Node.
  *
+ * The Hub checks the credential of a request with a body again once the body has arrived, and answers
+ * 401 when its pairing has ended since. An apply is checked once more just before its push, and a
+ * report and an inventory in the transaction that records them.
+ *
  * The report route takes reports from an Agent only; to a CLI caller it does not exist. It reads
  * at most `maxReportBytes` of the body, refusing a larger one 413, and answers a body it cannot
  * take 400 `malformed`, a recorded report 200 with the Node's capture scope and check-in interval
@@ -242,6 +246,17 @@ export function hubApp({
     return (sender?.program === 'agent' ? anyAgentCheck : versions)(context, next);
   };
   const credentials = credentialCheck(authenticate);
+  // Whether the Hub still accepts the credential of a request it let in: a body can take long enough to
+  // arrive that the pairing has ended since.
+  const stillAccepted = (context: Context<HubEnvironment>): boolean => {
+    const token = bearerToken(context.req.header(authorizationHeaderName));
+    return token !== undefined && authenticate(token, context.get('caller').kind) !== undefined;
+  };
+  // The body of a request whose credential the Hub accepts, checked again once it has arrived.
+  const bodyOf = async (context: Context<HubEnvironment>): Promise<string | undefined> => {
+    const text = await context.req.text();
+    return stillAccepted(context) ? text : undefined;
+  };
   app.get(connectionPath, agentAtAnyVersion, credentials, only('agent'), (context) => {
     const token = bearerToken(context.req.header(authorizationHeaderName));
     const upgrade = context.env?.upgrade;
@@ -286,12 +301,16 @@ export function hubApp({
   });
   if (requests !== undefined) {
     const node = (context: Context<HubEnvironment>) => context.get('caller').node;
-    app.post(planPath, only('cli'), limited(maxRequestBytes), async (context) =>
-      requests.plan(node(context), await context.req.text()),
-    );
-    app.post(applyPath, only('cli'), limited(maxRequestBytes), async (context) =>
-      requests.apply(node(context), await context.req.text()),
-    );
+    app.post(planPath, only('cli'), limited(maxRequestBytes), async (context) => {
+      const body = await bodyOf(context);
+      return body === undefined ? unauthenticated() : requests.plan(node(context), body);
+    });
+    app.post(applyPath, only('cli'), limited(maxRequestBytes), async (context) => {
+      const body = await bodyOf(context);
+      return body === undefined
+        ? unauthenticated()
+        : requests.apply(node(context), body, () => stillAccepted(context));
+    });
     app.get(hubRunRoute, only('cli'), (context) =>
       requests.run(node(context), context.req.param('run')),
     );
@@ -324,14 +343,23 @@ export function hubApp({
     });
   }
   app.post(reportPath, only('agent'), limited(maxReportBytes), async (context) => {
-    const read = readReport(await context.req.text());
+    const token = bearerToken(context.req.header(authorizationHeaderName));
+    const body = await bodyOf(context);
+    if (token === undefined || body === undefined) {
+      return unauthenticated();
+    }
+    const read = readReport(body);
     if (read.kind === 'malformed') {
       return context.json({ code: 'malformed', detail: read.detail } as const, 400);
     }
     const { node } = context.get('caller');
-    const answer = recordReport(node, read.report);
+    // Checked once more in the transaction that records it.
+    const answer = recordReport(node, read.report, credentialHash(token));
     if (!('outcome' in answer)) {
       return context.json(answer, reportAnswerStatuses.conflict);
+    }
+    if (answer.outcome === 'unpaired') {
+      return unauthenticated();
     }
     // Composed after the report is recorded, so the checkout can never change how it is.
     const fromFleet: FleetAnswer = (await fleetAnswerFor?.(node).catch(() => ({}))) ?? {};

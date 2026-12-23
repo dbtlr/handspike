@@ -39,7 +39,7 @@ export type NodeUpdate = {
   /**
    * The last update the Node's Agent accepted, while the Hub has heard no report since from another
    * instance than the one that accepted it: the Agent has not come back from its restart. It can be
-   * of an earlier version than `version`.
+   * of an earlier version than `version`. An Agent paired since accepted nothing.
    */
   readonly notBack: AcceptedUpdate | undefined;
   /** When the Hub last started over at step 1. */
@@ -100,6 +100,12 @@ export type UpdateStore = {
   ) => void;
   /** Records that `instance` accepted the update call of `attempt` and restarts into the new build. */
   recordAccepted: (attempt: AttemptIdentity, instance: InstanceIdentity, at: string) => void;
+  /**
+   * Forgets where `node` stands and the build target its Agent named when its pairing ends, so that a
+   * failure of the earlier Agent holds no step back from the next one, and its platform chooses no build
+   * for it. The attempts stay, and so does a step under way, which its runner ends.
+   */
+  forget: (node: NodeIdentity) => void;
   /** Records `node` as at `version` with no step, as when its Agent came back after its steps ended. */
   settle: (node: NodeIdentity, version: string, at: string) => void;
   attempt: (attempt: AttemptIdentity) => UpdateAttempt | undefined;
@@ -178,11 +184,18 @@ export function updateStore(database: Database): UpdateStore {
        ORDER BY accepted_at DESC, rowid DESC LIMIT 1
      ) AS last
      WHERE NOT EXISTS (SELECT 1 FROM node_report AS report WHERE report.node = last.node
-       AND report.heard_at > last.accepted_at AND report.instance <> last.accepted_by)`,
+       AND report.heard_at > last.accepted_at AND report.instance <> last.accepted_by)
+       AND NOT EXISTS (SELECT 1 FROM node WHERE identity = last.node
+         AND paired_at > last.accepted_at)`,
   );
   const toCurrent = database.query(
     `UPDATE node_update SET state = 'current', version = ?, recorded_at = ?
      WHERE node = ? AND attempt IS NULL`,
+  );
+  const forget = database.query('DELETE FROM node_update WHERE node = ? AND attempt IS NULL');
+  // An adoption reads the target over SSH before it pairs the machine, so that one is of the next.
+  const forgetTarget = database.query(
+    "DELETE FROM node_target WHERE node = ? AND source = 'report'",
   );
   const settle = database.query(
     `UPDATE node_update SET state = ?, attempt = NULL, recorded_at = ?,
@@ -283,6 +296,10 @@ export function updateStore(database: Database): UpdateStore {
     endStep: (node, outcome, detail, state, at) => {
       assertInstant('at', at);
       end.immediate(node, outcome, detail, state, at);
+    },
+    forget: (node) => {
+      forget.run(node);
+      forgetTarget.run(node);
     },
     get,
     nodes: () => every.all().map((row) => nodeIdentitySchema.parse(row.node)),

@@ -17,6 +17,7 @@ import type { nodeAdoptCommand } from '../commands/node-adopt.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openExistingDatabase } from '../database/open.js';
+import { describeSetAside } from '../database/set-aside.js';
 import { lastReports } from '../database/stores.js';
 import { sshConnect } from '../ssh/connect.js';
 import { buildsFolderFrom, hubBuilds } from '../update/builds.js';
@@ -138,6 +139,16 @@ export const adoptNode: ActionHandler<typeof nodeAdoptCommand> = async ({
       );
       const state = await adoptionState(database, record, options.wait * 1000);
       await out.results(resultOf(record, state));
+      // Said also for a run that failed since: the pairing and what it ended stand.
+      const setAside =
+        record.setAside === undefined ? [] : describeSetAside(record.node, record.setAside);
+      if (setAside.length > 0) {
+        await out.info(
+          [`${record.node} was paired again, which ended its earlier pairing.`, ...setAside].join(
+            '\n',
+          ),
+        );
+      }
       switch (state.kind) {
         case 'failed': {
           throw new AdoptionFailedError(

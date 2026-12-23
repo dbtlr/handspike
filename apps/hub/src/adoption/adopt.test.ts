@@ -22,6 +22,7 @@ import { expect, test } from 'vite-plus/test';
 
 import { nodeReporter } from '../apply/fixture.js';
 import { recordAccessRoute } from '../database/access-routes.js';
+import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
@@ -714,6 +715,21 @@ test('a hold on a Node the Hub never reached over SSH refuses its adoption', asy
   nodeReporter(h.database, nodeA, h.now).report({ networkHold: networkChange });
   await expect(adopt(h.context, h.declaration())).rejects.toThrow(/verify-network node-a/u);
   expect(hubRunStore(h.database).list(nodeA)).toEqual([]);
+});
+
+test('a held Node that was revoked is adopted again, and what its earlier pairing left is told', async () => {
+  const h = await harness();
+  pairForTest(h.database, nodeA, h.now());
+  nodeReporter(h.database, nodeA, h.now).report({
+    networkHold: { operation: 'scripts.step:route', run: newRunIdentity() },
+  });
+  expect(h.credentials.revoke(nodeA, h.now())).toMatchObject({ setAside: { networkHold: true } });
+  // The Hub can still note work for a revoked Node.
+  behindStore(h.database).mark(nodeA, 'unreached', 'It was away.', undefined, h.now());
+  const record = await adopt(h.context, h.declaration());
+  expect(record.operations.map(({ status }) => status)).not.toContain('failed');
+  expect(record.setAside).toMatchObject({ behind: true, networkHold: false });
+  expect(behindStore(h.database).get(nodeA)).toBeUndefined();
 });
 
 test('an adoption still waits for a network run that is not over, whatever hold is there', async () => {

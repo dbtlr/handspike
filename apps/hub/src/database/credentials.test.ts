@@ -118,7 +118,7 @@ test('revoking ends all three credentials and keeps the Node’s recorded state'
   const issued = pairForTest(database, nodeA, t(0));
   const other = pairForTest(database, nodeB, t(0));
 
-  expect(store.revoke(nodeA, t(20))).toBe('revoked');
+  expect(store.revoke(nodeA, t(20))).toMatchObject({ outcome: 'revoked' });
   expect(store.callerFor(credentialHash(issued.agentCredential))).toBeUndefined();
   expect(store.callerFor(credentialHash(issued.cliCredential))).toBeUndefined();
   expect(hubCredentials(database).get(nodeA)).toBeUndefined();
@@ -136,7 +136,7 @@ test('revoking a revoked Node changes nothing', () => {
   const store = nodeCredentials(database);
   pairForTest(database, nodeA, t(0));
   store.revoke(nodeA, t(20));
-  expect(store.revoke(nodeA, t(30))).toBe('already-revoked');
+  expect(store.revoke(nodeA, t(30))).toEqual({ outcome: 'already-revoked' });
   expect(store.node(nodeA)?.revokedAt).toBe(t(20));
 });
 
@@ -221,7 +221,7 @@ test('each pairing and each revocation raises the trust count, and a revocation 
   expect(trustCount()).toBe(4);
   store.revoke(nodeA, t(2));
   expect(trustCount()).toBe(6);
-  expect(store.revoke(nodeA, t(3))).toBe('already-revoked');
+  expect(store.revoke(nodeA, t(3))).toEqual({ outcome: 'already-revoked' });
   expect(trustCount()).toBe(6);
 });
 
@@ -263,7 +263,7 @@ test('a database restored from before a revocation is held, and after the restor
   const restored = nodeCredentials(database);
   expect(restored.callerFor(agentHash)).toEqual({ kind: 'agent', node: 'node-a' });
   expect(hubCredentials(database).get(nodeA)).toBeDefined();
-  expect(restored.revoke(nodeA, t(2))).toBe('revoked');
+  expect(restored.revoke(nodeA, t(2))).toMatchObject({ outcome: 'revoked' });
   expect(restored.callerFor(agentHash)).toBeUndefined();
   expect(hubCredentials(database).get(nodeA)).toBeUndefined();
 });

@@ -444,6 +444,7 @@ test('a pairing request that names a paired Node needs --replace, and the code i
     node: 'node-a',
     outcome: 'approved',
     replaced: true,
+    setAside: { behind: false, kept: [], networkHold: false, runs: [], stopped: [] },
   });
   expect(credentials.callerFor(credentialHash(old.agentCredential))).toBeUndefined();
   expect(credentials.callerFor(credentialHash(old.cliCredential))).toBeUndefined();

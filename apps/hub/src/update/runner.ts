@@ -15,12 +15,15 @@ import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { advanceBarrier, networkBlock, networkHold } from '../database/network-hold.js';
+import { nodeStates } from '../database/node-list.js';
+import { pairingOf } from '../database/pairing.js';
 import { runStore } from '../database/runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { lastReports } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
 import type { AttemptOutcome, UpdateCause, UpdateStep } from '../database/updates.js';
 import { agentCallTimeoutMs, statusOfAgent } from '../runs/agent-client.js';
+import { recordRaising } from '../store/state.js';
 import type { Builds } from './builds.js';
 import { callUpdate } from './client.js';
 import { describeUpdate, notAtVersionDetail, notBackAdvice } from './describe.js';
@@ -46,6 +49,8 @@ import { describeUpdate, notAtVersionDetail, notBackAdvice } from './describe.js
 // An operator can still start one for a Node with no connection: an Agent that died never ends its run.
 //
 // A revoked Node, and a Node to pair again, the Hub holding no Hub credential for it, get no step.
+// Neither does a Node whose Agent has yet to report under its pairing, while the Hub has read no build
+// target of the machine: an SSH route the Hub kept can lead to the machine of an earlier pairing.
 
 /** Step 1's bound when `--update-call-bound` names none: 15 minutes. */
 export const defaultUpdateCallBoundMs = 15 * 60 * 1000;
@@ -116,6 +121,10 @@ export type SkipReason =
   | 'not-paired'
   /** The Hub holds no Hub credential for the Node: no step starts until it is paired again. */
   | 'to-pair-again'
+  /** The Node was paired again while a step ran, so the step says nothing of its Agent now. */
+  | 'paired-again'
+  /** The Hub knows no build target, and the Agent has not reported since the Node was paired. */
+  | 'not-reported'
   /** The last report names both programs at the Hub's version, and the connection no other. */
   | 'at-version'
   /** Network recovery permits only an explicit forward repair. */
@@ -236,6 +245,11 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     return credential === undefined ? 'to-pair-again' : undefined;
   };
 
+  // Whether the Hub knows nothing yet of the machine that holds the pairing: no report under it, as
+  // `node list` shows by the state `paired`, and no build target.
+  const isUnknown = (node: NodeIdentity): boolean =>
+    updates.target(node) === undefined && nodeStates(database, now()).get(node)?.state === 'paired';
+
   // Waits at most `ms` for the Node's connection to be open for calls, or less when the runner
   // stops.
   const waitForConnection = async (node: NodeIdentity, ms: number): Promise<void> => {
@@ -252,20 +266,23 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       return;
     }
     try {
-      const held = behind.get(node);
-      if (held?.reason !== 'not-at-hub-version') {
-        return;
-      }
-      const versions = reports.get(node)?.versions;
-      const update = describeUpdate(updates.get(node), version);
-      const detail =
-        update === undefined && bothAt(versions, version)
-          ? `The Agent and the CLI report the Hub's version, ${version}.`
-          : notAtVersionDetail(versions?.agent, update);
-      if (detail !== held.detail) {
-        // The time stays that of the apply that made the mark: no operator applied since.
-        behind.mark(node, 'not-at-hub-version', detail, undefined, held.recordedAt);
-      }
+      // In one transaction, so that a mark which the end of a pairing takes away never comes back.
+      recordRaising(database, () => {
+        const held = behind.get(node);
+        if (held?.reason !== 'not-at-hub-version') {
+          return;
+        }
+        const versions = reports.get(node)?.versions;
+        const update = describeUpdate(updates.get(node), version);
+        const detail =
+          update === undefined && bothAt(versions, version)
+            ? `The Agent and the CLI report the Hub's version, ${version}.`
+            : notAtVersionDetail(versions?.agent, update);
+        if (detail !== held.detail) {
+          // The time stays that of the apply that made the mark: no operator applied since.
+          behind.mark(node, 'not-at-hub-version', detail, undefined, held.recordedAt);
+        }
+      });
     } finally {
       lock.release();
     }
@@ -664,6 +681,23 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       return { kind: 'skipped', reason };
     }
     refreshBehind(node);
+    const pairing = pairingOf(database, node);
+    // Ends a step that began under a pairing which another has replaced. How it ended says nothing of
+    // the Agent that is paired now, whose own connection or report starts its steps.
+    const endReplaced = (): BringOutcome | undefined => {
+      if (pairingOf(database, node) === pairing) {
+        return undefined;
+      }
+      updates.endStep(
+        node,
+        'stopped',
+        'The Node was paired again before the step ended.',
+        undefined,
+        now(),
+      );
+      updates.forget(node);
+      return { kind: 'skipped', reason: 'paired-again' };
+    };
     const onlyCall = Boolean(networkBlock(database, node));
     const one = await firstStep(node, first);
     if (one.outcome === 'succeeded') {
@@ -678,6 +712,10 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     if (out !== undefined) {
       updates.endStep(node, one.outcome, one.detail, onlyCall ? 'operator' : undefined, now());
       return { kind: 'skipped', reason: out };
+    }
+    const replaced = endReplaced();
+    if (replaced !== undefined) {
+      return replaced;
     }
     // The next report after the run ends starts the steps over, or the next sweep does for a Node
     // already at the version.
@@ -721,6 +759,10 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       refreshBehind(node);
       return { kind: 'current', step: 2 };
     }
+    const replacedSince = endReplaced();
+    if (replacedSince !== undefined) {
+      return replacedSince;
+    }
     // Neither step reached a running Agent. The schedule retries even if SSH placed the binaries.
     const state =
       one.outcome === 'unreached' && two.outcome === 'unreached'
@@ -757,6 +799,13 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
             networkBlock(database, node) ? 'operator' : undefined,
             now(),
           );
+        }
+        if (cause !== 'operator' && isUnknown(node)) {
+          if (left) {
+            // The step was of the pairing before, whose end could not forget it while it was under way.
+            updates.forget(node);
+          }
+          return { kind: 'skipped', reason: 'not-reported' };
         }
         if (cause !== 'operator' && (await cameBack(node))) {
           updates.settle(node, version, now());

@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 
+import type { CredentialHash } from '@handspike/api/credential.js';
 import { logIdentitySchema, newRunIdentity } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { maxRunBytes, runPushSchema } from '@handspike/api/run.js';
@@ -9,11 +10,13 @@ import type { AgentCalls } from '@handspike/service/hub-connections.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { networkDetail, networkHold } from '../database/network-hold.js';
+import { pairingOf } from '../database/pairing.js';
 import type { ProcedureStageRef } from '../database/procedures.js';
 import { runStore } from '../database/runs.js';
 import type { RunChange, RunOutcome } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
+import { needRaise, recordRaising } from '../store/state.js';
 import { describeUpdate } from '../update/describe.js';
 import {
   agentCallTimeoutMs,
@@ -90,15 +93,16 @@ export type PushOptions = {
   /** The stage of a procedure run whose work on the Node this run is, recorded with it. */
   readonly procedure?: ProcedureStageRef;
   /**
-   * Called with the run's identity once the push is found ready and before the run is recorded
-   * pending, so a caller can record that the Node is behind before any run of the push exists.
-   * Never called when nothing is pushed.
+   * Called with the run's identity once the push is found ready, in the transaction that records the
+   * run pending, so a caller can record that the Node is behind together with the run. Never called
+   * when nothing is pushed.
    */
   readonly onRecording?: (run: RunIdentity) => void;
   /**
-   * Asked once the push is found ready, just before `onRecording`: when it answers false, the Hub
-   * records nothing and calls nothing, since the caller can no longer see the push through, as a
-   * Hub that started to stop cannot.
+   * Asked once the push is found ready, in the transaction that records the run: when it answers
+   * false, the Hub records nothing and calls nothing, since the caller can no longer see the push
+   * through, as a Hub that started to stop cannot, or no longer may, as once the pairing it came
+   * under has ended.
    */
   readonly admit?: () => boolean;
 };
@@ -351,21 +355,30 @@ export function runPusher({
         return { kind: 'not-pushed', reason: ready };
       }
       const { push } = ready;
-      if (options.admit?.() === false) {
-        return { kind: 'not-admitted' };
-      }
-      options.onRecording?.(push.run);
+      // The pairing the run is recorded under. The connection of a later one never carries it.
+      let pairing: CredentialHash | undefined;
+      let admitted: boolean;
       try {
-        runs.recordPending(
-          node,
-          push.run,
-          push.log,
-          push.operations,
-          now(),
-          push.sudoPassword !== undefined || options.authorized === true,
-          options.changes,
-          options.procedure,
-        );
+        admitted = recordRaising(database, () => {
+          pairing = pairingOf(database, node);
+          if (pairing === undefined || options.admit?.() === false) {
+            return false;
+          }
+          // Before the caller's own record, so that it is made once.
+          needRaise(database);
+          options.onRecording?.(push.run);
+          runs.recordPending(
+            node,
+            push.run,
+            push.log,
+            push.operations,
+            now(),
+            push.sudoPassword !== undefined || options.authorized === true,
+            options.changes,
+            options.procedure,
+          );
+          return true;
+        });
       } catch (error) {
         // The run may be recorded although this throws, as `recordRaising` says. Nothing was sent, so
         // it must not stay pending, which would keep the Node busy. No record is no change.
@@ -382,7 +395,10 @@ export function runPusher({
         }
         throw error;
       }
-      const outcome = unreached ?? (await pushToAgent(target, push));
+      if (!admitted) {
+        return { kind: 'not-admitted' };
+      }
+      const outcome = unreached ?? (await pushToAgent({ ...target, pairing }, push));
       switch (outcome.kind) {
         case 'accepted': {
           runs.recordAccepted(node, push.run, outcome.entry, 'push', now());

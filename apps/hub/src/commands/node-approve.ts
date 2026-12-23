@@ -21,7 +21,7 @@ export const nodeApproveCommand = new Command('approve', {
   })
   .option('replace', {
     description:
-      'Replace the pairing of a Node that is paired, ending its earlier credentials and closing its Agent connection.',
+      'Replace the pairing of a Node that is paired, ending its earlier credentials and the work they authorized, and closing its Agent connection.',
     type: 'boolean',
   })
   .options(databaseOption)

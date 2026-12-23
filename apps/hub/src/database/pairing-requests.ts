@@ -24,6 +24,7 @@ import { assertInstant } from '@handspike/service/migrations.js';
 import { recordRaising } from '../store/state.js';
 import { hubCredentialEntry } from '../store/store.js';
 import { pairingWriter } from './credentials.js';
+import type { SetAside } from './set-aside.js';
 
 // The pairing requests the Hub holds. A pairing request holds a Node identity, the hashes
 // of the credentials its Agent made, and its signature, and grants nothing: it is kept apart from
@@ -62,7 +63,8 @@ export type Approval = {
 
 /**
  * Possible outcomes of approving a pairing request.
- * - `approved`: the pairing is made; `replaced` when it ended a working pairing.
+ * - `approved`: the pairing is made; `replaced` when it ended a working pairing, and `setAside` for a
+ *   Node the Hub held, with the work of its earlier pairing.
  * - `spent`: the Hub keeps the code's digest, because it was given before. It stays spent.
  * - `ended`: the code makes the signature of a pairing request that ended. It is now spent.
  * - `several`: the code makes the signature of more than one pairing request, under this identity
@@ -72,7 +74,12 @@ export type Approval = {
  * - `paired`: the one it matches names a paired Node and `replace` was not given. It is not spent.
  */
 export type ApprovalOutcome =
-  | { readonly outcome: 'approved'; readonly node: NodeIdentity; readonly replaced: boolean }
+  | {
+      readonly outcome: 'approved';
+      readonly node: NodeIdentity;
+      readonly replaced: boolean;
+      readonly setAside: SetAside | undefined;
+    }
   | { readonly outcome: 'spent' | 'ended' | 'several' | 'no-match' | 'paired' };
 
 /** A refusal's outcome: the Node identity it named, or `not-pending` for a number naming none. */
@@ -288,7 +295,7 @@ export function pairingRequests(database: Database): PairingRequests {
     }
     spend.run(digest, now);
     const hubCredential = newCredential('hub');
-    writePairing(
+    const setAside = writePairing(
       node,
       {
         agentCredentialSha256: credentialHashSchema.parse(request.agent_credential_sha256),
@@ -306,7 +313,7 @@ export function pairingRequests(database: Database): PairingRequests {
       request.number,
     );
     refuseOthers.run(now, node, request.number);
-    return { node, outcome: 'approved', replaced: held === 'pairing' };
+    return { node, outcome: 'approved', replaced: held === 'pairing', setAside };
   };
 
   const refuse = database.transaction((number: number, now: string): RefusalOutcome => {

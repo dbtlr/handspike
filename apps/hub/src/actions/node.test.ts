@@ -14,6 +14,7 @@ import type { MockFields } from '@loomcli/testing';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
+import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
@@ -295,6 +296,37 @@ test('node revoke ends the Node’s credentials and says so', async () => {
     expect(store.callerFor(credentialHash(asked.cliCredential))).toBeUndefined();
     expect(hubCredential).toBeUndefined();
   });
+});
+
+// Leaves node-a owed an apply that did not reach it.
+function oweWork() {
+  const opened = openDatabase(database);
+  try {
+    behindStore(opened).mark(
+      nodeA,
+      'unreached',
+      'It was away.',
+      undefined,
+      '2026-12-01T00:00:00.000Z',
+    );
+  } finally {
+    opened.close();
+  }
+}
+
+test('the commands that end a pairing say what they set aside', async () => {
+  const first = agentAsks();
+  const paired = await run(['node', 'approve', 'node-a', '--code', first.code]);
+  expect(paired.mock.stderr.text).not.toContain('no longer behind');
+  oweWork();
+  const again = agentAsks();
+  const replaced = await run(['node', 'approve', 'node-a', '--code', again.code, '--replace']);
+  const said =
+    'node-a is no longer behind. The Hub sends it nothing that an earlier apply left, until you apply again.';
+  expect(replaced.mock.stderr.text).toContain(said);
+  oweWork();
+  const revoked = await run(['node', 'revoke', 'node-a']);
+  expect(revoked.mock.stderr.text).toContain(said);
 });
 
 test('node revoke of a revoked Node says it already was', async () => {

@@ -20,7 +20,8 @@ import { takePushLock } from './push-lock.js';
 // the report. An apply whose push never reached the Agent after that end is not held by the wait:
 // none of it was carried out, so the Hub finishes it at the Node's next report. After a run that left
 // work whose outcome is unknown and that may still go on, the finisher pushes nothing until an operator
-// applies again. A file or a setting that was cut off holds nothing: the next run looks at it first.
+// settles it, as `unknownOutcome` says, or applies and the push does not arrive. A file or a setting
+// that was cut off holds nothing: the next run looks at it first.
 
 // Why a Node is behind when the Agent was sent nothing, or did not take it.
 const unsent: ReadonlySet<BehindReason> = new Set([

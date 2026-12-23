@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 
+import type { NodeIdentity } from '@handspike/api/identity.js';
 import { EX_DATAERR, EX_TEMPFAIL, FatalError, UsageError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 import type { z } from 'zod';
@@ -11,10 +12,12 @@ import type {
   procedureRunCommand,
   procedureStatusCommand,
 } from '../commands/procedure.js';
+import type { MachineChoice } from '../database/attempts.js';
 import { openExistingDatabase } from '../database/open.js';
 import { procedureStore } from '../database/procedures.js';
 import type { ProcedureRunIdentity, ProcedureRunRecord } from '../database/procedures.js';
 import { localHub } from '../local/client.js';
+import type { MachineChoices } from '../procedures/machines.js';
 import { ProcedureRefusedError } from '../procedures/operations.js';
 import { describeProcedurePlan, planProcedure } from '../procedures/plan.js';
 import { describeRollbackPlan, planRollback } from '../procedures/rollback-plan.js';
@@ -75,12 +78,12 @@ export type ProcedureRollbackResult =
  */
 export type ProcedureStatusResult = readonly ProcedureSummary[] | WithRollback;
 
-/** `--with` names one input more than once. */
+/** `--with` names one input, or `--machine` one Node, more than once. */
 export class RepeatedInputError extends UsageError {
   static override readonly code = 'repeated-input';
 
-  constructor(name: string) {
-    super(`--with gives ${name} more than once. Give each input one value.`);
+  constructor(name: string, option = '--with', what = 'input') {
+    super(`${option} gives ${name} more than once. Give each ${what} one value.`);
     this.name = 'RepeatedInputError';
   }
 }
@@ -145,6 +148,19 @@ function inputsFrom(
   return inputs;
 }
 
+function machinesFrom(
+  given: readonly { readonly machine: MachineChoice; readonly node: NodeIdentity }[] = [],
+): MachineChoices {
+  const machines = new Map<NodeIdentity, MachineChoice>();
+  for (const { machine, node } of given) {
+    if (machines.has(node)) {
+      throw new RepeatedInputError(node, '--machine', 'Node');
+    }
+    machines.set(node, machine);
+  }
+  return machines;
+}
+
 export const planForProcedure: ActionHandler<typeof procedurePlanCommand> = async ({
   args,
   host,
@@ -152,6 +168,7 @@ export const planForProcedure: ActionHandler<typeof procedurePlanCommand> = asyn
   out,
 }) => {
   const inputs = inputsFrom(options.with);
+  const machines = machinesFrom(options.machine);
   const ofRuns = (['with', 'from', 'on-failure'] as const).filter(
     (name) => options[name] !== undefined && !(name === 'with' && inputs.size === 0),
   );
@@ -163,7 +180,7 @@ export const planForProcedure: ActionHandler<typeof procedurePlanCommand> = asyn
   const settings = { checkout, database, version: Package.version };
   try {
     if (options.rollback) {
-      const plan = await planRollback(settings, args.procedure);
+      const plan = await planRollback(settings, args.procedure, machines);
       await out.results(plan);
       await out.info(describeRollbackPlan(plan).join('\n'));
       return;
@@ -171,6 +188,7 @@ export const planForProcedure: ActionHandler<typeof procedurePlanCommand> = asyn
     const plan = await planProcedure(settings, {
       from: options.from,
       inputs,
+      machines,
       onFailure: options['on-failure'],
       procedure: args.procedure,
     });
@@ -337,6 +355,7 @@ export const runProcedure: ActionHandler<typeof procedureRunCommand> = async ({
   signal,
 }) => {
   const inputs = inputsFrom(options.with);
+  const machines = machinesFrom(options.machine);
   const databasePath = databasePathFrom(host, options.database);
   const database = openExistingDatabase(databasePath);
   try {
@@ -344,12 +363,13 @@ export const runProcedure: ActionHandler<typeof procedureRunCommand> = async ({
       digest: options.digest,
       from: options.from,
       inputs: Object.fromEntries(inputs),
+      machines: Object.fromEntries(machines),
       onFailure: options['on-failure'],
     });
     const run = await startedBy(
       answer,
       {
-        changed: `${procedure} did not start: the digest is not the plan you reviewed for these inputs, this start and this failure choice, or the Fleet configuration changed since. Review a new plan with handspike-hub procedure plan ${procedure}.`,
+        changed: `${procedure} did not start: the digest is not the plan you reviewed for these inputs, this start, this failure choice and these machines, or the Fleet configuration changed since. Review a new plan with handspike-hub procedure plan ${procedure}.`,
         procedure,
         what: procedure,
       },
@@ -378,18 +398,19 @@ export const runProcedure: ActionHandler<typeof procedureRunCommand> = async ({
 export const rollBackProcedure: ActionHandler<typeof procedureRollbackCommand> = async ({
   args: { procedure },
   host,
-  options: { database: given, digest },
+  options: { database: given, digest, machine },
   out,
   signal,
 }) => {
+  const machines = machinesFrom(machine);
   const databasePath = databasePathFrom(host, given);
   const database = openExistingDatabase(databasePath);
   try {
     const hub = localHub(databasePath, Package.version);
     const rollback = await startedBy(
-      await hub.startRollback(procedure, { digest }),
+      await hub.startRollback(procedure, { digest, machines: Object.fromEntries(machines) }),
       {
-        changed: `The rollback of ${procedure} did not start: the digest is not the plan the Hub makes now. What is in place, or the Fleet configuration, may have changed since. Review a new plan with handspike-hub procedure plan ${procedure} --rollback.`,
+        changed: `The rollback of ${procedure} did not start: the digest is not the plan the Hub makes now. What is in place, a Node's pairing or the Fleet configuration may have changed since, or --machine differs. Review a new plan with handspike-hub procedure plan ${procedure} --rollback.`,
         procedure,
         what: `The rollback of ${procedure}`,
       },

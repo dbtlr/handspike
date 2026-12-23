@@ -172,6 +172,13 @@ scheduled check clears the hold once that apply has changed the package, or has
 failed with a known outcome. It also clears the hold when the upgrade had
 landed after all.
 
+One case drops this hold without an apply. The Agent keeps the hold in its log,
+and a Hub that you [restored](hub-store.md#restore-a-database-on-the-same-hub) or
+[rebuilt](hub-store.md#rebuild-a-hub-on-a-new-machine) can make the Agent start a
+new log. The next scheduled check can then start the upgrade again. Before you
+start such a Hub, check on each Node with automatic upgrades that no earlier
+upgrade still runs.
+
 ### Check before the next interval
 
 The Agent still lists installed versions at check-in. It can reuse the last

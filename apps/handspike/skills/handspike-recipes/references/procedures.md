@@ -261,4 +261,5 @@ Give `--with` once for each input. `plan` reads the checkout that `--fleet` name
   handspike-hub procedure plan upgrade-service --rollback --fleet "$checkout"
   handspike-hub procedure rollback upgrade-service --digest "$digest"
   ```
+- **A Node paired again.** When a Node was paired again or revoked after the attempt worked on it, neither a new run of the attempt nor its rollback starts until the operator says which machine it is: `--machine node-a=same` or `--machine node-a=new`, on both the plan and the start. On a new machine, a rollback leaves that Node alone. The operator must check, so do not choose for them.
 - **Edits.** Editing the file, a variable it uses or a tag it selects by stops a procedure that is running, before its next stage. Let a run end before you change what it does. No command stops one part way.

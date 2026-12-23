@@ -8,12 +8,10 @@ import { stageOf } from '@handspike/engine/fleet/rollouts.js';
 import { basisMoved } from '../apply/apply.js';
 import { planPart } from '../apply/plan.js';
 import { procedureStore } from '../database/procedures.js';
-import type { Missed, ProcedureStageRef } from '../database/procedures.js';
+import type { ProcedureStageRef } from '../database/procedures.js';
 import { releaseStore } from '../database/releases.js';
-import type { StageRef } from '../database/releases.js';
-import { runStore } from '../database/runs.js';
 import { releaseOf } from '../rollouts/gate.js';
-import { isPaired, recordMissed } from '../rollouts/missed.js';
+import { finishWithout } from '../rollouts/missed.js';
 import type { RunPusher } from '../runs/push.js';
 import { recordRaising } from '../store/state.js';
 import { withoutSource } from './describe.js';
@@ -39,26 +37,10 @@ export type RolloutReading = {
   readonly follows: ReadonlySet<string>;
 };
 
-/** Records that the last stage goes on without `node`, which catches up when it can. */
-export function finishWithout(
-  { database, now }: Pick<PartSettings, 'database' | 'now'>,
-  at: ProcedureStageRef,
-  stage: StageRef,
-  node: NodeIdentity,
-): void {
-  const missed: Missed = isPaired(database, node) ? 'behind' : 'unpaired';
-  recordRaising(database, () => {
-    procedureStore(database).miss(at.run, at.stage, node, missed);
-    if (missed === 'behind') {
-      const busy = runStore(database).inProgress(node) !== undefined;
-      recordMissed(database, node, stage, busy ? 'run-in-progress' : 'unreached', now());
-    }
-  });
-}
-
 /**
  * Records that the stage runs and what it releases, and leaves out the Nodes of `without`. Nothing of
- * the stage has reached any Node before this, and nothing after it withdraws the release.
+ * the stage has reached any Node before this, and nothing after it withdraws the release. Records
+ * nothing for a procedure that was stopped meanwhile.
  */
 export function recordRelease(
   settings: Pick<PartSettings, 'database' | 'now'>,
@@ -69,6 +51,9 @@ export function recordRelease(
   const { database, now } = settings;
   const releases = releaseStore(database);
   recordRaising(database, () => {
+    if (!procedureStore(database).running().includes(at.run)) {
+      return;
+    }
     releases.replace(stage, releaseOf(stage, releases.of(stage)), at.run, now());
     procedureStore(database).advance(at.run, at.stage, 'running');
     for (const node of without) {

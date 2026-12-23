@@ -11,13 +11,16 @@ import { jobDigest } from '@handspike/engine/jobs/schema.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
 
+import { applyPlan } from '../apply/apply.js';
 import { applyFinisher } from '../apply/finisher.js';
 import { at, nodeReporter } from '../apply/fixture.js';
 import type { NodeReport } from '../apply/fixture.js';
+import { planNode } from '../apply/plan.js';
 import { holdStalePending, takePushLock } from '../apply/push-lock.js';
 import { readActivity } from '../database/activity.js';
 import { behindStore } from '../database/behind.js';
-import { openDatabase } from '../database/open.js';
+import { nodeCredentials } from '../database/credentials.js';
+import { openDatabase, openExistingDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { procedureStore, runsToEnd } from '../database/procedures.js';
 import type { ProcedureRunIdentity } from '../database/procedures.js';
@@ -639,6 +642,136 @@ test('a Node the last stage never reached is left to catch up when another Node 
   expect(sent(nodeB)).toEqual([[tool]]);
 });
 
+type End = (hub: Database, node: NodeIdentity) => void;
+const endings: readonly (readonly [string, End])[] = [
+  ['paired again', (hub, node) => void pairForTest(hub, node, now())],
+  ['revoked', (hub, node) => void nodeCredentials(hub).revoke(node, now())],
+];
+
+test.each(endings)(
+  'a Node the last stage never reached is left to catch up when another Node of it is %s',
+  async (_word, end) => {
+    addNodes(nodeA, nodeB);
+    const checkout = clientCheckout();
+    serve(checkout);
+    refuses.add(nodeB);
+    const run = await start(checkout);
+    await reached(1);
+    goAway(nodeB);
+    end(database, nodeA);
+    expect((await ended(run)).state).toBe('stopped');
+    expect(status(run).catchUp).toEqual([nodeB]);
+    expect(shown(run)).toContain('Still to catch up: node-b.');
+    expect([isBehind(nodeA), isBehind(nodeB)]).toEqual([false, true]);
+    refuses.clear();
+    comeBack(nodeB);
+    await checkIn(checkout, nodeB, {});
+    expect(sent(nodeB)).toEqual([[tool]]);
+    // The Node whose pairing ended gets nothing more.
+    await checkIn(checkout, nodeA, {});
+    expect(sent(nodeA)).toEqual([[tool]]);
+  },
+);
+
+test.each(endings)(
+  'a Node that had the last stage and not ended it catches up when another is %s, also from another process',
+  async (_word, end) => {
+    addNodes(nodeA, nodeB);
+    const checkout = clientCheckout();
+    serve(checkout);
+    const run = await start(checkout);
+    await reached(2);
+    goAway(nodeB);
+    await runner.stop();
+    const other = openExistingDatabase(join(folder, 'hub.db'));
+    end(other, nodeA);
+    other.close();
+    expect(record(run)).toMatchObject({ stages: [{ state: 'stopped' }], state: 'stopped' });
+    expect([isBehind(nodeA), isBehind(nodeB)]).toEqual([false, true]);
+    expect(status(run).catchUp).toEqual([nodeB]);
+    expect(runsToEnd(database)(nodeB)).toHaveLength(1);
+    // Its Agent ended the run before any of it started.
+    comeBack(nodeB);
+    finish(nodeB, {}, 'failed');
+    await checkIn(checkout, nodeB, {});
+    expect(sent(nodeB)).toEqual([[tool], [tool]]);
+  },
+);
+
+test.each(endings)(
+  'a Node of the last stage that finished or failed is not left out when another is %s',
+  async (_word, end) => {
+    addNodes(nodeA, nodeB, nodeC);
+    const checkout = clientCheckout({
+      'fleet/hosts/node-c.yaml': 'name: node-c\nos: debian\ntags: [client]\n',
+    });
+    serve(checkout);
+    const run = await start(checkout);
+    await reached(3);
+    finish(nodeB, { '~/tool': 'v1' });
+    finish(nodeC, {}, 'failed');
+    end(database, nodeA);
+    await ended(run);
+    expect(status(run).catchUp).toEqual([]);
+    expect([nodeA, nodeB, nodeC].map(isBehind)).toEqual([false, false, false]);
+  },
+);
+
+test.each(endings)(
+  'a Node that already matched the last stage, which sent it nothing, is not left out when another is %s',
+  async (_word, end) => {
+    addNodes(nodeA, nodeB);
+    agents.get(nodeB)!.report({ '~/tool': 'v1' });
+    const checkout = clientCheckout();
+    serve(checkout);
+    const run = await start(checkout);
+    await reached(1);
+    await poll(() => record(run).stages[0]!.nodes[1]!.part?.sends).toBe(false);
+    end(database, nodeA);
+    await ended(run);
+    expect(status(run)).toMatchObject({
+      catchUp: [],
+      stages: [{ nodes: [{}, { outcome: 'completed' }] }],
+    });
+    expect(isBehind(nodeB)).toBe(false);
+  },
+);
+
+test.each(endings)(
+  'the status names no catch-up for a Node that missed the last stage and was then %s',
+  async (word, end) => {
+    addNodes(nodeA, nodeB);
+    goAway(nodeB);
+    const checkout = clientCheckout();
+    serve(checkout);
+    const run = await start(checkout);
+    await reached(1);
+    finish(nodeA, { '~/tool': 'v1' });
+    await ended(run);
+    end(database, nodeB);
+    expect(status(run).catchUp).toEqual([]);
+    expect(shown(run)).toContain('node-b: missed the stage, and is sent nothing until you apply');
+    expect(shown(run)).not.toContain('Still to catch up');
+    if (word === 'revoked') {
+      return;
+    }
+    comeBack(nodeB);
+    await checkIn(checkout, nodeB, {});
+    expect(sent(nodeB)).toEqual([]);
+
+    const context = { checkout, database, now, pushLocks: locks(), pusher: pusher() };
+    const planned = await planNode(context, nodeB, 'operator', {});
+    if (planned.kind === 'refused') {
+      throw new Error(JSON.stringify(planned.refusal));
+    }
+    await applyPlan(context, planned.plan);
+    expect(shown(run)).toContain('node-b: still has to catch up');
+    finish(nodeB, { '~/tool': 'v1' });
+    await checkIn(checkout, nodeB, { '~/tool': 'v1' });
+    expect(shown(run)).toContain('node-b: caught up');
+  },
+);
+
 test('a Node the last stage can no longer be sent to, after an edit, is left to catch up', async () => {
   addNodes(nodeA, nodeB);
   const checkout = clientCheckout();
@@ -796,7 +929,13 @@ test('a part the stage removes is in the digest, and in the status and the reaso
   edit(checkout, recipes, toolRecipe('v1'));
   /** The digest as the comparison with the folder makes it for a run already recorded. */
   const digestFor = async (identity: typeof first) =>
-    (await composeProcedure({ checkout, database }, request, { earlier: [], identity })).digest;
+    (
+      await composeProcedure({ checkout, database }, request, {
+        earlier: [],
+        identity,
+        machines: [],
+      })
+    ).digest;
   // Nothing was recorded before either, so only what the stage released sets them apart.
   expect(await digestFor(first)).not.toBe(neverHadIt);
   const approved = await digestOf(checkout);

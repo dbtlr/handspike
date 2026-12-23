@@ -311,7 +311,8 @@ found has ended. That happens in these cases:
   `elevation: root`.
 - **Something ended sudo or the launcher early**, such as a signal. To tell
   this apart, Handspike shows a script's own exit of 128 or more as 125, which
-  is a plain failure.
+  is a plain failure. Handspike itself ends a sudo or a launcher that still runs
+  15 seconds after the limit, as behind a sudo that is slow to start.
 - **The Agent stopped during the step.** A script can outlive the Agent. A
   root script then still ends at its own limit.
 - **The Node has no `/bin/ps`**, or hides other accounts' processes from the
@@ -325,7 +326,10 @@ the Hub starts no catch-up for the Node until an operator applies again. The sam
 holds for a package or a schedule change that was cut off. A cut-off file, link,
 setting or step move holds nothing, and a later report finishes it.
 Check the Node first. When nothing of the step still runs, apply again. That
-apply can run the step again.
+apply can run the step again. Apply also when the plan is empty or holds
+everything: the apply tells the Hub that you checked the Node. A run of a
+procedure does not, unless [that procedure](procedures.md#what-stops-a-procedure)
+left the outcome unknown.
 
 The Agent's own work goes on:
 

@@ -16,9 +16,11 @@ import { at } from '../apply/fixture.js';
 import { holdStalePending, takePushLock } from '../apply/push-lock.js';
 import { recordAccessRoute } from '../database/access-routes.js';
 import { readActivity } from '../database/activity.js';
+import { stepsInPlace } from '../database/attempts.js';
 import { behindStore } from '../database/behind.js';
+import { nodeCredentials } from '../database/credentials.js';
 import { advanceBarrier, networkHold } from '../database/network-hold.js';
-import { openDatabase } from '../database/open.js';
+import { openDatabase, openExistingDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { procedureStore, runsToEnd } from '../database/procedures.js';
 import type { ProcedureRunIdentity } from '../database/procedures.js';
@@ -38,6 +40,7 @@ import {
   updateProcedure,
 } from './fixture.js';
 import { composeProcedure } from './plan.js';
+import { planRollback } from './rollback-plan.js';
 import { procedureRunner } from './runner.js';
 import type { ProcedureRunner } from './runner.js';
 import type { StartAnswer } from './start.js';
@@ -674,21 +677,141 @@ test('a stage waits for a Node that is away or busy, and reaches none of its Nod
   expect(record(run).stages[1]?.state).toBe('running');
 });
 
-test('a stage waits for the first report of a Node that was paired again, although it is connected', async () => {
+test.each([
+  ['paired again', () => void pairForTest(database, nodeC, now())],
+  ['revoked', () => void nodeCredentials(database).revoke(nodeC, now())],
+])('a Node that is %s stops the procedure before it sends anything more', async (word, end) => {
+  const checkout = threeNodes();
+  serve(checkout);
+  const run = started(await start(checkout));
+  await reached(1);
+  end();
+  expect(await ended(run)).toMatchObject({
+    reason: `node-c was ${word} while the procedure ran.`,
+    stages: [{ state: 'stopped' }, { state: 'pending' }],
+    state: 'stopped',
+  });
+  // Another Node goes on with what it was sent, and the stage after it never opens.
+  finish(nodeA);
+  await Bun.sleep(50);
+  expect(states(run)).toEqual(['stopped', 'pending']);
+  expect(pushes).toHaveLength(1);
+});
+
+const endings = [
+  ['paired again', (hub: Database) => void pairForTest(hub, nodeC, now())],
+  ['revoked', (hub: Database) => void nodeCredentials(hub).revoke(nodeC, now())],
+] as const;
+
+/** `base` on node-a, then two steps on node-b and node-c, of which the first has `down`, if any. */
+const longFirstStep = (down = '') => `inputs: [version]
+stages:
+  - name: server
+    on: {node: node-a}
+    steps: [{name: base, apply: touch base, down: rm base}]
+  - name: clients
+    on: {tag: client}
+    steps:
+      - {name: backup, apply: slow backup${down}}
+      - {name: install, apply: touch installed, down: rm installed}
+`;
+
+/** Runs `procedure` until node-b works on its first step of the second stage, with node-c waiting. */
+async function untilNodeBWorks(procedure: string) {
+  const checkout = threeNodes();
+  writeFileSync(join(checkout, 'fleet/procedures/update.yaml'), procedure);
+  serve(checkout);
+  const run = started(await start(checkout));
+  await reached(1);
+  finish(nodeA);
+  await reached(3);
+  finish(nodeB, ['working'], { end: false });
+  const { push } = pushes.find(({ node }) => node === nodeB)!;
+  return { checkout, push, run };
+}
+
+test.each(endings)(
+  'when a Node of the stage is %s, another starts no further step, before or after a rollback',
+  async (_word, end) => {
+    const { checkout, push, run } = await untilNodeBWorks(longFirstStep());
+    end(database);
+    expect((await ended(run)).state).toBe('stopped');
+    expect(runsToEnd(database)(nodeB)).toEqual([push.run]);
+
+    // The step at work has no down, so the rollback names it and does not wait for node-b.
+    const plan = await planRollback({ checkout, database, version }, 'update');
+    expect(plan.left).toEqual([expect.objectContaining({ node: nodeB, step: 'backup' })]);
+    const rollback = started(
+      await runner.startRollback({ digest: plan.digest, procedure: 'update' }),
+    );
+    await reached(4);
+    finish(nodeA);
+    const store = procedureStore(database);
+    await poll(() => store.getRollback(rollback)?.state).toBe('completed');
+    expect(runsToEnd(database)(nodeB)).toEqual([push.run]);
+    finish(nodeB, ['completed']);
+    expect(stepsInPlace(database, run).map(({ node, step }) => [node, step])).toEqual([
+      [nodeB, 'backup'],
+    ]);
+  },
+);
+
+test.each(endings)(
+  'when a Node of the stage is %s, a rollback waits for the report of a step at work that has a down',
+  async (_word, end) => {
+    const { checkout, run } = await untilNodeBWorks(longFirstStep(', down: rm backup'));
+    end(database);
+    await ended(run);
+    const rollBack = async () => {
+      const { digest } = await planRollback({ checkout, database, version }, 'update');
+      return runner.startRollback({ digest, procedure: 'update' });
+    };
+    expect(await rollBack()).toEqual({
+      outcome: 'refused',
+      problems: [expect.stringMatching(/^node-b has not reported how run .* ended/u)],
+    });
+    finish(nodeB, ['completed']);
+    expect(await rollBack()).toMatchObject({ outcome: 'started' });
+  },
+);
+
+test.each(endings)(
+  'a Node %s from another process while no Hub serves leaves the same record, and starts no rollback',
+  async (_word, end) => {
+    const { checkout, push, run } = await untilNodeBWorks(longFirstStep(', down: rm backup'));
+    await runner.stop();
+    const other = openExistingDatabase(join(folder, 'hub.db'));
+    end(other);
+    other.close();
+    expect(record(run)).toMatchObject({
+      onFailure: 'rollback',
+      stages: [{ state: 'completed' }, { state: 'stopped' }],
+      state: 'stopped',
+    });
+    expect(runsToEnd(database)(nodeB)).toEqual([push.run]);
+    serve(checkout);
+    runner.resume();
+    finish(nodeB, ['completed']);
+    await Bun.sleep(50);
+    expect(procedureStore(database).latestRollback('update')).toBeUndefined();
+    expect(pushes).toHaveLength(3);
+  },
+);
+
+test('a Node paired again while its stage waits to open gets nothing of it', async () => {
   const checkout = threeNodes();
   serve(checkout);
   const run = started(await start(checkout));
   await reached(1);
   goAway(nodeC);
+  finish(nodeA);
+  await poll(() => states(run)[1]).toBe('waiting');
   pairForTest(database, nodeC, now());
   comeBack(nodeC);
-  finish(nodeA);
-  await poll(() => states(run)[1]).not.toBe('pending');
-  await settled();
-  expect(states(run)[1]).toBe('waiting');
-  expect(pushes).toHaveLength(1);
   agents.get(nodeC)!.report();
-  await reached(3);
+  expect((await ended(run)).state).toBe('stopped');
+  await Bun.sleep(50);
+  expect(pushes).toHaveLength(1);
 });
 
 test('a stage whose Node stays away past the limit stops the procedure and reaches none of its Nodes', async () => {

@@ -23,7 +23,7 @@ export function describePlanRefusal(refusal: PlanRefusal, node: string): string 
       return `The Fleet configuration does not declare ${node}, so the Hub makes no plan for it: ${refusal.detail}`;
     }
     case 'never-reported': {
-      return `${node} has never reported, so the Hub does not know its state and makes no plan for it.`;
+      return `${node} has not reported since it was paired, so the Hub does not know its state and makes no plan for it.`;
     }
     case 'no-home': {
       return `${node} has reported no home folder, so the Hub cannot compare its state with its configuration and makes no plan for it.`;

@@ -1025,6 +1025,28 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE network_hold_next RENAME TO network_hold;
     `,
   },
+  {
+    name: 'What ends the work of a run',
+    number: 28,
+    // Two things end what a run leaves open, besides its own end. `unknown_settled_at` is when an operator
+    // applied after an operation of the run ended with an unknown outcome, and that apply sent nothing: no
+    // later run then shows it. It is NULL for a run recorded before this.
+    // `pairing_ended_at` is when the pairing that a run was pushed under was replaced or revoked. It is
+    // NULL while that pairing stands. The run says it itself, because the times of the two cannot: the
+    // Hub's clock may have been set back between them. For the runs recorded before this, the times are
+    // all there is. `machines` holds what the operator said, for a run or a rollback of a procedure, of
+    // each Node whose pairing ended after the attempt worked on it: the pairing it has now, by the hash
+    // of its Agent's credential, and whether it is the same machine or a new one.
+    sql: `
+      ALTER TABLE run ADD COLUMN ${optionalInstant('pairing_ended_at')};
+      UPDATE run SET pairing_ended_at = (
+        SELECT COALESCE(revoked_at, paired_at) FROM node WHERE identity = run.node
+          AND (revoked_at IS NOT NULL OR paired_at > run.recorded_at));
+      ALTER TABLE run ADD COLUMN ${optionalInstant('unknown_settled_at')};
+      ALTER TABLE procedure_run ADD COLUMN machines TEXT NOT NULL DEFAULT '[]'
+        CHECK (json_valid(machines));
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

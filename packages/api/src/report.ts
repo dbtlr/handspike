@@ -409,9 +409,9 @@ export const reportRecordedSchema = z.object({
    */
   checkInInterval: checkInIntervalSchema.nullable().optional(),
   /**
-   * The runs of a stopped procedure that the Hub gave up on while the Node was away: the Agent
-   * starts no further operation of one and ends it. Read before `last`, which lets a waiting
-   * operation start.
+   * The runs of a procedure that the Hub gave up on, because the Node was away too long or the
+   * procedure stopped while they were at work: the Agent starts no further operation of one and ends
+   * it. Read before `last`, which lets a waiting operation start.
    */
   endRuns: z.array(runIdentitySchema).optional(),
   /** The last entry the Hub holds from `log`, or absent when it holds none. */

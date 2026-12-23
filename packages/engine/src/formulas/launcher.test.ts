@@ -96,6 +96,24 @@ for (const account of ['user', 'root'] as const) {
     await expect(unstopped(executor)).rejects.toThrow(OutcomeUnknownError);
     await expect(unstopped(executor)).rejects.toThrow(/limit of 1 s.*may still run/u);
   });
+
+  test(`a ${account} script whose launcher ends only once the outer limit stops it has an unknown outcome`, async () => {
+    const { executor, run } = fixture(account);
+    // Here the outer limit passes before the launcher's own, as it can behind a slow sudo.
+    const cut: Executor = {
+      ...executor,
+      run: async (program, args, options) =>
+        executor.run(program, args, {
+          ...options,
+          ...(!args.includes('-n') && { timeoutMs: 500 }),
+        }),
+    };
+    // The supervisor of a one-run password starts sudo itself, so it gets no root script here.
+    const authorized = account === 'user' ? [withSudo(cut, 'fake-value')] : [];
+    for (const through of [cut, discoveryExecutor(cut), ...authorized]) {
+      await expect(run('sleep 30', 20, through)).rejects.toThrow(OutcomeUnknownError);
+    }
+  }, 20_000);
 }
 
 test('a user script’s own exit of 128 or more reads as 125, never as a time limit or a signal', async () => {

@@ -14,7 +14,7 @@ import { hub as hubCommands } from '@handspike/hub/src/application.js';
 import { writeCheckout } from '@handspike/hub/src/apply/fixture.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { pairForTest } from '@handspike/hub/src/database/pairing-fixture.js';
-import { procedureStore } from '@handspike/hub/src/database/procedures.js';
+import { procedureStore, runsToEnd } from '@handspike/hub/src/database/procedures.js';
 import { runStore } from '@handspike/hub/src/database/runs.js';
 import { composeProcedure } from '@handspike/hub/src/procedures/plan.js';
 import { RestoreHoldError } from '@handspike/hub/src/store/state.js';
@@ -114,6 +114,46 @@ test('a copy made during a procedure that went on is held, and once confirmed ru
   await agent.queue.idle();
   expect(procedureStore(hub.database).get(procedure)).toMatchObject({ state: 'stopped' });
   expect(log()).toEqual(['backup', 'migrate']);
+  // The run of the copy ended since, so the Hub names it no longer once the Agent has said how.
+  await until(() => runsToEnd(hub.database)(node).length === 0, 'the run of the copy settles');
+}, 60_000);
+
+test('an Agent at work while its Hub is restored ends its step and starts no other of the stopped procedure', async () => {
+  const { backUp, confirmRestore, file, log, path, start, trip } = await fixture({
+    'fleet/procedures/update.yaml': `stages:
+  - name: server
+    on: {node: node-a}
+    steps: [{name: backup, apply: '${working('backup')}'}, {name: migrate, apply: echo migrate >> log}]
+`,
+  });
+  const { agent, hub } = trip;
+  const procedure = await start();
+  await until(() => existsSync(file('backup.started')), 'the first step works');
+  await agent.loop.idle();
+  const run = runStore(hub.database).list(node)[0]!.run;
+  backUp();
+  const marks = () => hub.database.query('SELECT * FROM store_state').get();
+  const atCopy = marks() as { trust_count: number };
+  const nodeB = nodeIdentitySchema.parse('node-b');
+  pairForTest(hub.database, nodeB, hub.now());
+  await (await hub.serveProcedures()).stop();
+  hub.pauseRequests(true);
+  hub.cutConnection();
+  // The Agent of this fixture cannot outlive its Hub. The served database differs from the copy only in
+  // node-b and in its count, so with those of the copy it is what the operator put back.
+  hub.database.run('DELETE FROM credential WHERE node = ?', [nodeB]);
+  hub.database.run('UPDATE store_state SET trust_count = ?', [atCopy.trust_count]);
+  expect(() => openDatabase(path)).toThrow(RestoreHoldError);
+  expect(await confirmRestore()).toContain('Stopped update');
+
+  writeFileSync(file('backup.release'), '');
+  await until(() => agent.timers.has('retry'), 'a report goes unanswered');
+  hub.resumeRequests();
+  agent.timers.fire('retry');
+  await until(() => hub.record(run).endedAt !== undefined, 'the run ends');
+  expect(hub.record(run).operations.map(({ status }) => status)).toEqual(['completed', 'skipped']);
+  expect(procedureStore(hub.database).get(procedure)).toMatchObject({ state: 'stopped' });
+  expect(log()).toEqual(['backup']);
 }, 60_000);
 
 test('a copy made before an apply and a release that a Node is still owed is held, never opened as if nothing were owed', async () => {

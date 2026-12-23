@@ -1,4 +1,5 @@
 import type { Exchange, Unanswered } from '@handspike/api/connection.js';
+import type { CredentialHash } from '@handspike/api/credential.js';
 import type { LogIdentity, NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import {
   logChangedSchema,
@@ -44,6 +45,8 @@ export const agentCallTimeoutMs = 30_000;
 export type ConnectionTarget = {
   readonly calls: Pick<AgentCalls, 'call'>;
   readonly node: NodeIdentity;
+  /** Set to call only the Agent of this pairing, by the hash of its credential. */
+  readonly pairing?: CredentialHash | undefined;
   /** The wait for each answer: `agentCallTimeoutMs` unless a test shortens it. */
   readonly timeoutMs?: number;
 };
@@ -58,6 +61,7 @@ const exchange = async (
 ): Promise<Exchange> =>
   target.calls.call(target.node, name, body, {
     closeOnNoAnswer: name !== 'status',
+    ...(target.pairing !== undefined && { pairing: target.pairing }),
     timeoutMs: target.timeoutMs ?? agentCallTimeoutMs,
   });
 

@@ -151,6 +151,12 @@ export type RunStore = {
    * where the call got. The caller holds the Node's push lock, so no live pusher has one pending.
    */
   holdPendingAsUnanswered: (node: NodeIdentity, at: string) => number;
+  /**
+   * Ends the pairing of `node` for every run pushed under it, and settles each that had not ended,
+   * which it gives, oldest first. No report under that pairing can come any more: an operation at
+   * work has an unknown outcome, and no other one started. The Hub sends none of it again.
+   */
+  endPairing: (node: NodeIdentity, at: string) => readonly RunIdentity[];
   /** The Nodes that have a pending run, in the order of their names. */
   nodesWithPendingRun: () => readonly NodeIdentity[];
   /**
@@ -170,13 +176,17 @@ export type RunStore = {
     node: NodeIdentity,
   ) => { run: RunIdentity; endedAt: string; lacking: number } | undefined;
   /**
-   * The operation that may still be at work, its outcome unknown, from the run of `node` that ended
-   * last, a run of a procedure's steps included. A later run settles it, since only an operator starts
-   * one over it. A file or setting that was cut off starts no program, so it is not one.
+   * The newest operation of `node` that may still be at work, its outcome unknown, until an operator
+   * who could know of it acts. A later apply whose run ended settles it, and so does
+   * `settleUnknown`. For a run of a procedure, so does a later run or rollback of the same procedure
+   * that ended on the Node. A run of another procedure settles nothing. A file or setting that was
+   * cut off starts no program, so it is not one.
    */
   unknownOutcome: (
     node: NodeIdentity,
   ) => { run: RunIdentity; endedAt: string; operation: string } | undefined;
+  /** Settles every unknown outcome of `node`: an operator applied since, and nothing was sent. */
+  settleUnknown: (node: NodeIdentity, at: string) => void;
   /** A Node's runs whose call is pending or unanswered, oldest first. */
   awaiting: (
     node: NodeIdentity,
@@ -201,6 +211,7 @@ type RunRow = {
   recorded: number;
   settled_at: string | null;
   ended_at: string | null;
+  pairing_ended_at: string | null;
 };
 
 type OperationRow = {
@@ -230,6 +241,10 @@ const neverAcceptedDetail =
 // earlier log held, only that no operation started, since none had its working entry held.
 const logChangedDetail =
   "The run was withdrawn: its push got no answer, and the Agent's log changed since the push, so the run is never pushed again. None of it was carried out: no operation starts before the Hub holds its working entry, and the Hub held none for this run.";
+
+// The detail of each operation of a run whose push got no answer before its pairing ended.
+const pairingEndedDetail =
+  'The run was set aside: the pairing it was pushed under ended before the push got an answer. None of it was carried out: no operation starts before the Hub holds its working entry, and the Hub held none for this run.';
 
 const isAwaiting = (outcome: RunOutcome): outcome is 'pending' | 'unanswered' =>
   outcome === 'pending' || outcome === 'unanswered';
@@ -374,6 +389,10 @@ const carriesConfiguration = `(procedure_run IS NULL OR EXISTS (SELECT 1 FROM pr
   WHERE each.procedure_run = run.procedure_run AND each.stage = run.procedure_stage
     AND each.work = 'rollout'))`;
 
+/** The name of the procedure that the run in `table` is of, or NULL for an apply. */
+const procedureOfRun = (table: 'run' | 'later') =>
+  `(SELECT procedure FROM procedure_run WHERE identity = ${table}.procedure_run)`;
+
 export function isRetirement(operation: { formula: string; inputs: unknown }) {
   const { inputs } = operation;
   return (
@@ -387,7 +406,8 @@ export function isRetirement(operation: { formula: string; inputs: unknown }) {
 
 // Derive the mark in push order from the folded history. Replay and restart
 // use the same rows. A late report for older work cannot undo a newer decision. A procedure's step
-// or its down is no part of the Node's configuration, so its need is no need of the Node.
+// or its down is no part of the Node's configuration, so its need is no need of the Node. A need found
+// under an ended pairing says nothing of the machine that holds the Node's name now.
 export function discoveredNeeds(database: Database, node: NodeIdentity) {
   const rows = database
     .query<{ operation: string; formula: string }, [string]>(`
@@ -395,7 +415,7 @@ export function discoveredNeeds(database: Database, node: NodeIdentity) {
         SELECT operation, formula, reason,
           row_number() OVER (PARTITION BY formula, operation ORDER BY recorded DESC) AS position
         FROM run_operation JOIN run ON run.identity = run_operation.run
-        WHERE node = ? AND formula NOT IN ('procedures.step', 'procedures.down') AND (reason = 'needs-sudo' OR (authorized = 1 AND status = 'completed'))
+        WHERE node = ? AND pairing_ended_at IS NULL AND formula NOT IN ('procedures.step', 'procedures.down') AND (reason = 'needs-sudo' OR (authorized = 1 AND status = 'completed'))
       ) WHERE position = 1 AND reason = 'needs-sudo'`)
     .all(node);
   return new Map(rows.map((row) => [row.operation, row.formula]));
@@ -416,6 +436,14 @@ export function runStore(database: Database): RunStore {
   );
   const pendingToUnanswered = database.query(
     "UPDATE run SET outcome = 'unanswered', settled_at = ? WHERE node = ? AND outcome = 'pending'",
+  );
+  const unsettledRuns = database.query<{ identity: string; outcome: RunOutcome }, [string]>(
+    `SELECT identity, outcome FROM run
+     WHERE node = ? AND (outcome IN ('pending', 'unanswered') OR (outcome = 'accepted' AND ended_at IS NULL))
+     ORDER BY recorded`,
+  );
+  const markPairingEnded = database.query(
+    'UPDATE run SET pairing_ended_at = ? WHERE node = ? AND pairing_ended_at IS NULL',
   );
   const pendingNodes = database.query<{ node: string }, []>(
     "SELECT DISTINCT node FROM run WHERE outcome = 'pending' ORDER BY node",
@@ -446,9 +474,17 @@ export function runStore(database: Database): RunStore {
     [string]
   >(
     `SELECT identity, ended_at, formula, operation
-     FROM (SELECT * FROM run WHERE node = ? AND ended_at IS NOT NULL ORDER BY recorded DESC LIMIT 1)
-     JOIN run_operation ON run_operation.run = identity
-     WHERE outcome_unknown = 1 ORDER BY position`,
+     FROM run JOIN run_operation ON run_operation.run = identity
+     WHERE node = ? AND ended_at IS NOT NULL AND unknown_settled_at IS NULL AND outcome_unknown = 1
+       AND NOT EXISTS (SELECT 1 FROM run AS later
+         WHERE later.node = run.node AND later.recorded > run.recorded AND later.ended_at IS NOT NULL
+           AND (later.procedure_run IS NULL OR ${procedureOfRun('later')} = ${procedureOfRun('run')}))
+     ORDER BY recorded DESC, position`,
+  );
+  const settleUnknown = database.query(
+    `UPDATE run SET unknown_settled_at = ?
+     WHERE node = ? AND ended_at IS NOT NULL AND unknown_settled_at IS NULL
+       AND EXISTS (SELECT 1 FROM run_operation WHERE run = identity AND outcome_unknown = 1)`,
   );
   const awaitingRuns = database.query<{ identity: string; outcome: RunOutcome }, [string]>(
     `SELECT identity, outcome FROM run WHERE node = ? AND outcome IN ('pending', 'unanswered')
@@ -585,6 +621,20 @@ export function runStore(database: Database): RunStore {
     },
   );
 
+  const endPairing = database.transaction((node: NodeIdentity, at: string) => {
+    const unsettled = unsettledRuns.all(node);
+    for (const { identity, outcome } of unsettled) {
+      if (isAwaiting(outcome)) {
+        markOutcome.run('withdrawn', null, at, identity);
+        skipUndecided(pairingEndedDetail, at, identity);
+      } else {
+        statements.lose(identity, 'the pairing it was pushed under ended', at);
+      }
+    }
+    markPairingEnded.run(at, node);
+    return unsettled.map(({ identity }) => runIdentitySchema.parse(identity));
+  });
+
   const readRun = (row: RunRow): RunRecord => {
     const accepted =
       row.accepted_log === null || row.accepted_sequence === null || row.accepted_digest === null
@@ -617,6 +667,10 @@ export function runStore(database: Database): RunStore {
             ? [{ outcome: row.outcome, run: runIdentitySchema.parse(row.identity) }]
             : [],
         ),
+    endPairing: (node, at) => {
+      assertInstant('at', at);
+      return endPairing.immediate(node, at);
+    },
     get: (run) => {
       const row = findRun.get(run);
       return row === null ? undefined : readRun(row);
@@ -689,6 +743,10 @@ export function runStore(database: Database): RunStore {
       assertInstant('at', at);
       return recordWithdrawn.immediate(node, run, place, at);
     },
+    settleUnknown: (node, at) => {
+      assertInstant('at', at);
+      settleUnknown.run(at, node);
+    },
     unknownOutcome: (node) => {
       const row = lastUnknown
         .all(node)
@@ -709,7 +767,8 @@ export type ReportFold = {
   /**
    * Whether `entry` is a fork: other content at a place an answer named, or the acceptance of a run
    * the Hub never pushed to the Node, holds as refused or withdrawn, or holds as accepted at another
-   * place. The report records nothing from a fork on. Changes nothing.
+   * place. A run whose pairing ended is none: the Hub settled it with no word from the Agent, whose
+   * log, on the same machine, can hold what it accepted. The report records nothing from a fork on. Changes nothing.
    */
   isFork: (entry: ReportEntry) => boolean;
   /** Folds `entry`, which is not a fork and which the Hub records now, into its run's record. */
@@ -805,7 +864,7 @@ export function runFolder(database: Database): RunFolder {
       if (row === null || row.node !== node) {
         return true;
       }
-      if (isAwaiting(row.outcome)) {
+      if (isAwaiting(row.outcome) || row.pairing_ended_at !== null) {
         return false;
       }
       const place = {
