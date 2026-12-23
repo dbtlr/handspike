@@ -47,6 +47,25 @@ export const runOperationSchema = z.strictObject({
 
 export type RunOperation = z.infer<typeof runOperationSchema>;
 
+// The formulas that start no program that changes the Node. When the Agent stops during one,
+// nothing of it runs on, and the next attempt looks at the real target before it changes anything.
+const startsNoProgram: ReadonlySet<string> = new Set([
+  'files.file',
+  'files.link',
+  'packages.updates',
+  'scripts.move',
+  'settings.key',
+]);
+
+/**
+ * Whether an operation of unknown outcome can still be at work on the Node: it started programs, which
+ * can outlive the Agent and their time limit. Nothing may start over such work without an operator.
+ */
+export const mayStillRun = (operation: {
+  readonly formula: string;
+  readonly outcomeUnknown: boolean;
+}): boolean => operation.outcomeUnknown && !startsNoProgram.has(operation.formula);
+
 /** A push: the Hub sends a run once, naming the log it holds as the Node's current one. */
 export const runPushSchema = z
   .strictObject({

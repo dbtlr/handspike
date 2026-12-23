@@ -149,6 +149,19 @@ through an existing passwordless rule. It checks the preferred candidate
 again after refreshing. A password request holds work for an operator.
 The Agent never retains an apply password for the next check.
 
+### When an upgrade has an unknown outcome
+
+An upgrade that reached its time limit, or that an Agent's restart cut off, can
+still be at work. The Agent does not start it again. At the next interval it
+records a `held` entry that says to check the Node, and goes on to the other
+items. The same holds after a pushed change of the package whose outcome is
+unknown.
+
+Check the Node. When nothing of the upgrade still runs, apply again. The next
+scheduled check clears the hold once that apply has changed the package, or has
+failed with a known outcome. It also clears the hold when the upgrade had
+landed after all.
+
 ### Check before the next interval
 
 The Agent still lists installed versions at check-in. It can reuse the last

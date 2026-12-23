@@ -654,6 +654,17 @@ test("the behind detail never says an Agent at the Hub's version is not at it", 
   );
 });
 
+test('a refreshed behind detail keeps the time of the apply that made the mark', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  replyTo = () => refused('wrong_platform');
+  behindStore(database).mark(nodeA, 'not-at-hub-version', 'Behind.', undefined, at(0));
+  clock = 60_000;
+  await runner().bring(nodeA, 'schedule');
+  const mark = behindStore(database).get(nodeA);
+  expect(mark?.detail).toContain('wrong_platform');
+  expect(mark?.recordedAt).toBe(at(0));
+});
+
 test('no run is pushed while a step is under way, and the refusal says where the steps stand', async () => {
   report({ agent: oldVersion, cli: oldVersion });
   replyTo = (call) => (call.name === 'status' ? statusOk : accepted(call, ['agent', 'cli']));

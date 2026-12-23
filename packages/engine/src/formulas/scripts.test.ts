@@ -124,7 +124,7 @@ test.each([
 
 test.each([
   { check: 'echo bad > started; if', detail: /syntax/u },
-  { check: 'kill -TERM $$', detail: /143/u },
+  { check: 'kill -TERM $$', detail: /exited 125/u },
   { check: 'exit 2', detail: /still fails/u },
   { check: 'exit 0', state: 'absent', down: ':', detail: /still fails/u },
   { check: 'exit 2', apply: 'exit 5', detail: /apply.*5/u },

@@ -116,6 +116,11 @@ export type LocalLog = {
   readonly runEntries: (run: string) => readonly LogEntry[];
   /** The last independent hold transition for this subject, including clearance. */
   readonly lastHold: (subject: string) => LogEntry | undefined;
+  /**
+   * The last entry that ends an attempt at `subject`, an independent one or one of a pushed run. An
+   * operation that was skipped was no attempt. No index serves it, so it reads the whole log.
+   */
+  readonly lastOutcome: (subject: string) => LogEntry | undefined;
   /** Entries imported from this installation's append-only evidence file into this log. */
   readonly occurrenceCount: (installation: string) => number;
   /** Independent starts with no outcome in this log, in start order. */
@@ -521,6 +526,14 @@ function openedLog(
       WHERE kind = 'activity' AND json_extract(payload, '$.event') IN ('held','hold-changed','cleared')
         AND json_extract(payload, '$.subject') = ? ORDER BY sequence DESC LIMIT 1`,
   );
+  const selectOutcome = database.query<EntryRow, [string]>(
+    `SELECT ${entryColumns} FROM log_entry
+      WHERE (kind = 'activity' AND json_extract(payload, '$.attempt') IS NOT NULL
+          AND json_extract(payload, '$.subject') = ?1)
+        OR (kind = 'operation' AND json_extract(payload, '$.status') IN ('completed','failed')
+          AND json_extract(payload, '$.operation') = ?1)
+      ORDER BY sequence DESC LIMIT 1`,
+  );
   // Match the integer affinity of sequence in the index and its lookup. A bare
   // json_extract otherwise makes SQLite scan the outcomes once per start.
   const unfinished = database.query<EntryRow, []>(
@@ -538,6 +551,7 @@ function openedLog(
     imported,
     unfinished,
     selectHold,
+    selectOutcome,
     last,
     insert,
     select,
@@ -603,6 +617,10 @@ function openedLog(
     identity,
     lastHold: (subject) => {
       const row = reading(() => selectHold.get(subject));
+      return row === null ? undefined : readEntry(row);
+    },
+    lastOutcome: (subject) => {
+      const row = reading(() => selectOutcome.get(subject));
       return row === null ? undefined : readEntry(row);
     },
     lastSequence: () => reading(() => last.get())?.sequence ?? 0,

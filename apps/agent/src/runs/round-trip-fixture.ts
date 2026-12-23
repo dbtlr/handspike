@@ -142,14 +142,14 @@ export async function until(
 
 // A real host whose programs run with a plain PATH, for the local executor in a scratch home. The
 // machine's own sudo never runs, whatever its rules allow. A test that needs sudo scripts it.
-function scratchHost(home: string): Host {
+function scratchHost(home: string, sudo = '/usr/bin/false'): Host {
   const handle = processHandle();
   return {
     env: { HOME: home, PATH: '/usr/bin:/bin' },
     home,
     platform,
     spawn: (command, args, options) =>
-      handle.spawn(command === '/usr/bin/sudo' ? '/usr/bin/false' : command, args, {
+      handle.spawn(command === '/usr/bin/sudo' ? sudo : command, args, {
         ...options,
         cwd: options?.cwd ?? '/',
         env: options?.env ?? {},
@@ -274,6 +274,8 @@ export type RoundTrip = {
 
 export type RoundTripOptions = {
   readonly programs?: Record<string, ScriptedProgram>;
+  /** The path of a program that runs in place of the machine's sudo, which refuses by default. */
+  readonly sudo?: string | undefined;
   readonly agentClock?: () => Date;
   /**
    * The formulas the Agent holds and reports, every built-in formula unless given, as an older
@@ -321,6 +323,7 @@ export async function startRoundTrip(
     fleet,
     withdrawAttempts,
     programs,
+    sudo,
     agentClock = () => new Date(),
     formulas = builtInFormulas,
   }: RoundTripOptions = {},
@@ -528,7 +531,7 @@ export async function startRoundTrip(
       try {
         const endAtStart = settleRunsAtStart(log, now());
         const scope = holdCaptureScope({ path: paths.captureScope, platform, warn: () => {} });
-        const host = scratchHost(home);
+        const host = scratchHost(home, sudo);
         const scripted = programs && scriptedExecutor(home, programs);
         const executor = scripted ?? localExecutor(host, new AbortController().signal);
         kept =

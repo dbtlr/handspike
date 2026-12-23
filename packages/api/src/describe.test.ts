@@ -157,6 +157,19 @@ test('a run with a failed or skipped operation, or a lost run, has not completed
   });
 });
 
+test('a run with an unknown outcome says that the Hub sends no more by itself, never that it is pushed again', () => {
+  const script = { formula: 'scripts.step', id: 'scripts.step:setup', outcomeUnknown: true };
+  const { lines } = describeRunEnding(ended([op('failed', script)]), nodeA, 0);
+  expect(lines.at(-1)).toBe(
+    'The outcome of scripts.step:setup is unknown, so the Hub sends no more by itself. Check node-a, then apply again.',
+  );
+});
+
+test('a file that was cut off is pushed again, since nothing of it still runs', () => {
+  const { lines } = describeRunEnding(ended([op('failed', { outcomeUnknown: true })]), nodeA, 0);
+  expect(lines.at(-1)).toContain('pushes these again at a later report');
+});
+
 const held = (operation: string) => describeHoldReason({ kind: 'requires-held', operation });
 
 test('each package hold tells the operator the next step', () => {

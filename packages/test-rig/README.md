@@ -261,7 +261,10 @@ step that lists it. With full passwordless sudo a root step runs in an
 ordinary apply, a system schedule installs and leaves the same way, and the
 root step reports drift at a scheduled check-in and, with an apt install
 on Debian, lands in catch-up after the Node was away. The apt install needs
-network access. The test removes the guest account, marker directory
+network access. A slow root step is stopped at its limit with everything it
+started, under full passwordless sudo and under a one-run password. A slow
+command that a step starts through sudo leaves the outcome unknown, and the
+step after it is skipped. The test removes the guest account, marker directory
 and temporary rules on exit. Use fresh guests after an interrupted test.
 
 ### Verify additional accounts and SSH keys

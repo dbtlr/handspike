@@ -273,7 +273,9 @@ test('an action that an Agent restart interrupted is reported so, stops the proc
   await working('first');
   await crash(all, 'first');
   const status = await ended(run);
-  expect(status.reason).toMatch(/restarted during action first.*outcome is unknown.*Check node-a/u);
+  expect(status.reason).toMatch(
+    /outcome of action first on node-a is unknown: The Agent stopped.*Check node-a/u,
+  );
   expect(status.stages[0]?.nodes[0]?.outcome).toBe('unknown');
   expect(steps(run)).toEqual(['first interrupted', 'second skipped', 'third skipped']);
   trip.agent.timers.fire('check-in');
@@ -296,7 +298,9 @@ test('after a restart during a checked step, the next run’s check tells whethe
   const run = await start();
   await working('first');
   await crash(all, 'first');
-  expect((await ended(run)).reason).toMatch(/restarted during step first.*its check tells/u);
+  expect((await ended(run)).reason).toMatch(
+    /outcome of step first on node-a is unknown: The Agent stopped.*its check tells/u,
+  );
   expect(steps(run)).toEqual(['first interrupted']);
   await until(() => all.exists('done'), 'the step’s own program ends');
   const next = await start();

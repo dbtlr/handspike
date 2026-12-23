@@ -246,7 +246,12 @@ ordinary outage, use the steps below.
    owed from current state. Allow for another check-in and fresh captures.
 3. If a reply was lost, look up the original run and inspect its effects.
    Stopping the CLI stops following the run. The work can continue.
-   Report an unknown outcome as unknown. Never repeat an action just
+   Report an unknown outcome as unknown. After one in a script, a package
+   or a job, the Hub starts no catch-up for the Node: check that nothing of
+   it still runs, then apply again. A cut-off file, link, setting or step
+   move is finished at a later report. The Agent's scheduled upgrades and
+   installed jobs go on. An upgrade whose own outcome is unknown is held
+   until you apply, and does not hold catch-up. Never repeat an action just
    because its acknowledgment was lost. Review remaining work separately.
 4. If still stuck, report the failing stage, last confirmed result and
    next check. If verification fails, check the Hub's certificate and

@@ -46,7 +46,7 @@ type ListedStatus = {
 type StepStatus = {
   readonly name: string;
   readonly action: boolean;
-  /** `interrupted` is a step the Agent stopped during; the detail says whether it had started. */
+  /** `interrupted` is a step of unknown outcome, or one that never started; the detail says which. */
   readonly status: RecordedOperation['status'] | 'interrupted';
   readonly detail?: string;
 };

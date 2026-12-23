@@ -46,8 +46,9 @@ export type RunPayload = z.infer<typeof runPayloadSchema>;
 
 /**
  * An `operation` entry: the operation started (`working`, with no detail), or ended with its
- * detail. `interrupted` marks an operation the Agent failed at its start because it stopped while
- * the operation was working. The Hub cannot assume the change took effect. `applyStarted` marks an
+ * detail. `interrupted` marks an operation whose outcome is unknown: the Agent failed it at its start
+ * because it stopped while the operation was working, or a program of it may still run past its
+ * time limit. The Hub cannot assume the change took effect. `applyStarted` marks an
  * ended operation that went on from its check to its apply, so an operation without it changed
  * nothing: its check held, or something failed before the apply. An interrupted one cannot tell.
  */

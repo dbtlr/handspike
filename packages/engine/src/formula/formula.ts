@@ -304,6 +304,8 @@ export function operation<Inputs, Found>(
  */
 export type OperationResult = {
   reason?: 'needs-sudo';
+  /** A failed operation that a program can still be carrying out, so nothing may run over it. */
+  outcomeUnknown?: true;
   id: string;
   /** The formula's one-line description of it. Redacted. */
   operation: string;

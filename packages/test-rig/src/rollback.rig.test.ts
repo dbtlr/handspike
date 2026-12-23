@@ -283,7 +283,9 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
     agents.set('node-b', serveAgent(on('node-b')));
     const stopped = await interrupted;
     expect(stopped.code, stopped.stderr).toBe(65);
-    expect(stopped.stderr).toContain('the Agent of node-b restarted during action update');
+    expect(stopped.stderr).toContain(
+      'the outcome of action update on node-b is unknown: The Agent stopped',
+    );
     expect(stopped.stderr).not.toContain('Rolling back.');
     expect((await latest()).rollback).toBeUndefined();
     expect(await left('node-a')).toEqual(allOnA);

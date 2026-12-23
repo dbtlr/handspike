@@ -1,3 +1,4 @@
+import { OutcomeUnknownError } from '../executor/bounded.js';
 import { NeedsSudoError } from '../executor/sudo.js';
 import type { Formula, FormulaContext } from '../formula/formula.js';
 import { procedureDownInputs, procedureStepInputs } from '../layers/scripts.js';
@@ -129,7 +130,7 @@ async function readStep(ctx: FormulaContext, step: Checked) {
   try {
     await runCheck(ctx, asScript(step), () => true);
   } catch (error) {
-    if (error instanceof NeedsSudoError) {
+    if (error instanceof NeedsSudoError || error instanceof OutcomeUnknownError) {
       throw error;
     }
     throw new Error(

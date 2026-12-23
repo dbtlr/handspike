@@ -6,6 +6,7 @@ import { expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
 import { redacted } from '../capture/redact.js';
+import { OutcomeUnknownError } from '../executor/bounded.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import type { Kept } from './drift.js';
 import { operation } from './formula.js';
@@ -1114,6 +1115,42 @@ test('a failed operation that is neither attended nor a barrier stops nothing it
   ]);
   expect(results.map((r) => r.status)).toEqual(['failed', 'completed']);
 });
+
+test.each(['probe', 'apply', 'verify'] as const)(
+  'a program that may still run after the %s leaves the outcome unknown and stops the run',
+  async (part) => {
+    const { calls, formula } = machine();
+    const running = async () => {
+      throw new OutcomeUnknownError('it may still run');
+    };
+    let probes = 0;
+    const escaped = formula('t.escaped', {
+      ...(part === 'apply' && { apply: running }),
+      ...(part !== 'apply' && {
+        probe: async () => {
+          probes += 1;
+          return probes === (part === 'probe' ? 1 : 2) ? running() : { found: null, known: true };
+        },
+      }),
+    });
+    const results = await runOperations(context([formula('t.set'), escaped]), [
+      op('t.escaped', 'x'),
+      op('t.set', 'b'),
+    ]);
+    expect(results).toMatchObject([
+      {
+        detail: expect.stringContaining('it may still run'),
+        outcomeUnknown: true,
+        status: 'failed',
+      },
+      {
+        detail: 'the run stopped because the outcome of t.escaped:x is unknown',
+        status: 'skipped',
+      },
+    ]);
+    expect(calls).not.toContain('apply b');
+  },
+);
 
 test('a caller that ends the run skips the operation about to start and every one not yet started', async () => {
   const { calls, formula } = machine();

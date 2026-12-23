@@ -603,6 +603,12 @@ A failed step can then start a rollback, as
 other stop does.
 
 - **A step fails.** The rest of that Node's steps in the stage are skipped.
+  A step that reaches its time limit fails once it has stopped.
+- **A step may still run past its limit.** Its outcome is unknown when
+  Handspike [cannot stop everything it started](fleet-configuration.md#what-happens-at-the-limit),
+  as when a step with `elevation: sudo` runs a slow command through sudo. The
+  steps below it are skipped, and no rollback starts. Check the Node before
+  you start again.
 - **A Node goes away.** A Node that disconnects during its stage has 10
   minutes to return. Its Agent finishes the step it was running and starts no
   other until the Hub hears from it. When the Node returns in time, the Hub
@@ -619,7 +625,8 @@ other stop does.
   work was done. An interrupted action cannot: its outcome is unknown, and
   neither the Agent nor the Hub runs it again. Check the Node before you
   start again.
-- **The stage cannot be sent**, as steps 1 and 2 describe.
+- **The stage cannot be sent**, as steps 1 and 2 describe. A stage is not sent
+  to a Node where another run has left an outcome unknown since the approval.
 - **A network check fails.** A step that sets `changesNetwork: true` is
   followed by the [fresh connection check](network-recovery.md#review-and-apply).
   A failed check stops the procedure and leaves the Node's network recovery
@@ -693,7 +700,8 @@ stages:
 
 A down is Bash, as an apply is. It runs as the step's apply runs: as the same
 account, with the same elevation, from the home folder and within
-`changeTimeoutSeconds`. `changesNetwork: true` on a step marks its down as
+`changeTimeoutSeconds`, with [the same end at that limit](fleet-configuration.md#what-happens-at-the-limit).
+`changesNetwork: true` on a step marks its down as
 well as its apply. A step with or without a check can declare a down, and a
 step without one is left as it is when the procedure rolls back.
 
@@ -854,8 +862,8 @@ Every other stop leaves the work in place and waits for you:
 
 - The failure choice is `stop`.
 - A stage could not be sent.
-- A Node went away, or an Agent's restart interrupted a step, so an outcome
-  in the stage is unknown.
+- A Node went away, an Agent's restart interrupted a step, or a step may still
+  run past its time limit, so an outcome in the stage is unknown.
 - A network check failed.
 - A rollout stage did not succeed.
 
@@ -1008,8 +1016,9 @@ was rolled back, each that is still in place, and each down whose outcome is
 unknown.
 
 - **A down fails.** The rest of that Node's downs in the stage are skipped.
-- **A down's outcome is unknown.** An Agent's restart interrupted it, or its
-  Node went away and did not return within 10 minutes. Neither the Agent nor
+- **A down's outcome is unknown.** An Agent's restart interrupted it, it may
+  still run past its time limit, or its Node went away and did not return
+  within 10 minutes. Neither the Agent nor
   the Hub runs it again without a new approval.
 - **A stage's downs cannot be sent.** A Node is not Ready and free of other
   runs within 10 minutes, a Node has a network recovery hold, or a down now
@@ -1119,7 +1128,8 @@ Stage clients: completed
 Still to catch up: node-c.
 ```
 
-A step that an Agent's restart interrupted shows as `interrupted`. The command
+A step that an Agent's restart interrupted, or that may still run past its
+time limit, shows as `interrupted`. The command
 exits 0 whatever the run came to, and 65 for a procedure that has not run.
 
 In a rollback, a down shows as `rolled back`, `down failed`, `interrupted`,

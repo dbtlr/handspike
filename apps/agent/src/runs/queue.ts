@@ -482,6 +482,7 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
                 operationPayload(
                   {
                     ...(applying.has(index) && { applyStarted: true }),
+                    ...(result.outcomeUnknown && { interrupted: true }),
                     operation,
                     run: run.run,
                     status: result.status,

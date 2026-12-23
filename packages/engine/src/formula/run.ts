@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { redacted, redactString, redactText, redactValue, secretForms } from '../capture/redact.js';
 import { createBackup } from '../executor/backup.js';
+import { OutcomeUnknownError } from '../executor/bounded.js';
 import type { Executor } from '../executor/executor.js';
 import { NeedsSudoError } from '../executor/sudo.js';
 import { keep } from './drift.js';
@@ -121,9 +122,10 @@ export function formulaPass(ctx: Pick<RunContext, 'executor' | 'backupDir' | 'pr
  *   shorter than four characters is not removed as text, since it would mangle what surrounds it.
  *   An operation whose id holds a value in `secrets` fails, and its result's id is redacted.
  *
- * - Stopping: when an attended operation or a barrier fails, for any reason, every operation not
- *   yet started is skipped, naming it. Such an operation is never batched with others,
- *   so its failure is its own.
+ * - Stopping: when an attended operation or a barrier fails, for any reason, or a program of any
+ *   operation may still run (`OutcomeUnknownError`), every operation not yet started is skipped,
+ *   naming it. An attended operation or a barrier is never batched with others, so its failure is
+ *   its own.
  * - Ending: a `RunEndedError` from `starting` skips that operation and every one not yet started.
  * - Reporting: `starting` is called as an operation starts, and `ended` with its result once it is
  *   decided. An operation that fails or is skipped before it starts gets `ended` only.
@@ -153,7 +155,7 @@ export async function runOperations(
       await ctx.ended?.(next.result, next.index, next.kept);
     }
   };
-  // The id of the attended operation or barrier whose failure stopped the run, once one has.
+  // Why a failed operation stopped the run, once one has.
   let stoppedBy: string | undefined;
   // Why the caller ended the run, once it has.
   let endedBy: string | undefined;
@@ -165,7 +167,9 @@ export async function runOperations(
     kept: Kept = { kind: 'none' },
     error?: unknown,
   ): void => {
+    const outcomeUnknown = error instanceof OutcomeUnknownError;
     const result = {
+      ...(outcomeUnknown && { outcomeUnknown }),
       ...(error instanceof NeedsSudoError ? { reason: 'needs-sudo' as const } : {}),
       id: prepared.id,
       operation: prepared.description,
@@ -174,8 +178,10 @@ export async function runOperations(
     };
     results.set(index, result);
     decided.push({ index, result, kept });
-    if (status === 'failed' && stops(ops[index]!) && stoppedBy === undefined) {
-      stoppedBy = prepared.id;
+    if (outcomeUnknown) {
+      stoppedBy ??= `the run stopped because the outcome of ${prepared.id} is unknown`;
+    } else if (status === 'failed' && stops(ops[index]!)) {
+      stoppedBy ??= `the run stopped when ${prepared.id} failed`;
     }
   };
 
@@ -190,9 +196,8 @@ export async function runOperations(
 
   for (let left = pending(); left.length > 0; left = pending()) {
     if (endedBy !== undefined || stoppedBy !== undefined) {
-      const why = endedBy ?? `the run stopped when ${String(stoppedBy)} failed`;
       for (const { op, index } of left) {
-        resolve(index, unstarted(op), 'skipped', why);
+        resolve(index, unstarted(op), 'skipped', endedBy ?? stoppedBy!);
       }
       await report();
       break;

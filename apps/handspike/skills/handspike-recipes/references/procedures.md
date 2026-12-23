@@ -88,7 +88,7 @@ All Nodes of a stage run it at the same time. To update one Node before another,
 
 A step takes `inputs`, `outputs`, `check`, `apply`, `down`, `elevation`, `checkAs`, `passwordlessSudo`, `changesNetwork`, `checkTimeoutSeconds` and `changeTimeoutSeconds`, as [a script step](scripts.md#declare-a-step) does. It has no `state` and no `needsFacts`: planning refuses each. Its `down` never removes anything by declaration: it runs only when [the procedure rolls back](#take-the-work-back-when-a-step-fails).
 
-The `check` is optional here, and that is a trap. A step without one is an **action**: nothing can tell whether its work is done, so every procedure run that reaches it repeats it, and one that an Agent's restart interrupts has an unknown outcome that a person must look into.
+The `check` is optional here, and that is a trap. A step without one is an **action**: nothing can tell whether its work is done, so every procedure run that reaches it repeats it, and one that an Agent's restart interrupts, or that may still run [past its time limit](scripts.md#set-time-limits), has an unknown outcome that a person must look into.
 
 Ask of each step: *can a command tell that this is already done?* If it can, write the check, with [the same exit codes](scripts.md#write-the-check). An install has a version to compare. A migration has a list of pending changes. A restarted service has a start time or a running version. The step then settles without its apply when a stopped procedure starts again, and its apply is verified.
 
@@ -144,7 +144,7 @@ What a rollback does not take back, and what to tell the operator:
 
 - **A step with no `down` stays as it is.** The rollback names it. Give a down to every step whose work would be wrong to keep, and say in your answer which steps have none and why.
 - **A rollout stage is never rolled back.** What it released stays on its Nodes. To take that back, the operator restores the earlier text in the folder and runs the procedure again. Keep downs out of the stages before a rollout stage unless the old state and the released declarations can live together: the plan warns about them.
-- **Only a failed step rolls back by itself.** When a Node goes away, an Agent restarts during a step, a stage cannot be sent or a rollout stage fails, the procedure stops with the work in place, and the operator decides.
+- **Only a failed step rolls back by itself.** When a Node goes away, an Agent restarts during a step, a step may still run past its time limit, a stage cannot be sent or a rollout stage fails, the procedure stops with the work in place, and the operator decides.
 
 ## Roll out declarations in order
 

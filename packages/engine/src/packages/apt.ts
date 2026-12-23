@@ -1,3 +1,4 @@
+import { unknownAtLimit } from '../executor/bounded.js';
 import type { Executor } from '../executor/executor.js';
 import { asRoot } from '../executor/sudo.js';
 import type { AptItem, AptObservation, PackageUpdate } from './schema.js';
@@ -360,12 +361,14 @@ async function read(executor: Executor, program: string, args: string[]): Promis
 
 async function change(executor: Executor, args: string[], timeoutMs: number): Promise<AptChanged> {
   const command = `apt-get ${args.join(' ')}`;
-  const ran = await executor.run('/usr/bin/sudo', [...aptGetPrefix, ...args], {
-    cwd: '/',
-    input: '',
-    isolated: true,
-    timeoutMs,
-  });
+  const ran = await unknownAtLimit(
+    executor.run('/usr/bin/sudo', [...aptGetPrefix, ...args], {
+      cwd: '/',
+      input: '',
+      isolated: true,
+      timeoutMs,
+    }),
+  );
   if (ran === undefined) {
     return { ok: false, detail: `${command} could not start` };
   }

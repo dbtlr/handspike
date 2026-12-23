@@ -8,7 +8,7 @@ import {
 import type { LogIdentity, NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { canonicalJson } from '@handspike/api/json.js';
 import type { ReportEntry } from '@handspike/api/report.js';
-import { operationPayloadSchema, runPayloadSchema } from '@handspike/api/run.js';
+import { mayStillRun, operationPayloadSchema, runPayloadSchema } from '@handspike/api/run.js';
 import type { EntryPosition, RunOperation } from '@handspike/api/run.js';
 import { procedureDown } from '@handspike/engine/formulas/procedures.js';
 import { scriptMove, scriptMoveNames, scriptThing } from '@handspike/engine/formulas/scripts.js';
@@ -43,7 +43,10 @@ export type RecordedOperation = Omit<RunOperation, 'inputs'> & {
   readonly status: OperationStatus;
   /** The detail of the status the operation ended in, or `undefined` while it has not ended. */
   readonly detail: string | undefined;
-  /** A failure that may have changed the Node: the Agent stopped, or the run was lost, mid-work. */
+  /**
+   * A failure that may have changed the Node, or may still: the Agent stopped or the run was lost
+   * mid-work, or a program may still run past its time limit.
+   */
   readonly outcomeUnknown: boolean;
   /** A failure at the Agent's start of an operation that never had leave to start. */
   readonly neverRan: boolean;
@@ -164,6 +167,14 @@ export type RunStore = {
   lastEnded: (
     node: NodeIdentity,
   ) => { run: RunIdentity; endedAt: string; lacking: number } | undefined;
+  /**
+   * The operation that may still be at work, its outcome unknown, from the run of `node` that ended
+   * last, a run of a procedure's steps included. A later run settles it, since only an operator starts
+   * one over it. A file or setting that was cut off starts no program, so it is not one.
+   */
+  unknownOutcome: (
+    node: NodeIdentity,
+  ) => { run: RunIdentity; endedAt: string; operation: string } | undefined;
   /** A Node's runs whose call is pending or unanswered, oldest first. */
   awaiting: (
     node: NodeIdentity,
@@ -428,6 +439,15 @@ export function runStore(database: Database): RunStore {
      FROM hub_run WHERE node = ?1 AND ended_at IS NOT NULL
      ORDER BY ended_at DESC LIMIT 1`,
   );
+  const lastUnknown = database.query<
+    { identity: string; ended_at: string; formula: string; operation: string },
+    [string]
+  >(
+    `SELECT identity, ended_at, formula, operation
+     FROM (SELECT * FROM run WHERE node = ? AND ended_at IS NOT NULL ORDER BY recorded DESC LIMIT 1)
+     JOIN run_operation ON run_operation.run = identity
+     WHERE outcome_unknown = 1 ORDER BY position`,
+  );
   const awaitingRuns = database.query<{ identity: string; outcome: RunOutcome }, [string]>(
     `SELECT identity, outcome FROM run WHERE node = ? AND outcome IN ('pending', 'unanswered')
      ORDER BY recorded`,
@@ -665,6 +685,18 @@ export function runStore(database: Database): RunStore {
     recordWithdrawn: (node, run, place, at) => {
       assertInstant('at', at);
       return recordWithdrawn.immediate(node, run, place, at);
+    },
+    unknownOutcome: (node) => {
+      const row = lastUnknown
+        .all(node)
+        .find(({ formula }) => mayStillRun({ formula, outcomeUnknown: true }));
+      return row === undefined
+        ? undefined
+        : {
+            endedAt: row.ended_at,
+            operation: row.operation,
+            run: runIdentitySchema.parse(row.identity),
+          };
     },
   };
 }
