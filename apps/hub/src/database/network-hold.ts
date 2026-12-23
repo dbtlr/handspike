@@ -3,12 +3,15 @@ import type { Database } from 'bun:sqlite';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { networkFailure, recoveryAdvice } from '@handspike/api/network.js';
 import type { NetworkBarrier } from '@handspike/api/network.js';
+import type { NetworkHoldView } from '@handspike/api/requests.js';
 import type { NetworkChecks, OperationPayload, RunPayload } from '@handspike/api/run.js';
 
-import { recordNetworkHold } from './activity.js';
+import { accessRoute } from './access-routes.js';
+import { clearedNetworkHold, recordNetworkHold } from './activity.js';
 import { behindStore } from './behind.js';
-import { isProcedureRun } from './procedures.js';
+import { runStore } from './runs.js';
 import type { RunRecord } from './runs.js';
+import { sshRoutes } from './ssh-routes.js';
 
 type Phase = 'changing' | 'checking' | 'verifying' | 'passed' | 'failed' | 'verified';
 export type NetworkHold = NetworkBarrier & {
@@ -24,22 +27,48 @@ export function networkHold(database: Database, node: NodeIdentity) {
   return database.query<NetworkHold, [string]>('SELECT * FROM network_hold WHERE node=?').get(node);
 }
 
-export function networkDetail(hold: NetworkHold) {
-  if (hold.phase === 'verified') {
-    return hold.detail;
+export function networkDetail({ checks, detail, node, phase }: NetworkHold) {
+  if (phase === 'verified') {
+    return detail;
   }
-  return `${hold.detail} ${recoveryAdvice(hold.node)}${hold.checks === 'access' ? ' Supply --identity-file FILE on the Hub.' : ''}`;
+  // A change still under way is no reason to act. A lost route or a Hub that stopped can leave it so.
+  const when = phase === 'failed' ? '' : 'If this does not finish by itself: ';
+  return `${detail} ${when}${recoveryAdvice(node)}${checks === 'access' ? ' Supply --identity-file FILE on the Hub.' : ''}`;
 }
 
-// A Node is behind on its own configuration. A procedure's step is no part of it, so neither its
-// hold nor its success says anything about the Node being behind. An apply marks its Node before it
-// sends a network change, so a Node with no mark had it ended by a confirmed restore, and only a
-// change that failed marks it again.
+/** What the state answer and `node list` show of the hold on `node`, when it has one. */
+export function networkHoldView(
+  database: Database,
+  node: NodeIdentity,
+): NetworkHoldView | undefined {
+  const hold = networkHold(database, node);
+  return hold
+    ? { detail: networkDetail(hold), operation: hold.operation, run: hold.run }
+    : undefined;
+}
+
+/** The logins that must work after a network change on `node`, by the routes the Hub holds. */
+export function networkChecksFor(database: Database, node: NodeIdentity): NetworkChecks {
+  if (accessRoute(database, node)) {
+    return 'access';
+  }
+  return sshRoutes(database).get(node) ? 'adoption' : 'agent';
+}
+
+// Whether the Hub sent `run` to change a Node's own configuration.
+const isApplyRun = (database: Database, run: string): boolean =>
+  database.query('SELECT 1 FROM run WHERE identity = ? AND procedure_run IS NULL').get(run) !==
+  null;
+
+// A Node is behind on its own configuration. A procedure's step is no part of it, and a run this Hub
+// never sent leaves nothing owed, so neither says anything about the Node being behind. An apply
+// marks its Node before it sends a network change, so a Node with no mark had it ended by a confirmed
+// restore, and only a change that failed marks it again.
 function mark(database: Database, hold: NetworkHold, event: 'held' | 'hold-changed', at: string) {
   const { node, run, detail, phase } = hold;
-  recordNetworkHold(database, node, run, event, detail, at);
+  recordNetworkHold(database, hold, event, detail, at);
   const behind = behindStore(database);
-  if (!isProcedureRun(database, run) && (phase === 'failed' || behind.get(node) !== undefined)) {
+  if (isApplyRun(database, run) && (phase === 'failed' || behind.get(node) !== undefined)) {
     behind.mark(node, 'held', networkDetail(hold), run, at);
   }
 }
@@ -98,8 +127,7 @@ export function clearBarrier(database: Database, hold: NetworkHold, at: string) 
       }
       recordNetworkHold(
         database,
-        node,
-        run,
+        hold,
         'cleared',
         phase === 'passed'
           ? 'Network checks passed.'
@@ -107,7 +135,7 @@ export function clearBarrier(database: Database, hold: NetworkHold, at: string) 
         at,
       );
       const behind = behindStore(database);
-      if (phase === 'passed' && !isProcedureRun(database, run) && behind.get(node) !== undefined) {
+      if (phase === 'passed' && isApplyRun(database, run) && behind.get(node) !== undefined) {
         behind.mark(node, 'applying', 'Network checks passed.', run, at);
       }
       return true;
@@ -152,6 +180,54 @@ export function recordBarrier(
       at,
     );
   }
+}
+
+// A report can be on its way while the Agent releases the hold it names. The Agent gives a report up
+// after 30 seconds, and the rest is for a slow Hub.
+const reportInTransitMs = 60_000;
+
+/**
+ * Takes up the hold that a report of `node` names when the Hub holds none for that change, or one for
+ * another. An Agent keeps a single hold and answers to no other, so its own is the one to recover.
+ */
+export function takeUpHold(
+  database: Database,
+  node: NodeIdentity,
+  { operation, run }: NetworkBarrier,
+  at: string,
+) {
+  const before = networkHold(database, node);
+  if (before?.run === run && before.operation === operation) {
+    return;
+  }
+  const runs = runStore(database);
+  // The entries of a run that the Agent took, or may be taking now, bring its hold themselves, in
+  // their order. A push that got no answer hides no other run's hold: an Agent at another version
+  // refuses to withdraw it, so it can stay open for long.
+  const open = runs.inProgress(node);
+  if (
+    open?.carriedBy === 'agent' &&
+    (open.run === run || runs.get(open.run)?.outcome !== 'unanswered')
+  ) {
+    return;
+  }
+  // A release from after `at` was recorded before the Hub's clock was set back, so it says nothing of
+  // this report.
+  const since = new Date(Date.parse(at) - reportInTransitMs).toISOString();
+  if (clearedNetworkHold(database, { node, operation, run }, since, at)) {
+    return;
+  }
+  database
+    .query(`INSERT OR REPLACE INTO network_hold (node,run,operation,checks,phase,detail)
+      VALUES (?,?,?,?,'failed',?)`)
+    .run(
+      node,
+      run,
+      operation,
+      networkChecksFor(database, node),
+      runs.get(run) ? networkFailure.change : networkFailure.unrecorded,
+    );
+  mark(database, networkHold(database, node)!, before ? 'hold-changed' : 'held', at);
 }
 
 export function settleBarrier(
@@ -235,9 +311,26 @@ export function invalidateProof(database: Database, at: string, connection?: str
 /** An update or SSH run must not start while an accepted network change can still arm a hold. */
 export function networkBlock(database: Database, node: NodeIdentity) {
   const hold = networkHold(database, node);
-  if (hold) {
-    return networkDetail(hold);
-  }
+  return hold ? networkDetail(hold) : pendingNetworkRun(database, node);
+}
+
+/**
+ * Whether `hold` waits for a login the Hub cannot try, because the adoption that records the managed
+ * account did not complete.
+ */
+export function lacksManagedAccount(database: Database, { checks, node }: NetworkHold): boolean {
+  return checks === 'adoption' && sshRoutes(database).get(node)?.managedAccount === undefined;
+}
+
+/** `networkBlock` for an adoption, which alone can record the account that such a hold waits for. */
+export function adoptionBlock(database: Database, node: NodeIdentity) {
+  const hold = networkHold(database, node);
+  return hold && lacksManagedAccount(database, hold)
+    ? pendingNetworkRun(database, node)
+    : networkBlock(database, node);
+}
+
+function pendingNetworkRun(database: Database, node: NodeIdentity) {
   const pending = database
     .query(`SELECT 1 FROM run JOIN run_operation ON run.identity=run_operation.run
     WHERE run.node=? AND run.ended_at IS NULL AND run.outcome IN ('pending','unanswered','accepted')

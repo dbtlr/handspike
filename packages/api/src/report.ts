@@ -17,6 +17,7 @@ import {
 import { instantSchema } from './instant.js';
 import { canonicalJson } from './json.js';
 import type { JsonValue } from './json.js';
+import { networkBarrier } from './network.js';
 import { operationPayloadSchema, runPayloadSchema } from './run-entry.js';
 import { semanticVersionSchema } from './version.js';
 
@@ -350,6 +351,12 @@ export const reportSchema = z
       identity: logIdentitySchema,
       origin: logOriginSchema,
     }),
+    /**
+     * The network change the Agent holds after, or absent when it holds after none. An Agent of a
+     * version before this field never names its hold. The Hub takes up a hold it did not record, and
+     * no report ends one.
+     */
+    networkHold: networkBarrier.optional(),
     /**
      * The Node's home folder and platform. An Agent at this version always names them; the field
      * is optional because a report grows only by adding fields, so the Hub also reads a report

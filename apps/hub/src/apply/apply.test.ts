@@ -267,6 +267,37 @@ test('a stale run the Agent does not answer for is an unanswered run, and the No
   expect(behind()).toMatchObject({ reason: 'unanswered-run' });
 });
 
+test('an apply under a network hold settles a run whose push got no answer, and refuses for the hold', async () => {
+  const run = newRunIdentity();
+  const store = runStore(database);
+  store.recordPending(nodeA, run, reporter.log, [operation('files.file:old')], at(1));
+  store.recordUnanswered(run, at(2));
+  const networkHold = { operation: 'scripts.step:route', run: newRunIdentity() };
+  reporter.report({ networkHold, version: hubVersion });
+  const refusedForHold = {
+    kind: 'not-pushed',
+    refusal: { detail: expect.stringContaining('verify-network'), kind: 'malformed' },
+  };
+  // An Agent that does not answer leaves the run open, and the hold is still the reason given.
+  answers = { withdraw: 'hang' };
+  const plan = planOf([operation('files.file:a')]);
+  expect(await applyPlan(context(), plan)).toMatchObject(refusedForHold);
+  expect(store.get(run)?.outcome).toBe('unanswered');
+  answers = {
+    withdraw: (body) => ({
+      body: {
+        entry: { digest: 'e'.repeat(64), log: reporter.log, sequence: 900 },
+        outcome: 'withdrawn',
+        run: body.run,
+      },
+      status: 200,
+    }),
+  };
+  expect(await applyPlan(context(), plan)).toMatchObject(refusedForHold);
+  expect(store.get(run)?.outcome).toBe('withdrawn');
+  expect(calls.map(({ name }) => name)).toEqual(['withdraw', 'withdraw']);
+});
+
 test('a run the Agent still carries is a run in progress, and nothing is pushed', async () => {
   const run = newRunIdentity();
   const store = runStore(database);

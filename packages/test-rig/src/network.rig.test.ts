@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
@@ -359,6 +359,7 @@ for (const kind of ['linux', 'macos'] as const) {
                 userdel --remove hsnetextra
               fi
               rm /etc/sudoers.d/handspike-network
+              if test -d /usr/local/libexec/handspike; then rm -r /usr/local/libexec/handspike; fi
               apt-get -y purge handspike-network-example
               rm /etc/apt/apt.conf.d/99handspike-network
               rm -r /var/local/handspike-network
@@ -521,6 +522,58 @@ for (const kind of ['linux', 'macos'] as const) {
         await live();
         await ready();
       }
+      // A Hub restored from before a failed change knows neither its run nor its hold. The Agent
+      // names the hold, and the same checks and approval clear it.
+      const copy = join(scratch, 'copy.db');
+      const source = openDatabase(database);
+      try {
+        source.run('VACUUM INTO ?', [copy]);
+      } finally {
+        source.close();
+      }
+      declare({ route: route('down'), tail: marker('after-restore') });
+      const lost = await plan();
+      guest.leave(`exec env HOME="$PWD/home" ./handspike apply --yes --digest ${lost.digest}`);
+      await expect
+        .poll(async () => success(await guest.run('cat home/route')).trim(), wait)
+        .toBe('down');
+      await agent.stop();
+      await service.stop();
+      for (const suffix of ['-wal', '-shm']) {
+        rmSync(`${database}${suffix}`, { force: true });
+      }
+      copyFileSync(copy, database);
+      success(await runOnMac(['bun', hubMain, 'store', 'confirm-restore', '--database', database]));
+      expect(inspect().hold).toBeNull();
+      service = await serve();
+      success(await guest.run(`test -f state/network-hold.json && echo ${two} >home/route`));
+      agent = startAgent();
+      await live();
+      await expect
+        .poll(() => inspect().hold, wait)
+        .toMatchObject({ operation: 'scripts.step:route', phase: 'failed' });
+      const taken = inspect();
+      expect(taken.runs.map(({ run }) => run)).not.toContain(taken.hold?.run);
+      const shown = { operation: 'scripts.step:route', run: taken.hold?.run };
+      expect(JSON.parse(success(await cli('state')))).toMatchObject({
+        behind: null,
+        networkHold: shown,
+      });
+      expect(JSON.parse(success(await hub('list', '--fleet', checkout)))).toMatchObject([
+        { networkHold: shown, node },
+      ]);
+      declare({ route: route(two), tail: marker('after-restore') });
+      await expect.poll(async () => (await plan()).plan.recovery, wait).toMatchObject(shown);
+      const unchecked = await plan();
+      expect((await cli(`apply --yes --digest ${unchecked.digest}`)).code).not.toBe(0);
+      success(await guest.run('test -f state/network-hold.json && test ! -e home/after-restore'));
+      success(await hub('verify-network', node));
+      expect(inspect().hold?.phase).toBe('verified');
+      const approved = await plan();
+      success(await cli(`apply --yes --digest ${approved.digest}`));
+      expect(inspect().hold).toBeNull();
+      success(await guest.run('test -f home/after-restore && test ! -e state/network-hold.json'));
+      await ready();
       expect(JSON.parse(success(await hub('activity', node)))).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ event: 'cleared', subject: 'network:recovery' }),

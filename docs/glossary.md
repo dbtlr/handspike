@@ -204,6 +204,9 @@ The Hub’s record of attempts, outcomes, job occurrences and hold transitions f
 **Hold**:
 A reason a change must wait.
 
+**Network hold**:
+A hold on a Node's applies, procedure stages, adoption, server access changes and automatic package upgrades after a network change that was not verified, until fresh checks and a fresh approval clear it. An adoption that did not record the managed account can still finish, because the checks need that account.
+
 **Log identity**:
 The identifier of one state-shift log on a Node.
 _Avoid_: Log ID, epoch, generation

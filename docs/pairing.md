@@ -121,6 +121,8 @@ The approval ends the Node's earlier credentials, and closes its Agent connectio
 
 A revoked Node, and a Node to pair again, need no `--replace`.
 
+A pairing does not end a network hold. When the Agent still holds after a network change, its first report names the hold, and `node list` shows it. [Recover the hold](network-recovery.md#recover-a-hold-the-hub-did-not-record) before you apply. To pair a Node again while `node list` shows a hold on it, use `pair` and `node approve`. `node adopt` refuses a held Node, unless an earlier adoption of that Node did not finish.
+
 ## Revoke a Node
 
 ```sh

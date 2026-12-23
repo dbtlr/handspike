@@ -3,6 +3,7 @@ import type {
   ApplyRefusal,
   BehindRecord,
   HoldReason,
+  NetworkHoldView,
   PlanRefusal,
   PlanView,
   RecipeTrace,
@@ -174,6 +175,13 @@ export function describeAllHeld(
   return behind === null ? waits : `${waits} ${describeBehind(behind)}`;
 }
 
+/** The sentences that name the network hold of a Node and what clears it. */
+export const describeNetworkHold = ({
+  detail,
+  operation,
+}: Pick<NetworkHoldView, 'detail' | 'operation'>): string =>
+  `Network hold for ${operation}. ${detail}`;
+
 const scopes = (list: readonly string[]) => list.join(' and ');
 
 const placedBy = (uses: readonly RecipeTrace['uses'][number][]) =>
@@ -232,7 +240,7 @@ export function describePlan(plan: PlanView): string[] {
     if (applied.length === 0) {
       lines[0] = 'No operations are planned. Releasing the hold still requires a reviewed digest.';
     }
-    lines.unshift(`Network hold for ${plan.recovery.operation}. ${plan.recovery.detail}`);
+    lines.unshift(describeNetworkHold(plan.recovery));
   }
   if (plan.cannotApply.length > 0) {
     lines.push(

@@ -324,6 +324,20 @@ test('a check that cannot tell fails the down, before the down or after it', asy
   ]);
 });
 
+test('a down whose Bash does not parse fails before the change begins, for an action and a checked step', async () => {
+  const { changing, home, rollBack } = fixture();
+  const down = 'touch undone; if';
+  for (const step of [{}, { check: 'exit 1' }]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one run at a time.
+    expect(await rollBack([{ ...step, down, name: 'install' }])).toMatchObject([
+      { detail: expect.stringContaining('invalid Bash syntax in down'), status: 'failed' },
+    ]);
+  }
+  // A network change records its hold here, so a down that never ran must leave none.
+  expect(changing).toEqual([]);
+  expect(existsSync(join(home, 'undone'))).toBe(false);
+});
+
 test('a failed down says its exit, and the downs after it are skipped', async () => {
   const { home, rollBack } = fixture();
   expect(

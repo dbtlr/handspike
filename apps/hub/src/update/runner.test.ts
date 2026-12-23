@@ -13,6 +13,7 @@ import {
 } from '@handspike/api/identity.js';
 import type { AttemptIdentity, InstanceIdentity } from '@handspike/api/identity.js';
 import { reportSchema } from '@handspike/api/report.js';
+import type { Report } from '@handspike/api/report.js';
 import { updateManifestSchema } from '@handspike/api/update.js';
 import type { UpdateManifest } from '@handspike/api/update.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -73,6 +74,7 @@ function report(
   versions: Versions,
   completed: readonly AttemptIdentity[] = [],
   instance: InstanceIdentity = newInstanceIdentity(),
+  networkHold?: Report['networkHold'],
 ): void {
   reportRecorder(database, () => at(clock))(
     nodeA,
@@ -83,6 +85,7 @@ function report(
       instance,
       intervalSeconds: 900,
       log: { createdAt: at(0), identity: log, origin: { kind: 'first-start' } },
+      networkHold,
       versions: { ...versions, target: 'linux-x64' },
     }),
   );
@@ -740,6 +743,32 @@ test('a network hold stops both scheduled and requested updates, including SSH r
     reason: 'network-held',
   });
   expect(calls).toEqual([]);
+});
+
+test('a hold that an older Agent names beside a run with no answer stops automatic updates and SSH reinstall', async () => {
+  // As after a restore of a copy made during a push: the Agent refuses the withdrawal of a Hub at
+  // another version, so the run stays open.
+  report({ agent: oldVersion, cli: oldVersion });
+  route();
+  connectionVersion = oldVersion;
+  runUnderWay(false);
+  clock = minutes(1);
+  const networkHold = { operation: 'scripts.step:route', run: newRunIdentity() };
+  report({ agent: oldVersion, cli: oldVersion }, [], undefined, networkHold);
+  let reinstalls = 0;
+  const updates = runner({
+    reinstall: async () => {
+      reinstalls += 1;
+      return { kind: 'placed' };
+    },
+  });
+  replyTo = () => refused('wrong_platform');
+  const held = { kind: 'skipped', reason: 'network-held' };
+  expect(await updates.bring(nodeA, 'report')).toEqual(held);
+  expect(await updates.bring(nodeA, 'schedule')).toEqual(held);
+  expect([updateCalls().length, reinstalls]).toEqual([0, 0]);
+  await updates.bring(nodeA, 'operator');
+  expect([updateCalls().length, reinstalls]).toEqual([1, 0]);
 });
 
 test('an operator can repair a version mismatch under a hold using only the update call', async () => {

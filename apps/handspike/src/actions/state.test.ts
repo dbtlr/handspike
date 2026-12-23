@@ -1,4 +1,4 @@
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { StateAnswer } from '@handspike/api/requests.js';
 import { expect, test } from 'vite-plus/test';
 
@@ -325,4 +325,15 @@ test('an update that needs the operator is shown, and only once for a Node behin
     since: heardAt,
   } as const;
   expect(shown({ ...answer(), behind, update })).toHaveLength(1);
+});
+
+test('a network hold is shown for a Node that is not behind, with what waits for it', () => {
+  const detail = 'The network change did not finish. Run verify-network.';
+  const networkHold = { detail, operation: 'procedures.step:p.s.route', run: newRunIdentity() };
+  const lines = describeState({ ...answer(), networkHold });
+  expect(lines).toContain('node-a is not behind.');
+  expect(lines).toContain(
+    `Network hold for procedures.step:p.s.route. ${detail} Until then every apply and automatic package upgrade waits.`,
+  );
+  expect(describeState(answer()).join('\n')).not.toContain('Network hold');
 });

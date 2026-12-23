@@ -306,7 +306,9 @@ The guest forwards the encrypted Agent connection through either of two
 private relays. The test switches paths, breaks connectivity, restarts the
 Agent and Hub and restores the original working path. It checks that an
 installed job keeps running and that a new plan needs explicit approval
-after [network recovery](../../docs/network-recovery.md).
+after [network recovery](../../docs/network-recovery.md). It then restores the
+Hub's database from before a second failed change, and checks that the Hub
+takes up the Agent's hold and that the same steps clear it.
 
 On Debian the test also uses an empty package in a guest-local apt
 repository to compare ordinary offline upgrades with the pause during a

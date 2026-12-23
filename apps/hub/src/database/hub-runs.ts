@@ -125,8 +125,11 @@ function readRequires(text: string): string[] {
   return requires;
 }
 
-/** The store of the runs the Hub carries out itself, over the Hub's database. */
-export function hubRunStore(database: Database): HubRunStore {
+/**
+ * The store of the runs the Hub carries out itself, over the Hub's database. `blockedBy` says why a
+ * run cannot be recorded for a Node now: an adoption gives its own.
+ */
+export function hubRunStore(database: Database, blockedBy = networkBlock): HubRunStore {
   const insertRun = database.query(
     `INSERT INTO hub_run (identity, node, recorded_at, recorded)
      VALUES (?, ?, ?, (SELECT COALESCE(MAX(recorded), 0) + 1 FROM hub_run))`,
@@ -236,7 +239,7 @@ export function hubRunStore(database: Database): HubRunStore {
       assertInstant('at', at);
       database
         .transaction(() => {
-          const blocked = networkBlock(database, node);
+          const blocked = blockedBy(database, node);
           if (blocked) {
             throw new Error(blocked);
           }

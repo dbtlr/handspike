@@ -95,7 +95,10 @@ export type DriftCheck = {
 };
 
 /** The facts every report names about the Agent and its Node, read as each report is built. */
-export type ReportFacts = Pick<Report, 'formulas' | 'instance' | 'node' | 'versions'>;
+export type ReportFacts = Pick<
+  Report,
+  'formulas' | 'instance' | 'networkHold' | 'node' | 'versions'
+>;
 
 export type CheckInOptions = {
   /** At start and when the interval fires, before capture. Prompt reports and scope changes do not run it. */

@@ -617,6 +617,7 @@ export async function startRoundTrip(
               version: at,
             })),
             instance,
+            networkHold: started.queue?.networkHold(),
             ...(fleet === undefined ? {} : { node: { home, platform } }),
             versions: { agent: version },
           }),

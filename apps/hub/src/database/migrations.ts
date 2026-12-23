@@ -1003,6 +1003,28 @@ export const migrations: readonly Migration[] = [
         CHECK (accepted_by IS NULL OR length(accepted_by) = 36);
     `,
   },
+  {
+    name: 'Network holds of runs the Hub does not hold',
+    number: 27,
+    // `run` no longer references a run of this database: after a restore or a pairing with a new Hub,
+    // an Agent can hold after a change that this Hub never sent.
+    sql: `
+      CREATE TABLE network_hold_next (
+        node TEXT PRIMARY KEY REFERENCES node(identity),
+        run TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        checks TEXT NOT NULL CHECK (checks IN ('agent','access','adoption')),
+        phase TEXT NOT NULL CHECK (phase IN ('changing','checking','verifying','passed','failed','verified')),
+        detail TEXT NOT NULL,
+        proof TEXT,
+        connection TEXT,
+        CHECK ((phase = 'verified') = (proof IS NOT NULL AND connection IS NOT NULL))
+      ) STRICT, WITHOUT ROWID;
+      INSERT INTO network_hold_next SELECT * FROM network_hold;
+      DROP TABLE network_hold;
+      ALTER TABLE network_hold_next RENAME TO network_hold;
+    `,
+  },
 ];
 
 /** The number of the newest migration of the Hub's own list. */

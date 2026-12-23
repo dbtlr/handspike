@@ -190,6 +190,7 @@ export function networkGate(
       waiting.finish(request.action);
       return true;
     },
-    held: () => held !== undefined,
+    /** The change the Agent holds after, which every report names. */
+    held: () => held,
   };
 }

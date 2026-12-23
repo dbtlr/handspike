@@ -289,17 +289,6 @@ export type ProcedureStore = {
 const unsettledRun = `(outcome IN ('pending', 'unanswered')
   OR (outcome = 'accepted' AND ended_at IS NULL))`;
 
-/** Whether `run` is a stage's work of a procedure, rather than an apply. */
-export function isProcedureRun(database: Database, run: string): boolean {
-  return (
-    database
-      .query<{ found: number }, [string]>(
-        'SELECT 1 AS found FROM run WHERE identity = ? AND procedure_run IS NOT NULL',
-      )
-      .get(run) !== null
-  );
-}
-
 /** Reads the runs the Hub gave up on that the Node has yet to end, for the answer to its report. */
 export function runsToEnd(database: Database): (node: NodeIdentity) => RunIdentity[] {
   const find = database.query<{ identity: string }, [string]>(
