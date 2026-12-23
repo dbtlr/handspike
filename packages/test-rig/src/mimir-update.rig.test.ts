@@ -358,7 +358,7 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
     relays.get('node-b')!.hold(false);
     await expect.poll(async () => (await latest()).catchUp, wait).toEqual([]);
     expect(await client('node-b')).toEqual(holds(to));
-    say('node-b returned and took the CLI, the skills and the MCP entry with no other command');
+    say('node-b returned and took the CLI and the skills with no other command');
 
     const after = await started();
     for (const name of clients) {

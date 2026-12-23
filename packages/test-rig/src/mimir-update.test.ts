@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { loadProcedure } from '@handspike/engine/fleet/procedures.js';
@@ -6,8 +14,8 @@ import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { effectiveProcedures } from 'handspike/evals/recipes/procedures.js';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
-// The Mimir update of fixtures/mimir-update without its programs: that the Hub can plan it, and what
-// its server steps decide in each state a run can find. The steps run as written, in a real folder,
+// The Mimir update of fixtures/mimir-update without its programs: what its files come to on each Node,
+// and what its server steps decide in each state a run can find. The steps run as written, in a real folder,
 // with a docker and a curl whose answers the test scripts. mimir-update.rig.test.ts runs the same
 // files with the real programs.
 
@@ -33,8 +41,11 @@ const copyOf = (data: string) => {
   );
   put(`mimir/backups/before-${version}/env`, 'MIMIR_VERSION=0.33.0\n');
 };
-/** Runs one part of a server step, and answers its exit status. */
-async function run(step: string, part: 'apply' | 'check' | 'down') {
+const remove = (path: string) => {
+  rmSync(join(folder, path));
+};
+/** Runs one part of a server step with `release` as the declared one, and answers its exit status. */
+async function run(step: string, part: 'apply' | 'check' | 'down', release = version) {
   const { stages } = await loadProcedure(checkout, 'update-mimir');
   const steps = 'steps' in stages[0]! ? stages[0].steps : [];
   const body = steps.find(({ name }) => name === step)?.[part];
@@ -43,7 +54,7 @@ async function run(step: string, part: 'apply' | 'check' | 'down') {
   }
   return Bun.spawnSync(['/bin/bash', '--noprofile', '--norc', '-c', body], {
     cwd: folder,
-    env: { HOME: folder, PATH: `${folder}/bin:/usr/bin:/bin`, VERSION: version },
+    env: { HOME: folder, PATH: `${folder}/bin:/usr/bin:/bin`, VERSION: release },
   }).exitCode;
 }
 
@@ -63,8 +74,15 @@ echo "$*" >> "$HOME/calls"
 case "$*" in
   'compose stop') : > "$HOME/answer" ;;
   *'--entrypoint tar'*) test ! -f "$HOME/full" || exit 1; exec tar -czf - -C "$HOME/data" . ;;
-  *'--entrypoint sh'*) rm "$HOME/data/store.sqlite" && exec tar -xzf - -C "$HOME/data" ;;
-  'compose up'*) . "$HOME/mimir/.env"; printf '"version":"%s"' "$MIMIR_VERSION" > "$HOME/answer" ;;
+  *'--entrypoint sh'*)
+    rm -f "$HOME/data/store.sqlite"
+    test ! -f "$HOME/full" || exit 1
+    exec tar -xzf - -C "$HOME/data" ;;
+  'compose up'*)
+    test ! -f "$HOME/broken" || exit 1
+    test -f "$HOME/data/store.sqlite" || printf empty > "$HOME/data/store.sqlite"
+    . "$HOME/mimir/.env"
+    printf '"version":"%s"' "$MIMIR_VERSION" > "$HOME/answer" ;;
 esac
 `,
   );
@@ -72,7 +90,7 @@ esac
   chmodSync(join(folder, 'bin/docker'), 0o755);
 });
 
-test('the Hub can plan the update: steps on the server, then every client as one use', async () => {
+test('the update runs steps on the server, then rolls out every client as one use', async () => {
   const { 'update-mimir': procedure } = await effectiveProcedures(checkout);
   expect(procedure).toMatchObject({ inputs: [], onFailure: 'rollback' });
   const [server, clients] = procedure!.stages;
@@ -153,4 +171,91 @@ test('a copy that cannot be read is found before the data is removed', async () 
   put('data/store.sqlite', 'half migrated');
   expect(await run('update', 'down')).not.toBe(0);
   expect(read('data/store.sqlite')).toBe('half migrated');
+});
+
+test('the copy of an update that succeeded is never restored because the server is down later', async () => {
+  serves('0.33.0');
+  expect(await run('backup', 'apply')).toBe(0);
+  expect(await run('update', 'apply')).toBe(0);
+  put('data/store.sqlite', 'written since');
+  serves(undefined);
+  // The check fails, so the run stops before any apply, and there is nothing to roll back.
+  expect(await run('backup', 'check')).toBe(3);
+  // A rollback that an operator asks for still works.
+  expect(await run('update', 'down')).toBe(0);
+  expect(read('data/store.sqlite')).toBe('current');
+  expect(await run('backup', 'check')).toBe(0);
+  expect(await run('backup', 'down')).toBe(0);
+});
+
+test('an update interrupted after its server started is marked as done by the next run', async () => {
+  copyOf('older');
+  put('mimir/.env', `MIMIR_VERSION=${version}\n`);
+  serves(version);
+  expect(await run('update', 'check')).toBe(2);
+  expect(await run('update', 'apply')).toBe(0);
+  expect(await run('update', 'check')).toBe(0);
+  serves(undefined);
+  expect(await run('backup', 'check')).toBe(3);
+});
+
+test('no server starts on data that a restore left part way', async () => {
+  serves('0.33.0');
+  expect(await run('backup', 'apply')).toBe(0);
+  put('broken', '');
+  expect(await run('update', 'apply')).not.toBe(0);
+  put('full', '');
+  expect(await run('update', 'down')).not.toBe(0);
+  remove('broken');
+  remove('full');
+  expect(await run('backup', 'check')).toBe(0);
+  expect(await run('update', 'apply')).not.toBe(0);
+  expect(await run('update', 'check')).toBe(1);
+  // Nor is a copy of such data taken over the good one, when someone starts the old server by hand.
+  serves('0.33.0');
+  expect(await run('backup', 'apply')).not.toBe(0);
+  expect(await run('update', 'down')).toBe(0);
+  expect(read('data/store.sqlite')).toBe('current');
+});
+
+test('the copy of an earlier update is not restored over a later one', async () => {
+  const [older, newer] = ['0.33.0', '0.34.0'];
+  put('mimir/.env', 'MIMIR_VERSION=0.32.0\n');
+  serves('0.32.0');
+  for (const release of [older, newer]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one update after another.
+    expect(await run('backup', 'apply', release)).toBe(0);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- as above.
+    expect(await run('update', 'apply', release)).toBe(0);
+    put('data/store.sqlite', `written on ${release}`);
+  }
+  expect(await run('update', 'down', older)).not.toBe(0);
+  expect(await run('update', 'apply', older)).not.toBe(0);
+  expect(read('data/store.sqlite')).toBe(`written on ${newer}`);
+  expect(read('mimir/.env')).toBe(`MIMIR_VERSION=${newer}\n`);
+});
+
+test('a backup that fails after the server stopped leaves no older copy to trust', async () => {
+  copyOf('older');
+  put('data/store.sqlite', 'weeks later');
+  serves('0.33.0');
+  put('full', '');
+  expect(await run('backup', 'apply')).not.toBe(0);
+  expect(await run('backup', 'check')).toBe(1);
+  expect(read('data/store.sqlite')).toBe('weeks later');
+});
+
+test('an update changes only the version in the settings of the server', async () => {
+  put(
+    'mimir/.env',
+    'MIMIR_HOSTS=box.example.com\nMIMIR_VERSION=0.33.0\nMIMIR_POSTGRES_PORT=5433\n',
+  );
+  chmodSync(join(folder, 'mimir/.env'), 0o600);
+  serves('0.33.0');
+  expect(await run('backup', 'apply')).toBe(0);
+  expect(await run('update', 'apply')).toBe(0);
+  expect(read('mimir/.env')).toBe(
+    `MIMIR_HOSTS=box.example.com\nMIMIR_VERSION=${version}\nMIMIR_POSTGRES_PORT=5433\n`,
+  );
+  expect(statSync(join(folder, 'mimir/.env')).mode & 0o777).toBe(0o600);
 });

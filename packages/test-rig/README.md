@@ -515,12 +515,12 @@ The test prints the key lines of its proof, each on a line that starts with `[mi
 2. With 0.34.0 declared, both clients hold the change. A table planted in the server's database makes one of the new release's migrations fail. The procedure exits 65 and rolls back: the server answers as 0.33.0, and both clients still run 0.33.0 and read the board through their pairing.
 3. The same failure with `--on-failure stop` leaves the server down and its database half migrated. The next run keeps the copy made before that, fails again, and restores it.
 4. With the table gone and `node-b` cut off from the Hub and the server, the procedure exits 0 and names `node-b`. The server and `node-c` are on 0.34.0.
-5. When its connections return, `node-b` takes the CLI, the skills and the MCP entry with no other command.
+5. When its connections return, `node-b` takes the CLI and the skills with no other command. Its MCP entry, which names the CLI by its path, was right already.
 6. No client then has anything to plan, and another run does not restart the server.
 
 The test removes its guest folders and the server with its data at the end. Docker and its images stay on the Debian guest. Run `bun run rig:down` and close the tmux session afterward.
 
-`src/mimir-update.test.ts` runs in CI without a rig. It plans the same files, and runs the server's steps against a scripted `docker` and `curl`.
+`src/mimir-update.test.ts` runs in CI without a rig. It composes the same files, and runs the server's steps against a scripted `docker` and `curl`, stopped or failing at the points where data could be lost.
 
 ### Prove mixed-tool recipes
 

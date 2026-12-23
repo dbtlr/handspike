@@ -721,11 +721,21 @@ fails a real migration. It follows these rules:
 - **Copy everything the clients depend on.** A service's own export can leave
   things out. An export from Mimir holds no client pairing, so the example
   copies the server's whole data volume.
-- **Give the backup a check when a run can be started again.** Without one, a
-  rerun after a stop copies the half-migrated data over the good copy. The
-  example copies again while the server answers with another version, and
-  keeps the copy when the server does not answer. The down renames the copy
-  once it is restored, because the server then writes newer data.
+- **Give the backup a check only if it can tell which data the copy holds.**
+  Without a check, a rerun after a stop copies the half-migrated data over the
+  good copy. With a check that only looks for a file, an old copy passes for
+  the current data, and a rollback can restore it over newer data. The example
+  copies again while the server answers with another version. It keeps the copy
+  while the server does not answer, unless the update had succeeded: the
+  `update` step marks the copy then, and the backup's check fails on a marked
+  one, so the run stops before it changes anything. The down renames a copy
+  once it is restored.
+- **Mark a restore that has not finished.** The old data is gone from its
+  start, and a server can start on an empty folder and answer. The example
+  marks the copy until the restore ends, and starts no new version until then.
+- **Check that the copy belongs to the update the down takes back.** The down
+  gets the fleet variables as they are when it runs. The example's down
+  refuses a copy when the server's own settings name another update.
 - **Exit 1, not 3, when the service does not answer.** That is the state a
   failed update leaves, and a down runs only after its check exits 0, 1 or 2.
 - **Name the new version in a fleet variable** when a rollout stage delivers
@@ -733,8 +743,9 @@ fails a real migration. It follows these rules:
   keeps the server and its clients on one version.
 
 A rollback by command after the procedure has completed also restores the
-copy. It discards what the service wrote since. The clients stay on the new
-version, which an old server can refuse, as Mimir's does.
+copy. It discards what the service wrote since. Leave the version variable at
+the version you are taking back until the rollback has finished. The clients
+stay on the new version, which an old server can refuse, as Mimir's does.
 
 ### Choose what a failed step does
 

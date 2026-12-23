@@ -1,10 +1,11 @@
 import type { MachineKind } from './machines.ts';
 import { shellWord } from './shipped.ts';
 
-// uv, rustup and Codex as an operator installs them on a test machine: the official release archive and
-// installer, pinned by version and digest, put into the account's home folder (`~/.local/bin` for
-// uv and Codex, `~/.cargo/bin` for rustup). The recipe checks in `docs/fleet-configuration.md` recognize the
-// messages of exactly these versions. rustup installs no toolchain here: the fleet's recipe does.
+// uv, rustup and Codex as an operator installs them on a test machine: the official release archive
+// or installer, pinned by version and digest, put into the account's home folder (`~/.local/bin` for
+// uv and Codex, `~/.cargo/bin` for rustup). The recipe checks in `docs/fleet-configuration.md`
+// recognize the messages of exactly these versions of uv and rustup. rustup installs no toolchain
+// here: the fleet's recipe does.
 
 export const uvVersion = '0.14.0';
 export const rustupVersion = '1.29.4';

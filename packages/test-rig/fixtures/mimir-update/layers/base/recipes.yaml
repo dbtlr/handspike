@@ -13,8 +13,8 @@ recipes:
           printf '%s' "$program" > "$HANDSPIKE_OUTPUTS/program" || exit 3
           current=$("$program" version) || exit 3
           test "$current" = "$VERSION" || exit 2
-        # The installer checks the program against the release's SHA256SUMS. The other two steps do the
-        # work of its post-install command.
+        # The installer checks the program against the release's SHA256SUMS. Its post-install command
+        # would register the MCP entry, which the mcp step does.
         apply: |
           set -o pipefail
           curl --fail --silent --show-error --location --proto =https \
