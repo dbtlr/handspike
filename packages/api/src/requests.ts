@@ -428,6 +428,17 @@ export const applyAnswerSchema = z.discriminatedUnion('outcome', [
 
 export type ApplyAnswer = WireOf<typeof applyAnswerSchema>;
 
+/** The hold a network change left on a Node: no apply starts there until an operator clears it. */
+export const networkHoldSchema = z.object({
+  /** Why it holds, and what clears it. */
+  detail: z.string(),
+  operation: z.string(),
+  /** The run that made the change, which the Hub may not hold. */
+  run: runIdentitySchema,
+});
+
+export type NetworkHoldView = WireOf<typeof networkHoldSchema>;
+
 /** The most runs the state answer lists. */
 export const stateRunsLimit = 10;
 
@@ -491,6 +502,8 @@ export const stateAnswerSchema = z.object({
       versions: reportedVersionsSchema,
     })
     .nullable(),
+  /** Absent when the Hub knows of no hold, and from a Hub before this field. */
+  networkHold: networkHoldSchema.optional(),
   node: nodeIdentitySchema,
   packages: packageState.optional(),
   providers: z.array(providerStateSchema),

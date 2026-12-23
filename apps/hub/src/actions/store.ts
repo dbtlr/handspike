@@ -176,6 +176,6 @@ export const confirmStoreRestore: ActionHandler<typeof confirmRestoreCommand> = 
       ? ''
       : `\nThese Nodes were owed work when this database was copied and are no longer behind: ${ended.behind.join(', ')}.`;
   await out.info(
-    `Ended the restore hold. ${trusted}${stopped}${behind}\nBefore the Hub starts, revoke each Node that was revoked after this database was copied.\nOnce the Hub runs, pair again each Node paired after the copy, then plan every Node again with handspike-hub node plan and apply what it still needs. This database does not know what the Hub recorded or sent after the copy, and the Hub finishes no apply or procedure from before the restore on its own.`,
+    `Ended the restore hold. ${trusted}${stopped}${behind}\nBefore the Hub starts, revoke each Node that was revoked after this database was copied.\nOnce the Hub runs, pair again each Node paired after the copy, recover each network hold that handspike-hub node list shows, then plan every Node again with handspike-hub node plan and apply what it still needs. This database does not know what the Hub recorded or sent after the copy, and the Hub finishes no apply or procedure from before the restore on its own.`,
   );
 };

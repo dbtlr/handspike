@@ -126,6 +126,7 @@ test('node list and serve each name the Nodes that must be paired again', async 
     behind: false,
     declared: true,
     lastReportAt: null,
+    networkHold: null,
     node: 'node-a',
     pendingRequest: false,
     state: 'pair-again',

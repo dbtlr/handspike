@@ -47,11 +47,10 @@ import type { Change, Observations } from '@handspike/engine/plan/types.js';
 import { subject as keySubject } from '@handspike/engine/settings/schema.js';
 import { cliNext, sudoCommand } from '@handspike/service/sudo.js';
 
-import { accessRoute } from '../database/access-routes.js';
 import { behindStore } from '../database/behind.js';
 import type { AppliedWork } from '../database/behind.js';
 import { readInventory } from '../database/inventory.js';
-import { plannedRecovery } from '../database/network-hold.js';
+import { networkChecksFor, plannedRecovery } from '../database/network-hold.js';
 import { releaseStore } from '../database/releases.js';
 import type { StageRef } from '../database/releases.js';
 import { discoveredNeeds, isRetirement } from '../database/runs.js';
@@ -323,13 +322,6 @@ export function inventoryCheck(database: Database, node: NodeIdentity) {
     }
     return undefined;
   };
-}
-
-export function networkChecksFor(database: Database, node: NodeIdentity) {
-  if (accessRoute(database, node)) {
-    return 'access';
-  }
-  return sshRoutes(database).get(node) ? 'adoption' : 'agent';
 }
 
 /** What a procedure lacks for the connection checks that follow a network change on `node`, if any. */

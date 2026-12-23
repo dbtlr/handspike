@@ -31,6 +31,7 @@ import { defaultStopBoundMs, within } from '../apply/finisher.js';
 import { sourceOutcomes } from '../apply/observations.js';
 import { planNode, planView } from '../apply/plan.js';
 import { behindStore } from '../database/behind.js';
+import { networkHoldView } from '../database/network-hold.js';
 import { runStore } from '../database/runs.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
@@ -395,6 +396,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       const drift = driftStore(database).get(node);
       const packages = capturedPackages.safeParse(stored?.state.packages);
       const update = updateStanding(updateStore(database).get(node));
+      const networkHold = networkHoldView(database, node);
       return Response.json({
         ...(packages.success ? { packages: packages.data.data } : {}),
         behind: behindOf(node),
@@ -411,6 +413,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
                 problem: report.problem,
                 versions: report.versions,
               },
+        ...(networkHold === undefined ? {} : { networkHold }),
         node,
         providers: sourceOutcomes(stored?.state ?? {}),
         runs: runStore(database).latest(node, stateRunsLimit),

@@ -305,7 +305,7 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
           runsHeld: () => runs?.held() ?? 0,
           scripts: scripts.capture,
         },
-        facts: () => withCli(facts, cli),
+        facts: () => ({ ...withCli(facts, cli), networkHold: runs?.networkHold() }),
         intervalSeconds: interval.current(),
         log: opened,
         moveAside: (old, at) => moveAsideForConflict(old, { now: at, paths, platform }),

@@ -11,6 +11,7 @@ import type { ActivityPayload } from '@handspike/api/activity.js';
 import { describeHoldReason } from '@handspike/api/describe.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { canonicalJson } from '@handspike/api/json.js';
+import type { NetworkBarrier } from '@handspike/api/network.js';
 import type { ReportEntry } from '@handspike/api/report.js';
 import type { PlanView } from '@handspike/api/requests.js';
 import type { OperationPayload } from '@handspike/api/run-entry.js';
@@ -37,6 +38,7 @@ const evidenceSchema = z.object({
   from: activityVersions.optional(),
   log: z.string().optional(),
   occurrence: occurrenceSchema.optional(),
+  operation: z.string().optional(),
   reason: z.string(),
   run: z.string().optional(),
   sequence: z.int().positive().optional(),
@@ -320,8 +322,7 @@ export function interruptIndependentActivity(
 
 export function recordNetworkHold(
   database: Database,
-  node: NodeIdentity,
-  run: string,
+  { node, operation, run }: NetworkBarrier & { readonly node: NodeIdentity },
   event: 'held' | 'hold-changed' | 'cleared',
   reason: string,
   at: string,
@@ -330,12 +331,31 @@ export function recordNetworkHold(
     event,
     node,
     occurredAt: at,
+    operation: redactText(operation),
     reason: activityReason(reason),
     recordedAt: at,
     run,
     source: 'operator',
     subject: 'network:recovery',
   });
+}
+
+/** Whether the Hub recorded, from `since` to `until`, that it cleared the hold of `operation` of `run`. */
+export function clearedNetworkHold(
+  database: Database,
+  { node, operation, run }: NetworkBarrier & { readonly node: NodeIdentity },
+  since: string,
+  until: string,
+): boolean {
+  return (
+    database
+      .query(
+        `SELECT 1 FROM activity WHERE node = ? AND subject = 'network:recovery' AND event = 'cleared'
+           AND recorded_at BETWEEN ? AND ?
+           AND json_extract(evidence, '$.run') = ? AND json_extract(evidence, '$.operation') = ?`,
+      )
+      .get(node, since, until, run, redactText(operation)) !== null
+  );
 }
 
 type HoldPlan = Pick<PlanView, 'held' | 'node' | 'plannedAt'>;

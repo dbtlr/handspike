@@ -94,10 +94,13 @@ Only then can the next operation start.
 
 A failed or interrupted change may have taken effect. Stop following an
 unreachable run if necessary. Read `handspike-hub node activity node-a` and
-the next plan. The `network:recovery` hold survives restart. A Node can be
-Ready and still held. Reports and installed jobs continue. Automatic package
-upgrades pause even offline. An ordinary outage without a network hold
-leaves delegated upgrades enabled.
+the next plan. The `network:recovery` hold survives restart. `handspike state`
+on the Node and `handspike-hub node list` on the Hub show it too. They also show
+the hold of a change that is still being checked, and then say to repair it only
+if it does not finish by itself. A Node can be Ready, and not behind, and still
+held. Reports and installed jobs continue. Automatic package upgrades pause even
+offline. An ordinary outage without a network hold leaves delegated upgrades
+enabled.
 
 1. Use the independent route to repair or revert the change. Correct the
    recipe too, or the next plan may propose the same change. Restore the
@@ -114,6 +117,10 @@ leaves delegated upgrades enabled.
    `--identity-file "$identity"` for an administrator access route.
    This repeats the connection checks and waits up to 120 seconds for a
    fresh capture and report. Failure leaves the hold in place.
+   If the answer says that the managed account is missing, an adoption of the
+   Node did not finish. Run `handspike-hub node adopt` for it again, which
+   records the account and leaves the hold. Then verify again. `node adopt`
+   refuses a Node with any other network hold.
 4. **Plan again and approve the new digest**, even if the plan is empty.
    Use either apply path above. Review held operations as well as the
    proposed changes. A new network change requiring a local SSH identity
@@ -125,3 +132,52 @@ leaves delegated upgrades enabled.
 If an answer is lost, inspect the recorded outcome before trying again.
 The Hub keeps an unacknowledged release on hold. Repeat verification and
 review when the hold remains.
+
+## Recover a hold the Hub did not record
+
+The Agent keeps its own record of the hold, and names it in every report. The
+Hub can lack that record in these cases:
+
+- You restored the Hub's database from a copy made before the network change.
+- You paired the Node with a new Hub during the hold.
+- The Agent had to start a new log just as the change began.
+
+The Hub takes up the hold from the Agent's next report. Recover it with the
+steps in [Recover a failed check](#recover-a-failed-check). No report clears a
+hold, so it still needs fresh checks and a fresh approval. After a restore,
+first finish the steps up to starting the Hub in
+[Restore a database on the same Hub](hub-store.md#restore-a-database-on-the-same-hub)
+or [Rebuild a Hub on a new machine](hub-store.md#rebuild-a-hub-on-a-new-machine).
+If the Node must also pair again, pair it before you recover the hold.
+
+The hold names the operation, such as `scripts.step:private-route`, and the
+run that made the change. A restored or a new Hub does not hold that run, so
+`handspike state --run` cannot find it. Look for the operation in your recipe
+to find what changed. The Hub does not count the Node as behind for a run it
+never sent.
+
+If the Agent refuses work with `network_held` and the Hub shows no hold, check
+these three causes:
+
+- **The Agent has not reported.** Repair the route. The Hub shows the hold
+  after the next report.
+- **The Agent is older than the Hub.** An Agent from before this report field
+  does not name its hold. `node list` shows the update that the Node needs. The
+  Agent keeps the hold through the update, and names it in its first report at
+  the new version.
+- **The Agent works on a run, or a push to it is under way.** The Hub takes up the
+  hold from the first report after the run ends. If the push of the run that made
+  the change was never answered, apply once to settle it. The Agent refuses
+  what that apply sends, and its next report brings the hold. A push of any other run that was
+  never answered does not hide the hold. The Hub withdraws that run once the Agent
+  is at its version, and `verify-network` waits until then.
+
+For one minute after it clears a hold, the Hub ignores reports that still name
+it, because they can be from before the release. If the Agent does still hold, a
+later report brings the hold back.
+
+`handspike state` asks the Hub, so it shows nothing while the Hub is
+unreachable. Until it answers again, look in the Agent's state folder on the
+Node. The Agent holds, and pauses automatic package upgrades, while the file
+`network-hold.json` is there. Do not delete the file: it is the record that
+keeps the Agent from working over an unverified network.

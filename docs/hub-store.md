@@ -10,6 +10,8 @@ Three files sit together in the Hub's state folder:
 | `hub.db.store-key` | The store key, which opens the entries |
 | `hub.db.trust` | The trust count, which shows a database older than what its Hub recorded |
 
+The `ssh` folder beside them holds the key pair and the pinned host keys that the Hub logs in to adopted machines with. The database does not contain them.
+
 Every command on this page runs on the Hub's machine, as the Hub's account, and takes `--database` when the database is not in the default place.
 
 ## Export a recovery key
@@ -36,11 +38,19 @@ Leave `hub.db.store-key` and `hub.db.trust` out of the backup. The recovery key 
 
 A copy of the database opens only with the store key of the time it was made. Note which recovery key goes with each copy.
 
+If you adopt machines with `node adopt`, also copy `id_ed25519`, `id_ed25519.pub` and `known_hosts` from the `ssh` folder beside the database:
+
+```sh
+(umask 077 && mkdir hub-backup-ssh && cp ~/.local/state/handspike-hub/ssh/id_ed25519 ~/.local/state/handspike-hub/ssh/id_ed25519.pub ~/.local/state/handspike-hub/ssh/known_hosts hub-backup-ssh/)
+```
+
+Copy them again after each adoption, because each one adds host keys. The private key is not encrypted, and it logs in to every adopted machine. Protect it like the recovery key.
+
 ## Restore a database on the same Hub
 
 1. Stop the Hub.
 2. Replace `hub.db` with the copy. Remove `hub.db-wal` and `hub.db-shm` when they are there. Leave the `ssh` folder as it is.
-3. Start the Hub. It refuses to start and names the restore hold when the copy is older than something the Hub recorded since: a pairing, a revocation, the SSH route of an adoption or of `node access`, or work for a Node. When it names the store key file instead, the copy is from before a rotation: move `hub.db.store-key` away, and put the recovery key of that time in place with `store restore-key`.
+3. Start the Hub. It refuses to start and names the restore hold when the copy is older than something the Hub recorded since: a pairing, a revocation, an approved SSH route, or work for a Node. When it names the store key file instead, the copy is from before a rotation: move `hub.db.store-key` away, and put the recovery key of that time in place with `store restore-key`.
 4. Confirm the restore:
 
    ```sh
@@ -61,11 +71,14 @@ A copy of the database opens only with the store key of the time it was made. No
 
 6. Start the Hub. It brings each Node's Agent and CLI to its own version, as at every start.
 7. Pair again each Node that was paired after the copy was made, as [Pair a Node with the Hub](pairing.md#replace-a-pairing) describes. The restored database holds that Node's earlier credentials, or none.
-8. Once each Node has reported, plan every Node again, those the command did not name included, and apply what each still needs:
+8. Once each Node has reported, look for network holds in `handspike-hub node list`. A Node shows one when a network change on it failed before or after the copy was made. [Recover the hold](network-recovery.md#recover-a-hold-the-hub-did-not-record) before you apply anything else to that Node.
+9. Plan every Node again, those the command did not name included, and apply what each still needs:
 
    ```sh
    handspike-hub node plan node-a --fleet "$checkout"
    ```
+
+   If the Agent refuses an apply with `network_held`, go back to step 8 for that Node.
 
    The restored database cannot tell any of these things, when they happened after the copy was made:
 
@@ -73,7 +86,6 @@ A copy of the database opens only with the store key of the time it was made. No
    - A procedure started. Check its Nodes before you start it again, because its actions may have run.
    - A Node that was already paired was adopted. Run `node adopt` again for that Node. Until then, a network change does not prove the managed SSH login.
    - An SSH route was approved. Run [`node access`](server-access.md) again for that Node. Until then, a network change does not prove the administrator's SSH login.
-9. If `node list` shows a network hold, a network change failed after the copy was made. [Recover the hold](network-recovery.md#recover-a-hold-the-hub-did-not-record) before you apply.
 
 ### Which copies are held
 
@@ -94,15 +106,25 @@ A Hub that crashes is not held when it starts again, even when it crashed while 
 ## Rebuild a Hub on a new machine
 
 1. Install the Hub, and put the copy of the database in its state folder as `hub.db`.
-2. Put the recovery key in place:
+2. If the Hub adopted machines, put your copies of `id_ed25519`, `id_ed25519.pub` and `known_hosts` in the `ssh` folder beside `hub.db`, as the Hub's account:
+
+   ```sh
+   mkdir -p ~/.local/state/handspike-hub/ssh
+   cp hub-backup-ssh/id_ed25519 hub-backup-ssh/id_ed25519.pub hub-backup-ssh/known_hosts ~/.local/state/handspike-hub/ssh/
+   chmod 700 ~/.local/state/handspike-hub/ssh
+   chmod 600 ~/.local/state/handspike-hub/ssh/id_ed25519
+   ```
+
+   Do this before the Hub starts and before any `node adopt`. Replace the files that are already there: `node adopt` makes a new key when it finds none, even when it then refuses the adoption.
+3. Put the recovery key in place:
 
    ```sh
    handspike-hub store restore-key recovery.key
    ```
 
    The command refuses a recovery key that is not the key of this database, such as one exported before a rotation.
-3. Confirm the restore, then revoke as in the section above. A rebuilt Hub has no trust file, so it is always held.
-4. Start the Hub, then pair again and plan every Node again as in the section above.
+4. Confirm the restore, then revoke as in the section above. A rebuilt Hub has no trust file, so it is always held.
+5. Start the Hub, then pair again, recover each network hold and plan every Node again as in the section above. Without the files of step 2, `verify-network` cannot clear a hold on an adopted Node.
 
 A Hub at a new address must also pair every Node again, because each Node sends its credentials only to the origin it was paired with. Give `serve` the new name with `--name`.
 

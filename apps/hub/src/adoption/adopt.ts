@@ -22,7 +22,7 @@ import { nodeCredentials } from '../database/credentials.js';
 import type { NodeCredentials, PairingHashes } from '../database/credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import type { HubLogin, HubOperation, HubRunRecord } from '../database/hub-runs.js';
-import { networkBlock } from '../database/network-hold.js';
+import { adoptionBlock } from '../database/network-hold.js';
 import { pairingRequests } from '../database/pairing-requests.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
@@ -104,15 +104,16 @@ type Logins = {
  * Carries out the adoption run for the declared machine and resolves with its record. Refuses,
  * with `AdoptionRefusedError` and before anything is recorded, a Hub that has never served and so
  * holds no trust anchor, a Node the Hub reaches by another SSH route or logs in to as another
- * account, and a machine whose route is another Node's. The caller holds the Node's and the
- * machine's locks and has ended any stopped run of the Node.
+ * account, a machine whose route is another Node's, and a Node on a network hold that this adoption
+ * does not help to clear. The caller holds the Node's and the machine's locks and has ended any
+ * stopped run of the Node.
  */
 export async function adopt(
   context: AdoptionContext,
   declaration: Declaration,
   run: RunIdentity = newRunIdentity(),
 ): Promise<AdoptionRecord> {
-  const blocked = networkBlock(context.database, declaration.node);
+  const blocked = adoptionBlock(context.database, declaration.node);
   if (blocked) {
     throw new AdoptionRefusedError(blocked);
   }
@@ -184,7 +185,7 @@ export async function adopt(
         formulas: context.formulas,
         now: context.now,
         secrets: () => secrets,
-        store: hubRunStore(context.database),
+        store: hubRunStore(context.database, adoptionBlock),
       },
       declaration.node,
       run,

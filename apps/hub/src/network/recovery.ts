@@ -6,10 +6,15 @@ import type { NetworkCall } from '@handspike/api/network.js';
 import type { HubConnections } from '@handspike/service/hub-connections.js';
 import { z } from 'zod';
 
-import { networkChecksFor } from '../apply/plan.js';
 import type { NodePlan } from '../apply/plan.js';
 import { takePushLock } from '../apply/push-lock.js';
-import { advanceBarrier, clearBarrier, networkHold } from '../database/network-hold.js';
+import {
+  advanceBarrier,
+  clearBarrier,
+  lacksManagedAccount,
+  networkChecksFor,
+  networkHold,
+} from '../database/network-hold.js';
 import type { NetworkHold } from '../database/network-hold.js';
 import { runStore } from '../database/runs.js';
 import { updateStore } from '../database/updates.js';
@@ -164,7 +169,17 @@ export function networkRecovery({ database, links, now, pushLocks, checkSsh, sig
     try {
       const hold = networkHold(database, node);
       if (!hold) {
-        return { detail: 'This Node has no network hold.', outcome: 'held' };
+        return {
+          detail: `The Hub knows of no network hold on ${node}. An Agent at the Hub's version names its hold in every report. If this one still refuses work, check in handspike-hub node list that it reports and needs no update, then verify again.`,
+          outcome: 'held',
+        };
+      }
+      // Before the wait for a run: an adoption the Hub stopped ends only when it is started again.
+      if (lacksManagedAccount(database, hold)) {
+        return {
+          detail: `The managed account of ${node} is missing, because its adoption did not finish, so the Hub cannot check the SSH login. Run handspike-hub node adopt, which records the account and leaves the hold, then verify again.`,
+          outcome: 'held',
+        };
       }
       if (runs.inProgress(node) || updating(node)) {
         return busy;

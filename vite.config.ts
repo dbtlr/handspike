@@ -341,6 +341,7 @@ export default defineConfig({
           'apps/agent/src/runs/procedures-round-trip.test.ts',
           'apps/agent/src/runs/rollback-round-trip.test.ts',
           'apps/agent/src/runs/restore-round-trip.test.ts',
+          'apps/agent/src/runs/network-hold-round-trip.test.ts',
           'apps/agent/src/runs/mixed-stages-round-trip.test.ts',
           'apps/agent/src/runs/rollout-round-trip.test.ts',
           'apps/agent/src/runs/keys-round-trip.test.ts',

@@ -26,9 +26,9 @@ import type { ProcedureDownInputs, ProcedureStepInputs } from '@handspike/engine
 import { escapeControlCharacters } from '@loomcli/core';
 import { z } from 'zod';
 
-import { networkChecksFor } from '../apply/plan.js';
 import { attemptToContinue, latestRecorded, stepsInPlace } from '../database/attempts.js';
 import type { ProcedureRunIdentity } from '../database/attempts.js';
+import { networkChecksFor } from '../database/network-hold.js';
 import { procedureStore } from '../database/procedures.js';
 import type { ProcedureRunRecord, RecordedEarlier } from '../database/procedures.js';
 import { releaseStore } from '../database/releases.js';

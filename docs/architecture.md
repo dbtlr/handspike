@@ -142,11 +142,13 @@ ordinary work is incompatible. [Version checks](../packages/api/src/version.test
 
 An existing connection can survive a change that breaks the next login.
 After a network change, prove a fresh connection and any managed SSH login.
-After failed verification, resuming work also needs fresh approval. A
+After failed verification, resuming work also needs fresh approval. The
+Agent keeps the hold until then, whatever its Hub lost. The Hub takes up a hold
+it did not record from the Agent's report, and no report ends one. A
 restored Hub can likewise appear healthy while trusting a revoked Node, or
 while it is about to repeat work that already ran. When trust records disagree,
 wait for operator confirmation, and then resume no work from before it.
-[Recovery checks](../apps/agent/src/runs/scripts-round-trip.test.ts) · [Restore checks](../apps/hub/src/store/restore.test.ts) · [Restores with a Node](../apps/agent/src/runs/restore-round-trip.test.ts)
+[Recovery checks](../apps/agent/src/runs/scripts-round-trip.test.ts) · [Holds the Hub did not record](../apps/agent/src/runs/network-hold-round-trip.test.ts) · [Restore checks](../apps/hub/src/store/restore.test.ts) · [Restores with a Node](../apps/agent/src/runs/restore-round-trip.test.ts)
 
 ## Verify what happened
 

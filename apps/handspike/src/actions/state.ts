@@ -1,4 +1,8 @@
-import { describeBehind, describeOperationChange } from '@handspike/api/describe.js';
+import {
+  describeBehind,
+  describeNetworkHold,
+  describeOperationChange,
+} from '@handspike/api/describe.js';
 import type { RunRecord, StateAnswer } from '@handspike/api/requests.js';
 import type { ActionHandler } from '@loomcli/core';
 
@@ -157,6 +161,11 @@ export function describeState(state: StateAnswer): string[] {
       : [`${outcome}: ${providers.map(({ provider }) => provider).join(', ')}`];
   });
   lines.push(`Latest captures: ${captures.join('; ')}.`);
+  if (state.networkHold !== undefined) {
+    lines.push(
+      `${describeNetworkHold(state.networkHold)} Until then every apply and automatic package upgrade waits.`,
+    );
+  }
   lines.push(state.behind === null ? `${node} is not behind.` : describeBehind(state.behind));
   // A Node behind for its version already names the update in why it is behind.
   if (state.update !== undefined && state.behind?.detail.includes(state.update.detail) !== true) {

@@ -16,7 +16,8 @@ import {
 import type { ProcedureDownInputs, ProcedureStepInputs } from '@handspike/engine/layers/scripts.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 
-import { networkChecksFor, networkChecksProblem } from '../apply/plan.js';
+import { networkChecksProblem } from '../apply/plan.js';
+import { networkChecksFor } from '../database/network-hold.js';
 import type { RunChange } from '../database/runs.js';
 
 // The operations that carry a stage's steps, or their downs, to a Node.

@@ -13,6 +13,7 @@ import {
   recordIndependentActivity,
   recordOccurrence,
 } from './activity.js';
+import { takeUpHold } from './network-hold.js';
 import { runFolder } from './runs.js';
 import { readJsonObject } from './stores.js';
 
@@ -351,6 +352,10 @@ export function reportRecorder(database: Database, now: () => string): RecordRep
       return answer(node, report, 'conflict');
     }
     const outcome = recordEntries(node, report, at);
+    // After the entries, which say more of a change the Hub knows of.
+    if (report.networkHold !== undefined) {
+      takeUpHold(database, node, report.networkHold, at);
+    }
     if (outcome === 'recorded' && report.drift !== undefined) {
       keepDrift(node, report.drift, at);
     }

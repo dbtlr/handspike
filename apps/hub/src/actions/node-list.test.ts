@@ -2,6 +2,7 @@ import { credentialHash, newCredential } from '@handspike/api/credential.js';
 import {
   newAttemptIdentity,
   newInstanceIdentity,
+  newRunIdentity,
   nodeIdentitySchema,
 } from '@handspike/api/identity.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -14,9 +15,11 @@ import { agentConnections } from '../database/agent-connections.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
+import { advanceBarrier, networkHold as holdOf } from '../database/network-hold.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { pairingRequests } from '../database/pairing-requests.js';
+import { runStore } from '../database/runs.js';
 import { updateStore } from '../database/updates.js';
 
 let database = '';
@@ -27,6 +30,7 @@ const identity = (name: string) => nodeIdentitySchema.parse(name);
 const unpaired = {
   behind: false,
   lastReportAt: null,
+  networkHold: null,
   pendingRequest: false,
   state: 'unpaired',
   update: null,
@@ -89,6 +93,80 @@ test('node list shows the last report the Hub heard and the behind mark', async 
     },
   ]);
   expect(lines).toContain(`node-a: declared, reported; last report at ${at(2)}; behind.`);
+});
+
+test('node list shows a network hold on a Node that is not behind, and what clears it', async () => {
+  const opened = openDatabase(database);
+  const node = identity('node-a');
+  pairForTest(opened, node, at(0));
+  const run = newRunIdentity();
+  const networkHold = { operation: 'scripts.step:route', run };
+  nodeReporter(opened, node, () => at(1)).report({ networkHold });
+  opened.close();
+
+  const { lines, nodes } = await list(nodeACheckout());
+  expect(nodes).toMatchObject([{ behind: false, networkHold }]);
+  expect(lines).toMatch(
+    /not behind\. Network hold for scripts\.step:route\. .*handspike-hub node verify-network node-a/u,
+  );
+});
+
+test('node list shows the hold of a Node that is to be paired again', async () => {
+  const opened = openDatabase(database);
+  const node = identity('node-a');
+  pairForTest(opened, node, at(0));
+  const networkHold = { operation: 'scripts.step:route', run: newRunIdentity() };
+  nodeReporter(opened, node, () => at(1)).report({ networkHold });
+  hubCredentials(opened).remove(node);
+  opened.close();
+
+  const { lines, nodes } = await list(nodeACheckout());
+  expect(nodes).toMatchObject([{ networkHold, state: 'pair-again', update: null }]);
+  expect(lines).toMatch(/to pair again;.* Network hold for scripts\.step:route\./u);
+});
+
+test('node list advises a repair only if a network change does not finish by itself, until it failed', async () => {
+  const opened = openDatabase(database);
+  const node = identity('node-a');
+  pairForTest(opened, node, at(0));
+  const reporter = nodeReporter(opened, node, () => at(1));
+  reporter.report();
+  const run = newRunIdentity();
+  const operation = 'scripts.step:route';
+  const change = {
+    attended: true,
+    barrier: true,
+    formula: 'scripts.step',
+    formulaVersion: 1,
+    id: operation,
+    inputs: {},
+    network: 'agent' as const,
+    requires: [],
+  };
+  runStore(opened).recordPending(node, run, reporter.log, [change], at(1));
+  reporter.report({
+    extra: [
+      { kind: 'run', payload: { event: 'accepted', operations: [operation], run } },
+      { kind: 'operation', payload: { operation, run, status: 'working' } },
+      { kind: 'run', payload: { event: 'network', operation, phase: 'changing', run } },
+    ],
+  });
+  const conditional =
+    /If this does not finish by itself: Repair or revert .*verify-network node-a/u;
+  for (const phase of ['changing', 'checking', 'verifying', 'passed'] as const) {
+    if (phase !== 'changing') {
+      advanceBarrier(opened, holdOf(opened, node)!, phase, `Now ${phase}.`, at(2));
+    }
+    expect(holdOf(opened, node)).toMatchObject({ phase });
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one phase follows another.
+    expect((await list(nodeACheckout())).nodes[0].networkHold.detail, phase).toMatch(conditional);
+  }
+  advanceBarrier(opened, holdOf(opened, node)!, 'failed', 'It failed.', at(3));
+  opened.close();
+  const { nodes } = await list(nodeACheckout());
+  expect(nodes[0].networkHold.detail).toMatch(
+    /^It failed\. Repair or revert .*verify-network node-a/u,
+  );
 });
 
 test('node list distinguishes revocation from never pairing and keeps the last report', async () => {

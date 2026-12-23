@@ -336,6 +336,11 @@ test('a failed network check stops the procedure, leaves the hold, and refuses t
   expect(status.reason).toMatch(/action route failed on node-a.*network recovery hold/u);
   expect(log()).toEqual(['route', '']);
   expect(networkHold(hub.database, node)).not.toBeNull();
+  // The step is no part of the Node's configuration, so only the hold says that the Node waits.
+  expect(await hub.cli().state()).toMatchObject({
+    behind: null,
+    networkHold: { operation: expect.stringContaining('route') },
+  });
   expect(await ask()).toMatchObject({
     outcome: 'refused',
     problems: [expect.stringContaining('network recovery hold')],

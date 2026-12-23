@@ -46,6 +46,8 @@ export type NodeReport = {
   readonly home?: string | null;
   readonly platform?: string;
   readonly version?: string;
+  /** The network change the Agent says it holds after. */
+  readonly networkHold?: Report['networkHold'];
   /** The drift snapshot this report carries, as a scheduled check-in does. */
   readonly drift?: DriftSnapshot;
   /** More entries to carry, already built, such as a run's `ended` entry. */
@@ -104,6 +106,7 @@ export function nodeReporter(
         instance,
         intervalSeconds: 900,
         log: { createdAt: at(-60_000), identity: log, origin: { kind: 'first-start' } },
+        networkHold: shape.networkHold,
         node:
           shape.home === null
             ? undefined

@@ -216,7 +216,12 @@ from a Node. Adoption alone uses the Hub's own key. Without managed SSH
 the fresh Agent connection and Hub call suffice.
 
 If a network change fails, inspect `handspike-hub node activity node-a`
-for `network:recovery`. Scheduled jobs continue. Automatic upgrades,
+for `network:recovery`. `node list` and `handspike state` show the same hold
+as `networkHold`, also for a Node that is not behind. After a Hub restore or
+a new pairing, the hold can name a run that the Hub does not have. Recover it
+the same way. If `verify-network` says that the managed account is missing, an
+adoption did not finish: run `handspike-hub node adopt` for the Node again. That
+leaves the hold in place, so then verify again. Scheduled jobs continue. Automatic upgrades,
 retries and later work wait. Repair or revert through the independent route
 and correct the recipe. Restore any pinned SSH route. Keep the pairing
 and state. For a version mismatch only, the Hub operator can request

@@ -31,6 +31,8 @@ export const networkFailure = {
     'The fresh Agent connection or Hub call failed or timed out. Check connectivity, the pairing and the installed versions.',
   change: 'The network change did not finish or could not be verified.',
   ssh: 'The fresh SSH login or identity check failed. Verify the route, pinned keys and login account.',
+  unrecorded:
+    'The Agent holds after a network change that this Hub did not record, as after a restored Hub database or a new pairing.',
 };
 export function recoveryAdvice(node: string) {
   return `Repair or revert the change outside Handspike, correct the recipe, then run handspike-hub node verify-network ${node} and approve a fresh plan with --digest.`;

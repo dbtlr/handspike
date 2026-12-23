@@ -1,0 +1,4 @@
+- Fix a Node that refused all work after a network change while its Hub knew of no hold, as after a restored Hub database, a pairing with a new Hub or a log conflict during the change. The Agent now names its hold in each report, the Hub takes it up, and `handspike-hub node verify-network` with a fresh approval clears it.
+- Add the network hold to `handspike state` and `handspike-hub node list`, as `networkHold` in their JSON. A Node that a procedure's network change left on hold read as not behind, with nothing about the hold.
+- Fix a procedure's down that sets `changesNetwork: true` and whose Bash does not parse: it now fails before it records a network hold.
+- Change the advice that comes with a network hold while the change is still being checked: `handspike state`, `handspike-hub node list` and a plan now say to repair or revert it only if it does not finish by itself.

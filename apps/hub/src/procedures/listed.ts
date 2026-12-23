@@ -19,9 +19,10 @@ import { declaresNetworkChange } from '@handspike/engine/plan/declarations.js';
 import type { Declaration } from '@handspike/engine/plan/declarations.js';
 import { escapeControlCharacters } from '@loomcli/core';
 
-import { networkChecksFor, networkChecksProblem, planPart } from '../apply/plan.js';
+import { networkChecksProblem, planPart } from '../apply/plan.js';
 import type { PlannedOperation } from '../apply/plan.js';
 import { readInventory } from '../database/inventory.js';
+import { networkChecksFor } from '../database/network-hold.js';
 import type { StageRef } from '../database/releases.js';
 import type { ListedThing } from '../rollouts/gate.js';
 

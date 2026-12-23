@@ -5,7 +5,6 @@ import { procedureDownInputs, procedureStepInputs } from '../layers/scripts.js';
 import type { ProcedureDownInputs, ProcedureStepInputs, Script } from '../layers/scripts.js';
 import { environment, readOutputs } from './script-outputs.js';
 import {
-  bash,
   checkAccount,
   describePermissions,
   failureAdvice,
@@ -151,11 +150,21 @@ async function prepareDown(ctx: FormulaContext, step: ProcedureDownInputs) {
   }
   if (isChecked(step)) {
     await runCheck(ctx, asScript(step), () => true);
-  } else {
-    // It throws for an input whose output no read supplied, as a check does when it starts.
-    environment(ctx, step);
   }
+  await parseDown(ctx, step);
 }
+
+// Fills in the down's environment and parses its Bash, and gives what runs it. It throws for an
+// input whose output no read supplied.
+const parseDown = async (ctx: FormulaContext, step: ProcedureDownInputs) =>
+  parseBash(
+    ctx.executor,
+    step.down,
+    { ...Object.fromEntries(ctx.outputs.get(step.name) ?? []), ...environment(ctx, step) },
+    step.changeTimeoutSeconds,
+    'down',
+    account(step),
+  );
 
 /**
  * The down of one step of a procedure's stage, which takes back what the step's apply did. The down
@@ -190,14 +199,8 @@ export const procedureDown: Formula<ProcedureDownInputs, boolean> = {
   check: (_step, takenBack) => takenBack,
   async apply(ctx, step) {
     await requirePermissions(ctx.executor, step);
-    const code = await bash(
-      ctx.executor,
-      step.down,
-      { ...Object.fromEntries(ctx.outputs.get(step.name) ?? []), ...environment(ctx, step) },
-      step.changeTimeoutSeconds,
-      'down',
-      account(step),
-    );
+    const run = await parseDown(ctx, step);
+    const code = await run();
     return {
       ok: code === 0,
       detail: `down exited ${code}${code ? `. ${failureAdvice}` : ''}`,

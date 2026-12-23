@@ -3,7 +3,7 @@ import { appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { credentialHash, newCredential } from '@handspike/api/credential.js';
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import {
   approvalProof,
   newPairingCode,
@@ -20,13 +20,16 @@ import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
+import { nodeReporter } from '../apply/fixture.js';
 import { recordAccessRoute } from '../database/access-routes.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
+import { networkHold } from '../database/network-hold.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { pairingRequests } from '../database/pairing-requests.js';
+import { runStore } from '../database/runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import type { SshAccount, SshConnect } from '../ssh/connection.js';
 import { knownHostsLines, knownHostsName } from '../ssh/known-hosts.js';
@@ -668,6 +671,72 @@ test('an adoption records the account the Agent runs as only once agent.service 
   // The reinstall still acts as the account the running Agent runs as.
   expect(sshRoutes(h.database).get(nodeA)?.managedAccount).toBe('user');
   expect(h.world.running).toBe(true);
+});
+
+/** An adoption that failed once its Agent ran, whose first report then names a hold. */
+async function heldAfterFailedAdoption() {
+  const h = await harness();
+  const service = h.context.formulas.get('agent.service') as Formula;
+  const failing: Formula = {
+    ...service,
+    apply: async (...args) => {
+      await service.apply(...args);
+      return { detail: 'the connection was lost', ok: false };
+    },
+  };
+  const formulas = new Map([...h.context.formulas, ['agent.service', failing]]);
+  const first = await adopt({ ...h.context, formulas }, h.declaration());
+  expect(statusOf(first, 'agent.service')?.status).toBe('failed');
+  expect(sshRoutes(h.database).get(nodeA)).toMatchObject({ managedAccount: undefined });
+  const reporter = nodeReporter(h.database, nodeA, h.now);
+  reporter.report({ networkHold: { operation: 'scripts.step:route', run: newRunIdentity() } });
+  return { ...h, reporter };
+}
+
+test('an adoption that failed once its Agent ran is finished under the hold its report brought, which stays', async () => {
+  const h = await heldAfterFailedAdoption();
+  const hold = networkHold(h.database, nodeA);
+  expect(hold).toMatchObject({ checks: 'adoption', phase: 'failed' });
+  const record = await adopt(h.context, h.declaration());
+  expect(record.operations.map(({ status }) => status)).not.toContain('failed');
+  expect(sshRoutes(h.database).get(nodeA)?.managedAccount).toBe('user');
+  expect(networkHold(h.database, nodeA)).toEqual(hold);
+
+  // Now the login can be checked, so the hold refuses an adoption like any other.
+  await expect(adopt(h.context, h.declaration())).rejects.toThrow(/verify-network node-a/u);
+  expect(hubRunStore(h.database).list(nodeA)).toHaveLength(2);
+});
+
+test('a hold on a Node the Hub never reached over SSH refuses its adoption', async () => {
+  const h = await harness();
+  pairForTest(h.database, nodeA, h.now());
+  const networkChange = { operation: 'scripts.step:route', run: newRunIdentity() };
+  nodeReporter(h.database, nodeA, h.now).report({ networkHold: networkChange });
+  await expect(adopt(h.context, h.declaration())).rejects.toThrow(/verify-network node-a/u);
+  expect(hubRunStore(h.database).list(nodeA)).toEqual([]);
+});
+
+test('an adoption still waits for a network run that is not over, whatever hold is there', async () => {
+  const h = await heldAfterFailedAdoption();
+  const change = {
+    attended: true,
+    barrier: true,
+    formula: 'scripts.step',
+    formulaVersion: 1,
+    id: 'scripts.step:route',
+    inputs: {},
+    network: 'adoption' as const,
+    requires: [],
+  };
+  runStore(h.database).recordPending(nodeA, newRunIdentity(), h.reporter.log, [change], h.now());
+  await expect(adopt(h.context, h.declaration())).rejects.toThrow('Wait for the network run');
+});
+
+test('a hold that lets an adoption finish still refuses every other run the Hub carries out', async () => {
+  const h = await heldAfterFailedAdoption();
+  expect(() => hubRunStore(h.database).record(nodeA, newRunIdentity(), [], h.now())).toThrow(
+    /verify-network node-a/u,
+  );
 });
 
 test('a re-pair on Linux whose account cannot linger leaves the running Agent running', async () => {

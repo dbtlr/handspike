@@ -4,7 +4,7 @@ import { splitHolds } from '@handspike/api/requests.js';
 import { recordApplyHolds } from '../database/activity.js';
 import { behindStore } from '../database/behind.js';
 import type { BehindReason } from '../database/behind.js';
-import { networkDetail, networkHold } from '../database/network-hold.js';
+import { networkChecksFor, networkDetail, networkHold } from '../database/network-hold.js';
 import { releaseStore } from '../database/releases.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
@@ -13,7 +13,7 @@ import { localIdentity } from '../network/ssh.js';
 import type { PushRefusal, RunPusher } from '../runs/push.js';
 import { recordRaising } from '../store/state.js';
 import { notAtVersionDetail } from '../update/describe.js';
-import { inventoryCheck, networkChecksFor, nothingOwed, workOf } from './plan.js';
+import { inventoryCheck, nothingOwed, workOf } from './plan.js';
 import type { HeldOperation, NodePlan, PlanContext } from './plan.js';
 import { takePushLock } from './push-lock.js';
 import { hasFullPasswordlessSudo } from './standing-sudo.js';
@@ -88,9 +88,10 @@ export async function settleRuns(
 
 /**
  * Applies `plan`, the operator's way: it takes the Node's push lock and, holding it, settles the
- * Node's runs and refuses while one has not ended, then applies the plan as `applyLocked` does.
- * When another pusher holds the lock, it writes nothing: that pusher marks the Node itself. Never
- * throws for a refusal; the result says why nothing was pushed.
+ * Node's runs and refuses while one has not ended, or first for a network hold that the plan does not
+ * recover, then applies the plan as `applyLocked` does. When another pusher holds the lock, it
+ * writes nothing: that pusher marks the Node itself. Never throws for a refusal; the result says why
+ * nothing was pushed.
  */
 export async function applyPlan(
   c: ApplyContext,
@@ -120,11 +121,13 @@ export async function applyPlan(
         `Use handspike-hub node apply ${node} --identity-file FILE for the fresh administrator SSH login.`,
       );
     }
+    // Before the hold, which can stand beside a run whose push got no answer: the checks that clear the
+    // hold wait for that run.
+    const unsettled = await settleRuns(c, node);
     const hold = networkHold(c.database, node);
     if (hold && (!plan.recovery?.proof || !c.recovery || !c.approveNetwork)) {
       return blocked(networkDetail(hold));
     }
-    const unsettled = await settleRuns(c, node);
     if (unsettled !== undefined) {
       return notPushed(c, plan, unsettled, unsettled.kind, unsettled.run);
     }

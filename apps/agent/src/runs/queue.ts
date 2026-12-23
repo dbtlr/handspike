@@ -1,6 +1,6 @@
 import { capturedVersions, knownVersions } from '@handspike/api/activity.js';
 import type { LogIdentity, RunIdentity } from '@handspike/api/identity.js';
-import type { NetworkCall } from '@handspike/api/network.js';
+import type { NetworkBarrier, NetworkCall } from '@handspike/api/network.js';
 import { maxHeldRuns, operationPayload, runPayloadSchema } from '@handspike/api/run.js';
 import type {
   AgentEnding,
@@ -119,6 +119,8 @@ export type RunQueueOptions = {
 export type RunQueue = {
   readonly network: (request: NetworkCall) => Promise<boolean>;
   readonly networkHeld: () => boolean;
+  /** The network change the Agent holds after, for its reports to name. */
+  readonly networkHold: () => NetworkBarrier | undefined;
   /** The check-in loop waits on independent work only. A Hub run may itself be waiting on the loop. */
   readonly scheduled: () => Promise<void>;
   /** Answers a push in a fixed order, accepting the run when nothing refuses it. */
@@ -572,7 +574,8 @@ export function startRunQueue(options: RunQueueOptions): RunQueue {
       await working;
     },
     network: async (request) => gate?.call(request, held.length === 0) ?? false,
-    networkHeld: () => gate?.held() ?? false,
+    networkHeld: () => gate?.held() !== undefined,
+    networkHold: () => gate?.held(),
     push: (push) => {
       // An Agent that is ending starts and logs nothing more, so it accepts no run.
       if (ending || signal.aborted) {
