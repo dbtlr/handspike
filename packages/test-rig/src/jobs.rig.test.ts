@@ -214,7 +214,11 @@ for (const kind of ['linux', 'macos'] as const) {
           .poll(slowJob, wait)
           .toMatchObject({ enabled: false, mayStillRun: true, status: 'not-scheduled' });
         expect(await unscheduled()).toEqual(['slow']);
+        const last = z.looseObject({ installation: z.string() }).parse(await slowJob());
         success(await guest.run('touch home/end'));
+        // The runner holds its journal until it has recorded the end of the command.
+        const free = `/usr/bin/perl -MFcntl=:flock -e 'open my $f, "<", shift or exit 1; flock($f, LOCK_SH | LOCK_NB) or exit 2' ${root}/${last.installation}/events.jsonl`;
+        await expect.poll(async () => (await guest.run(free)).code, wait).toBe(0);
         declare({});
         success(await apply());
         await expect
