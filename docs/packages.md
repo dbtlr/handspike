@@ -442,6 +442,16 @@ must let the account set `DEBIAN_FRONTEND` for `apt-get`, as
 sudo refuses the variable and every change fails. Handspike reads apt state
 as the managed account in either mode.
 
+**A passwordless rule for `apt-get` amounts to full root access.** `apt-get` can
+run any command as root, through its options or through the scripts of a package
+that it installs, so every program that runs as the managed account can too.
+The rule saves the operator from authorizing each change. It does not limit
+what the account can do. On a Node where the managed account must not have
+passwordless root, do not add this rule, remove it if it is there, and keep the
+default, `sudo`. The setting alone does not protect the Node: while the rule is
+there, the account has root under either value. `node adopt` under the server
+pattern refuses an account with any passwordless rule, this one included.
+
 ## Observe and verify
 
 Each adapter lists installed items with their versions, reports what's

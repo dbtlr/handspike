@@ -32,7 +32,9 @@ Make every copy with SQLite's `VACUUM INTO`, whether the Hub is running or stopp
 (umask 077 && sqlite3 ~/.local/state/handspike-hub/hub.db "VACUUM INTO 'hub-backup.db'")
 ```
 
-Do not copy `hub.db` as a file. After a crash, what the Hub wrote last can still be in `hub.db-wal`, so a plain copy of `hub.db` can lack it, and can even be empty. `VACUUM INTO` reads both files and writes one whole database. The copy holds every secret only as ciphertext, and `umask 077` keeps it readable only by the Hub's account.
+Do not copy `hub.db` as a file. After a crash, what the Hub wrote last can still be in `hub.db-wal`, so a plain copy of `hub.db` can lack it, and can even be empty. `VACUUM INTO` reads both files and writes one whole database. The copy holds every store entry only as ciphertext, and `umask 077` keeps it readable only by the Hub's account.
+
+The rest of the database is not encrypted. It holds plans, run records and digests that cover the inputs of procedures and steps. Handspike replaces a value it recognizes as sensitive with a marker, `<redacted 1a2b3c4d>`, which is the start of the value's SHA-256 hash. Whoever has the copy can try guesses against a marker or a digest, so a short or guessable value can be recovered, even after the Hub deleted the value itself. Put no password, token or key in a recipe or an input.
 
 Leave `hub.db.store-key` and `hub.db.trust` out of the backup. The recovery key is the copy of the first. The second must not travel with the database, because the Hub compares them to find a restore.
 
@@ -41,7 +43,7 @@ A copy of the database opens only with the store key of the time it was made. No
 If you adopt machines with `node adopt`, also copy `id_ed25519`, `id_ed25519.pub` and `known_hosts` from the `ssh` folder beside the database:
 
 ```sh
-(umask 077 && mkdir hub-backup-ssh && cp ~/.local/state/handspike-hub/ssh/id_ed25519 ~/.local/state/handspike-hub/ssh/id_ed25519.pub ~/.local/state/handspike-hub/ssh/known_hosts hub-backup-ssh/)
+(umask 077 && mkdir -p hub-backup-ssh && cp ~/.local/state/handspike-hub/ssh/id_ed25519 ~/.local/state/handspike-hub/ssh/id_ed25519.pub ~/.local/state/handspike-hub/ssh/known_hosts hub-backup-ssh/)
 ```
 
 Copy them again after each adoption, because each one adds host keys. The private key is not encrypted, and it logs in to every adopted machine. Protect it like the recovery key.
@@ -50,7 +52,7 @@ Copy them again after each adoption, because each one adds host keys. The privat
 
 1. Stop the Hub.
 2. Replace `hub.db` with the copy. Remove `hub.db-wal` and `hub.db-shm` when they are there. Leave the `ssh` folder as it is.
-3. Start the Hub. It refuses to start and names the restore hold when the copy is older than something the Hub recorded since: a pairing, a revocation, an approved SSH route, or work for a Node. When it names the store key file instead, the copy is from before a rotation: move `hub.db.store-key` away, and put the recovery key of that time in place with `store restore-key`.
+3. Start the Hub. It refuses to start and names the restore hold when the copy is older than something the Hub recorded since: a pairing, a revocation, the SSH route of an adoption or of `node access`, or work for a Node. When it names the store key file instead, the copy is from before a rotation: move `hub.db.store-key` away, and put the recovery key of that time in place with `store restore-key`.
 4. Confirm the restore:
 
    ```sh
@@ -69,7 +71,9 @@ Copy them again after each adoption, because each one adds host keys. The privat
    handspike-hub node revoke node-a
    ```
 
-6. Start the Hub. It brings each Node's Agent and CLI to its own version, as at every start.
+6. If a scheduled package upgrade was on hold because its [outcome is unknown](packages.md#when-an-upgrade-has-an-unknown-outcome), check on the Node that nothing of it still runs. The restored Hub can make the Agent drop that hold, and the Agent then starts the upgrade again.
+
+   Start the Hub. It brings each Node's Agent and CLI to its own version, as at every start.
 7. Pair again each Node that was paired after the copy was made, as [Pair a Node with the Hub](pairing.md#replace-a-pairing) describes. The restored database holds that Node's earlier credentials, or none.
 8. Once each Node has reported, look for network holds in `handspike-hub node list`. A Node shows one when a network change on it failed before or after the copy was made. [Recover the hold](network-recovery.md#recover-a-hold-the-hub-did-not-record) before you apply anything else to that Node.
 9. Plan every Node again, those the command did not name included, and apply what each still needs:

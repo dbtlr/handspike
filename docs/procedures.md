@@ -459,7 +459,9 @@ Input values appear in the plan and in the Hub's record of the run, which
 log names the procedure and the stage, and never an input value.
 The plan and the record hide a value under a sensitive name, such as
 `api-token`, and one shaped like a known credential. The
-[redaction](activity.md#read-what-a-run-changed) can miss others. The Hub
+[redaction](activity.md#read-what-a-run-changed) can miss others. A hidden value
+shows as a marker with the start of its SHA-256 hash, so a short or guessable
+value, such as a PIN, can be recovered from the marker. The Hub
 keeps the values as given, encrypted in [its store](hub-store.md), to
 continue after a restart and to fill the downs of a
 [rollback](#roll-back). It keeps the values of an attempt's latest run until

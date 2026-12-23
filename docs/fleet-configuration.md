@@ -587,6 +587,15 @@ the temporary directory on success and failure. A missing required output
 fails the consumer before it runs, unless the consumer is absent and its
 producer is already absent, as described below.
 
+An Agent that is killed while a check or a procedure action runs can leave the
+directory behind in the managed account's home folder. Its name is `.handspike-`
+and six letters or digits, with no second hyphen, such as `.handspike-MvfK8F`.
+That account and root can read it, so write no secret as an output. To delete
+it, wait until no run is in progress, stop the Agent, and delete that one folder
+by its full name. **Do not delete a folder with a second hyphen in its name**,
+such as `.handspike-ba67a16499c753f7-0oP16A`. It can hold the only copy of
+[a file that someone saved during a change](files-and-links.md#a-crash-or-power-loss-during-apply).
+
 A reference such as `{step: version, output: location}` orders the producer
 before the consumer. Reject unknown steps, undeclared outputs and cycles before
 apply. Use fresh outputs from the check that found the producer settled or from
@@ -1256,8 +1265,10 @@ whose output it takes with `{step, output}`. A declaration that names no
 reference and takes no output waits for nothing and keeps the usual order of
 a run.
 
-A prerequisite that the plan finds settled adds no operation, and what waits
-for it plans normally. One case differs: when a step waits for a settled
+A prerequisite that the plan finds settled needs no change, and what waits for
+it plans normally. A matching file or link can still show `monitor`, which only
+[starts its drift check](files-and-links.md#files-that-already-match) and which
+nothing waits for. One case differs: when a step waits for a settled
 step, the run checks that step again first. A file, link, key or job that
 waits for a settled step adds no such check. A file that already matches and a package installed
 within its bounds are settled. A held prerequisite holds what waits for it,
