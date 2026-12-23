@@ -9,9 +9,11 @@ import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
 
 import { accessFixture } from '../access/fixture.js';
 import { at } from '../apply/fixture.js';
+import type { NodeReport } from '../apply/fixture.js';
 import { planNode, planView } from '../apply/plan.js';
 import { recordAccessRoute } from '../database/access-routes.js';
 import { openDatabase } from '../database/open.js';
+import { composeNode } from '../fleet-node.js';
 import {
   allFormulas,
   captured,
@@ -21,6 +23,9 @@ import {
   guideCheckout,
   guideClient,
   observedFiles,
+  observedPackages,
+  observedSteps,
+  release,
   toolRecipe,
 } from '../rollouts/fixture.js';
 import { readyNode } from './fixture.js';
@@ -225,6 +230,214 @@ test('a network change on a Node that needs the operator’s identity file is re
   expect((await plan(checkout)).stages).toHaveLength(1);
 });
 
+const rootJob =
+  'backup: {command: /usr/local/sbin/backup, account: root, availability: unattended, log: /var/log/b.log, schedule: {at: ["02:00"]}}\n';
+const oldJob = 'old: {command: /usr/bin/true, log: ~/old.log, schedule: {everyMinutes: 15}}\n';
+const jobsSeen = (more: object = {}) => ({
+  jobs: captured('jobs', { rows: [], session: true, zone: 'UTC', ...more }),
+});
+const oldJobRow = {
+  digest: 'd'.repeat(64),
+  installation: crypto.randomUUID(),
+  installedAt: at(0),
+  name: 'old',
+  registered: true,
+  schedule: { everyMinutes: 15 },
+  system: false,
+};
+const networkLine =
+  /\n {6}changes the network, then must pass a fresh Agent connection and a successful Hub call\n/u;
+
+type HeldCase = {
+  readonly entry: string;
+  readonly files: Readonly<Record<string, string>>;
+  /** What the Node reports while its state holds the declaration, and once it does not. */
+  readonly held: (checkout: string) => NodeReport | Promise<NodeReport>;
+  readonly free: (checkout: string) => NodeReport | Promise<NodeReport>;
+  /** The file of the folder that declared a part which the stage released and is now to remove. */
+  readonly dropped?: string;
+  readonly name: string;
+  readonly why: RegExp;
+  /** The change in the JSON, and in the text, held or not. */
+  readonly change: object;
+  readonly line: RegExp;
+  /** For a change that the Hub cannot plan while it is held. */
+  readonly unplanned?: true;
+};
+
+const jobsFile = 'layers/base/jobs.yaml';
+const heldCases: Readonly<Record<string, HeldCase>> = {
+  'a file': {
+    change: { description: 'write ~/tool' },
+    entry: '{use: tool}',
+    files: {},
+    free: () => ({ observed: observedFiles({}) }),
+    held: () => ({
+      observed: {
+        files: captured('files', {
+          files: [{ exists: true, path: '~/tool', type: 'directory' }],
+        }),
+      },
+    }),
+    line: /file ~\/tool \(content \w+\): write ~\/tool\n/u,
+    name: 'file ~/tool',
+    unplanned: true,
+    why: /directory/u,
+  },
+  'a job for another account': {
+    change: { description: expect.stringContaining('schedule backup as root'), job: 'root' },
+    entry: '{job: backup}',
+    files: { [jobsFile]: rootJob },
+    free: () => ({ observed: jobsSeen({ accounts: ['root'] }) }),
+    held: () => ({ observed: jobsSeen() }),
+    line: /job backup \(.*\): schedule backup as root: .* \[a recurring command as root\]\n/u,
+    name: 'job backup',
+    why: /account root has not been verified on this Node/u,
+  },
+  'a package on the network list': {
+    change: { description: 'install apt ufw', network: 'agent' },
+    entry: '{package: "apt:ufw"}',
+    files: { 'layers/base/packages.yaml': 'items: [{manager: apt, name: ufw}]\n' },
+    free: async (checkout) => ({ observed: await observedPackages(checkout, nodeA) }),
+    held: async () => ({ observed: await observedPackages(clientCheckout(), nodeA) }),
+    line: /package apt:ufw \(version any\): install apt ufw\n/u,
+    name: 'package apt:ufw',
+    why: /has not captured its packages as the folder now declares them/u,
+  },
+  'a removal': {
+    change: { description: expect.stringMatching(/^remove old/u), job: 'managed' },
+    dropped: jobsFile,
+    entry: '{use: tool}, {job: old}',
+    files: { [jobsFile]: oldJob, 'layers/host-node-b/jobs.yaml': oldJob },
+    free: () => ({ observed: jobsSeen({ rows: [oldJobRow] }) }),
+    held: () => ({ observed: jobsSeen({ rows: [oldJobRow], session: false }) }),
+    line: /job old \(not declared\): remove old .* \[changes a scheduled job\]\n/u,
+    name: 'job old',
+    why: /no available scheduler session/u,
+  },
+  'a step that changes the network': {
+    change: { description: expect.stringMatching(/^check route/u), network: 'agent' },
+    entry: '{step: route}',
+    files: {
+      'layers/base/scripts.yaml': 'route: {changesNetwork: true, check: x, apply: y}\n',
+    },
+    free: () => ({}),
+    held: () => ({ formulas: allFormulas.filter(({ name }) => name !== 'scripts.step') }),
+    line: /step route: check route and run apply if needed .*\n/u,
+    name: 'step route',
+    why: /does not hold formula scripts\.step/u,
+  },
+};
+
+test.each(Object.entries(heldCases))(
+  'the plan shows %s with its marks, and as held with the reason while the Node’s state holds it',
+  async (_what, each) => {
+    const agent = ready(nodeA);
+    const checkout = clientCheckout({
+      ...each.files,
+      [update]: `stages: [{name: only, on: {tag: client}, rollout: [${each.entry}]}]`,
+    });
+    if (each.dropped !== undefined) {
+      await release(database, checkout, { stage: 'only' });
+      edit(checkout, each.dropped, '{}\n');
+    }
+    const planned = async (report: NodeReport) => {
+      agent.report({ formulas: allFormulas, ...report });
+      const made = await plan(checkout);
+      const listed = made.stages[0]!.nodes[0]!.listed!.find(({ name }) => name === each.name)!;
+      const warned = made.warnings.filter((line) => line.startsWith(`node-a: ${each.name} `));
+      const shown = describeProcedurePlan(made).join('\n').split('  node-b\n')[0]!;
+      return { digest: made.digest, listed, shown, warned };
+    };
+    const held = await planned(await each.held(checkout));
+    expect(held.listed.held).toMatch(each.why);
+    expect(held.listed.changes).toEqual(each.unplanned ? [] : [each.change]);
+    expect(held.shown).toMatch(each.unplanned ? /: not planned\n/u : each.line);
+    expect(held.shown).toMatch(new RegExp(`\n {6}held: .*${each.why.source}`, 'u'));
+    expect(held.shown).not.toContain(`${each.name}: no change`);
+    expect(held.warned.join('\n')).toMatch(
+      /held.*approves it all the same.*nothing holds it by then and the Node still needs it\. While it is held, the stage cannot succeed on node-/u,
+    );
+
+    const free = await planned(await each.free(checkout));
+    expect(free.listed).not.toHaveProperty('held');
+    expect(free.listed.changes).toEqual([each.change]);
+    expect(free.shown).toMatch(each.line);
+    expect(free.shown).not.toMatch(/\n {6}held: /u);
+    for (const { shown } of 'network' in each.change ? [held, free] : []) {
+      expect(shown).toMatch(networkLine);
+    }
+    // What a Node reports is no part of the approval, so either plan's digest sends the change.
+    expect(free.digest).toBe(held.digest);
+  },
+);
+
+test('the plan warns of the sudo that a held job needs', async () => {
+  ready(nodeA).report({ formulas: allFormulas, observed: jobsSeen() });
+  const checkout = clientCheckout({ [jobsFile]: rootJob, [update]: only('{job: backup}') });
+  expect((await plan(checkout)).warnings).toContainEqual(
+    expect.stringMatching(/node-a: job backup of stage only needs full passwordless sudo/u),
+  );
+});
+
+test('a Node the Hub cannot plan for shows the marks of what the stage can send it', async () => {
+  const checkout = clientCheckout({
+    [jobsFile]: rootJob,
+    'layers/base/packages.yaml': 'items: [{manager: apt, name: ufw}]\n',
+    [update]: only('{job: backup}, {package: "apt:ufw"}'),
+  });
+  const planned = await plan(checkout);
+  expect(planned.stages[0]?.nodes[0]?.listed).toMatchObject([
+    { job: 'root', name: 'job backup' },
+    { name: 'package apt:ufw', network: 'agent' },
+  ]);
+  const shown = describeProcedurePlan(planned).join('\n');
+  expect(shown).toMatch(/job backup \(.*\): not previewed \[a recurring command as root\]\n/u);
+  expect(shown).toMatch(/package apt:ufw \(version any\): not previewed\n/u);
+  expect(shown).toMatch(networkLine);
+});
+
+test('a Node the Hub cannot plan for shows what the stage is to remove', async () => {
+  const withJob = toolRecipe('v1', `    jobs: {${oldJob.trim()}}\n`);
+  const checkout = clientCheckout({ [recipes]: withJob, [update]: only('{use: tool}') });
+  await release(database, checkout, { stage: 'only' });
+  edit(checkout, recipes, toolRecipe('v1'));
+  const planned = await plan(checkout);
+  expect(planned.stages[0]?.nodes[0]?.listed).toContainEqual({
+    declared: null,
+    job: 'managed',
+    name: 'job old',
+    summary: 'not declared',
+  });
+  expect(describeProcedurePlan(planned).join('\n')).toMatch(
+    /job old \(not declared\): not previewed \[changes a scheduled job\]\n/u,
+  );
+});
+
+test('the plan shows a settled step as checked again where an earlier stage selects the Node', async () => {
+  const agent = ready(nodeA);
+  const checkout = clientCheckout({
+    'layers/base/scripts.yaml': 'route: {changesNetwork: true, check: x, apply: y}\n',
+    [update]: only('{step: route}'),
+  });
+  const { scripts } = await composeNode(checkout, nodeA);
+  agent.report({ formulas: allFormulas, observed: observedSteps([...scripts.values()]) });
+  expect(await text(checkout)).toContain('step route: no change');
+  edit(
+    checkout,
+    update,
+    'stages: [{name: first, on: {node: node-a}, steps: [{name: s, apply: x}]}, {name: only, on: {node: node-a}, rollout: [{step: route}]}]',
+  );
+  for (const from of [undefined, 'only']) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one plan after another.
+    const planned = await plan(checkout, from);
+    expect(planned.stages.at(-1)?.nodes[0]?.listed).toMatchObject([
+      { changes: [{ description: expect.stringMatching(/^check route/u), network: 'agent' }] },
+    ]);
+    expect(describeProcedurePlan(planned).join('\n')).toMatch(networkLine);
+  }
+});
+
 const chained = `producer: {outputs: [o], check: x, apply: y}
 consumer: {inputs: {O: {step: producer, output: o}}, check: x, apply: y}
 `;
@@ -237,7 +450,7 @@ test('the plan warns of a listed declaration that waits for unlisted work, unles
   });
   expect((await plan(checkout)).warnings).toEqual([
     expect.stringMatching(
-      /^node-a: step consumer of stage only cannot be delivered: it waits for work this stage does not list: check producer.*Apply node-a first/u,
+      /^node-a: step consumer of stage only is held: it waits for work this stage does not list: check producer.*Apply node-a first/u,
     ),
   ]);
   edit(
@@ -246,6 +459,21 @@ test('the plan warns of a listed declaration that waits for unlisted work, unles
     'stages: [{name: first, on: {node: node-a}, rollout: [{step: producer}]}, {name: only, on: {node: node-a}, rollout: [{step: consumer}]}]',
   );
   expect((await plan(checkout)).warnings).toEqual([]);
+});
+
+test('the plan warns of a settled step that waits for unlisted work where an earlier stage selects the Node', async () => {
+  const agent = ready(nodeA);
+  const checkout = clientCheckout({
+    'layers/base/scripts.yaml': chained,
+    [update]:
+      'stages: [{name: first, on: {node: node-a}, steps: [{name: s, apply: x}]}, {name: only, on: {node: node-a}, rollout: [{step: consumer}]}]',
+  });
+  const { scripts } = await composeNode(checkout, nodeA);
+  const observed = observedSteps([scripts.get('consumer')!]);
+  agent.report({ formulas: allFormulas, observed });
+  expect((await plan(checkout)).warnings).toEqual([
+    expect.stringMatching(/^node-a: step consumer of stage only is held: .*check producer/u),
+  ]);
 });
 
 test('a secret or a control character in a listed declaration is not shown as it is', async () => {
@@ -405,6 +633,19 @@ test('the rollout example of docs/procedures.md plans and holds as the guide sho
   expect(`${describeProcedurePlan(planned).join('\n')}\n`).toContain(
     guideBlock('Stage clients:\n  node-b\n    file'),
   );
+  agent.report({
+    formulas: allFormulas,
+    observed: await observedPackages(clientCheckout(), nodeB),
+  });
+  const beforeCapture = await planProcedure(
+    { checkout, database, version },
+    { from: undefined, inputs: new Map(), procedure: 'update-service' },
+  );
+  expect(describeProcedurePlan(beforeCapture).join('\n')).toContain(
+    guideBlock('    package apt:service-tools').trimEnd(),
+  );
+  expect(beforeCapture.digest).toBe(planned.digest);
+  agent.report({ formulas: allFormulas, observed: await guideClient(checkout, 'node-b') });
   const node = await planNode({ checkout, database, now: () => at(5) }, nodeB, 'operator');
   if (node.kind !== 'planned') {
     throw new Error(JSON.stringify(node.refusal));

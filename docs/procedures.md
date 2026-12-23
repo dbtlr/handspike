@@ -269,7 +269,9 @@ holds, and the next plan treats it like any other declaration.
 
 The plan shows, for each Node of a rollout stage, the listed declarations as
 the Node composes them and the changes they would make as of the Node's
-latest report. For a Node that has not reported, the plan shows the
+latest report. When something holds a change as of that report, the plan
+shows the change all the same, says that it is held, and says why. For a Node
+that has not reported, the plan shows the
 declarations and warns that it cannot preview their changes. The digest
 binds each listed declaration as each Node composes it, and each part that
 the stage's last release recorded and the Node no longer declares. An edit
@@ -293,7 +295,8 @@ When an earlier stage of the procedure selects the Node, including one that
 `--from` skipped, that stage may have undone a listed step since the Node
 last reported, so the part carries every listed step of the Node: each
 step's check runs first, and its apply runs only when the check does not
-hold.
+hold. The plan shows each of these steps as one the stage checks, even when
+the Node last reported it as settled.
 
 The stage succeeds on a Node when the Node then matches every listed
 declaration: each operation of its part completed, and no listed declaration
@@ -306,7 +309,8 @@ in place counts as matching.
 
 The one approval covers what an ordinary apply would ask for separately on
 these declarations: a job change, a job for another account that needs
-`--approve-jobs`, and a network change, each of which the plan marks. The
+`--approve-jobs`, and a network change. The plan marks each of these, also
+when it is held or the Hub cannot preview the Node's changes. The
 connection checks still follow each network change. Sudo works as it does
 for steps: no password, and the plan warns. A package or step that changes
 the network on a Node that needs the operator's identity file is refused in
@@ -380,9 +384,23 @@ Digest: 5b02595d57090fe83d7291885b8c397f5191ae463fed42680b7e412f125147f8
 The same plan goes to stdout as JSON, with each step's Bash and the digest under
 `digest`.
 
-A rollout stage shows each listed declaration in brief, and then its change,
-`no change` when the Node matches, or `not previewed`. The JSON holds the
-whole declaration, with a file's content as its SHA-256. A sensitive value is
+A rollout stage shows each listed declaration in brief, and then one of
+these:
+
+- its change;
+- `no change`, only when the Node matches;
+- `not planned`, when the Hub has no change it can make and cannot count the
+  Node as matching, such as for a file whose path holds a folder or whose
+  source is not UTF-8 text;
+- `not previewed`, when the Hub cannot plan for the Node. Here `not declared`
+  marks a part that this Node does not declare, and that another Node of the
+  stage declares or the stage's last release recorded. It shows whether or not
+  the Node has the part.
+
+A `held` line under a change, or under `not planned`, says why the change
+waits. The JSON holds the
+whole declaration, with a file's content as its SHA-256, and the reason under
+`held`. A sensitive value is
 redacted in both. In a fleet where the use `service-client` places a file and
 a job, and `node-b` has only the job, the second stage of
 [the rollout example](#roll-out-declarations-in-a-stage) reads like this:
@@ -394,6 +412,25 @@ Stage clients:
     job service-report (/usr/local/bin/service-client report): no change
     package apt:service-tools (version 2.4.0-1): install apt service-tools at 2.4.0-1
 ```
+
+Between the edit that declares the package and the next check-in of `node-b`,
+the package reads like this:
+
+```text
+    package apt:service-tools (version 2.4.0-1): install apt service-tools at 2.4.0-1
+      held: the Agent has not captured its packages as the folder now declares them. Plan again after its next check-in
+```
+
+The digest is the same before and after that check-in. It binds the text of
+each declaration, which fixes the account of a job and an explicit
+`changesNetwork`. The built-in list of network packages comes with the Hub and
+is not in the digest. Neither is what the Node reports. The digest of a plan
+that shows a held change therefore approves that change: the stage sends it if
+nothing holds it by then and the Node still needs it. While the change is
+held, the stage cannot succeed on that Node. Only an edit to the folder ends
+some holds, and that edit changes the digest. The approval also covers a
+declaration shown as `no change`, which carries no mark: if the Node drifts
+before the stage runs, the stage sends it.
 
 The plan refuses a procedure it cannot run as written, and changes nothing:
 an input the procedure does not declare, a declared input with no value, a
@@ -431,6 +468,7 @@ The plan warns about these, and the operator may still go ahead:
   The plan warns on every answer but `allowed`, including a Node that has not
   answered yet, and the step fails as needing sudo when the Node's rules ask
   for a password.
+- A listed declaration that is held, with the reason.
 - A Node that the run's start would refuse, as the next section describes.
 - A step that declares a `down` in a stage before a rollout stage, as
   [Rollout stages are not rolled back](#rollout-stages-are-not-rolled-back)

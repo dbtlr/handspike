@@ -96,6 +96,9 @@ function describePackageHold(hold: string): string | undefined {
   if (hold === 'an Agent that reports apt') {
     return 'the Agent does not report apt yet. Plan again once the Agent runs a version that manages apt.';
   }
+  if (hold === 'a current package capture') {
+    return 'the Agent has not captured its packages as the folder now declares them. Plan again after its next check-in.';
+  }
   if (hold === 'a current inventory') {
     return "the Hub has no current inventory of the Node. Plan again after the Agent's next inspection.";
   }

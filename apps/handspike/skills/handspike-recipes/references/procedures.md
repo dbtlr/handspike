@@ -227,7 +227,7 @@ What to tell the operator:
 - **Drift is repaired only to a released text.** After a stage's first release, an ordinary apply or catch-up still brings a Node back to what the stage released. An edit ends that for the declarations it changes: the folder then holds only their new text, which waits, so nothing restores the old one until the run. What the edit left alone is still repaired.
 - **A rollout of apt packages relies on full passwordless sudo** on each Node of the stage, with the default `apt.elevation`. apt changes run through sudo, and a procedure carries no password. The plan warns for a Node that is not known to allow it.
 - **Run soon after a package edit and the stage waits.** A Node must first check in and capture its packages as the folder now declares them. An earlier stage waits for that up to 10 minutes, and the last stage leaves the Node to catch up.
-- **A listed declaration can wait for work outside the list**, such as an unlisted package it requires. The stage never does that work, so the Node fails it. The plan warns, except for a settled step on a Node that an earlier stage selects. Apply the Node first, or list the other declaration too.
+- **A listed declaration can wait for work outside the list**, such as an unlisted package it requires. The stage never does that work, so the Node fails it. The plan warns. Apply the Node first, or list the other declaration too.
 - **The last stage does not need every Node.** One that is off takes the release by itself when it returns. An earlier stage needs all its Nodes, so put the machines that sleep last. A job change or a network change still waits on a returning Node for an operator's apply.
 
 ## Pass values
@@ -251,6 +251,7 @@ Give `--with` once for each input. `plan` reads the checkout that `--fleet` name
 
 - **Sudo.** A procedure carries no password. An elevated step works only where the Node's own rules allow it without one, and the plan warns where they are not known to. Prefer steps that need none.
 - **Jobs.** The digest approves each job a rollout changes, one for another account included.
+- **Held changes.** The plan shows a held change with the reason. The digest approves that change too: the stage sends it if nothing holds it by then and the Node still needs it. While it is held, the stage cannot succeed on that Node, so clear the reason and plan again.
 - **Network changes.** Set `changesNetwork: true` on a step that can change connectivity. The digest approves it, and the Hub proves a fresh connection after it. On a Node whose check needs the administrator's identity file, planning refuses the step: use [an ordinary apply](../SKILL.md#mark-changes-to-connectivity) there.
 - **After a failed step.** A failed step skips the rest on its Node, and no later stage starts. When the procedure has a `down`, it then rolls back by itself, and the run's output shows each step taken back and each left in place.
 - **After any other stop.** The work stays in place. Fix the cause, then plan and run again. From the start, checked steps settle and actions repeat. To keep an action in an earlier stage from repeating, give `--from <stage>` to both `plan` and `run`. The new run continues the same attempt, so a later rollback still takes back what the earlier runs did.

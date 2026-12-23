@@ -170,6 +170,8 @@ export type PlanContext = {
 export type PartDeclaration = Pick<ListedThing, 'name' | 'thing'> & {
   /** The ids of the operations that carry it out: none when the Node matches it. */
   readonly operations: readonly string[];
+  /** The operations that would carry it out and are held, for the reason `problem` gives. */
+  readonly held: readonly Pick<PlannedOperation, 'description' | 'needsSudo' | 'operation'>[];
   /** Why the Node cannot come to match it in this stage. */
   readonly problem?: string;
 };
@@ -806,11 +808,21 @@ async function planFor(
         touchedBy(op).some((each) => each.thing === thing) ? [op.id] : [],
       ),
     );
-    const held = split.held.find(({ id }) => acts.has(id));
+    const held = new Map(
+      split.held.flatMap(({ id, reason }) => (acts.has(id) ? [[id, reason] as const] : [])),
+    );
+    const [reason] = held.values();
     const left = changes.find((change) => !change.op && thingsOf(change).includes(thing));
     const problem =
-      held === undefined ? left?.detail : describePartHold(held.reason, node, outside, described);
+      reason === undefined ? left?.detail : describePartHold(reason, node, outside, described);
     return {
+      held: toSend
+        .filter(({ id }) => held.has(id))
+        .map((operation) => ({
+          description: descriptionOf(operation.id),
+          needsSudo: needs.get(operation.id),
+          operation,
+        })),
       name,
       operations: split.run.flatMap(({ id }) => (acts.has(id) ? [id] : [])),
       ...(problem !== undefined && { problem }),

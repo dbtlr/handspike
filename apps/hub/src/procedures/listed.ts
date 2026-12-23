@@ -33,18 +33,36 @@ export type ShownChange = {
   readonly description: string;
   /** The checks that follow a network change. */
   readonly network?: NetworkChecks;
-  /** The account of a scheduled job the change installs, replaces or removes. */
+  /**
+   * The account of a scheduled job the change installs or replaces. Always `managed` for a removal,
+   * whose account the plan does not know.
+   */
   readonly job?: string;
 };
 
-export type ShownListed = {
+/** What the approval of a change covers beside the change itself. */
+type Marks = Pick<ShownChange, 'job' | 'network'>;
+
+/**
+ * A listed declaration. It has marks of its own when `changes` is absent, or is empty with `held` set,
+ * so that no change carries them.
+ */
+export type ShownListed = Marks & {
   readonly name: string;
   /** The declaration as the Node composes it, redacted: null when the Node is not to have it. */
   readonly declared: unknown;
   /** The same in a few words. */
   readonly summary: string;
-  /** Absent when the Hub cannot plan for the Node. Empty when the Node matches. */
+  /**
+   * Absent when the Hub cannot plan for the Node. Empty when the Node matches, and when `held` says
+   * why the Hub cannot plan the change.
+   */
   readonly changes?: readonly ShownChange[];
+  /**
+   * Why at least one of the changes waits, or why the Hub has no change to plan, as of the Node's
+   * latest report. The approval covers them all the same.
+   */
+  readonly held?: string;
 };
 
 /** Why the Hub cannot follow a network change that `node` lists for `stage` with its checks. */
@@ -68,10 +86,27 @@ const managedAccount = 'managed';
 
 const hubTime = (): string => new Date().toISOString();
 
-type Shown = Pick<ListedThing, 'declaration' | 'name'>;
+type Shown = Pick<ListedThing, 'declaration' | 'name' | 'thing'>;
+
+// The declaration, whose text the digest binds, fixes a declared job's account and an explicit
+// `changesNetwork`. The Hub's version fixes the built-in network packages, and the Hub's routes decide
+// which checks follow a change, so the digest binds neither.
+function marksOf(
+  database: Database,
+  node: NodeIdentity,
+  { declaration, thing }: Pick<Shown, 'declaration' | 'thing'>,
+): Marks {
+  return {
+    ...(thing.startsWith(`${jobFormula.name}:`) && {
+      job: (declaration?.kind === 'job' ? declaration.value.account : undefined) ?? managedAccount,
+    }),
+    ...(declaration !== undefined &&
+      declaresNetworkChange(declaration) && { network: networkChecksFor(database, node) }),
+  };
+}
 
 function changeOf(
-  { description, operation }: PlannedOperation,
+  { description, operation }: Pick<PlannedOperation, 'description' | 'operation'>,
   secrets: readonly string[],
 ): ShownChange {
   const job =
@@ -115,7 +150,7 @@ function sudoWarning(
   node: NodeIdentity,
   stage: string,
   { declaration, name }: Shown,
-  run: readonly PlannedOperation[],
+  run: readonly Pick<PlannedOperation, 'needsSudo'>[],
 ): string[] {
   const missing = missingSudo(database, node, {
     ...(declaration?.kind === 'step' && declaration.value.passwordlessSudo !== undefined
@@ -249,6 +284,8 @@ export async function previewPart(
   context: {
     readonly checkout: string;
     readonly database: Database;
+    /** Set when a stage before this one selects the Node, so this one checks each listed step again. */
+    readonly recheckSteps: boolean;
     /** The lists already read. */
     readonly stages: readonly ListedStage[];
   },
@@ -262,66 +299,82 @@ export async function previewPart(
   const secrets = sensitiveValues(stage.nodes.get(node)?.composed.variables ?? new Map());
   const part = await planPart({ ...context, now: hubTime }, node, stage, earlier);
   if (part.kind === 'refused') {
-    const present = listed.filter(({ declaration }) => declaration !== undefined);
     return {
-      listed: present.map((each) => showDeclaration(each, secrets)),
+      listed: listed.map((each) =>
+        Object.assign(showDeclaration(each, secrets), marksOf(database, node, each)),
+      ),
       warnings: [
         `${node}: the Hub cannot preview the changes of stage ${stage.stage}. ${describePlanRefusal(part.refusal, node)}`,
       ],
     };
   }
   const known = new Map(listed.map((each) => [each.thing, each.declaration]));
-  const each = part.declarations.flatMap(({ name, operations, problem, thing }) => {
+  const each = part.declarations.flatMap(({ held, name, operations, problem, thing }) => {
     const declaration = known.get(thing);
-    const run = part.run.filter(({ operation }) => operations.includes(operation.id));
+    const work = [
+      ...part.run.filter(({ operation }) => operations.includes(operation.id)),
+      ...held,
+    ];
+    const why = problem && String(hide(problem, secrets)).replace(/\.$/u, '');
     // A thing the Node lacks, as it should, says nothing.
-    return declaration === undefined && run.length === 0 && problem === undefined
+    return declaration === undefined && work.length === 0 && why === undefined
       ? []
-      : [{ problem, run, shown: { declaration, name } }];
+      : [{ shown: { declaration, name, thing }, why, work }];
   });
-  const warningsOf = ({ problem, run, shown }: (typeof each)[number]): string[] => {
-    const stuck = `${node}: ${shown.name} of stage ${stage.stage} cannot be delivered`;
-    const sudo = sudoWarning(database, node, stage.stage, shown, run);
-    return problem === undefined ? sudo : [`${stuck}: ${String(hide(problem, secrets))}.`, ...sudo];
+  const warningsOf = ({ shown, why, work }: (typeof each)[number]): string[] => {
+    const sudo = sudoWarning(database, node, stage.stage, shown, work);
+    return why === undefined
+      ? sudo
+      : [
+          `${node}: ${shown.name} of stage ${stage.stage} is held: ${why}. The digest approves it all the same, so the stage sends it if nothing holds it by then and the Node still needs it. While it is held, the stage cannot succeed on ${node}.`,
+          ...sudo,
+        ];
   };
   return {
-    listed: each.map(({ run, shown }) =>
-      Object.assign(showDeclaration(shown, secrets), {
-        changes: run.map((operation) => changeOf(operation, secrets)),
-      }),
+    listed: each.map(({ shown, why, work }) =>
+      Object.assign(
+        showDeclaration(shown, secrets),
+        { changes: work.map((operation) => changeOf(operation, secrets)) },
+        why !== undefined && { held: why },
+        why !== undefined && work.length === 0 && marksOf(database, node, shown),
+      ),
     ),
     warnings: each.flatMap(warningsOf),
   };
 }
 
-const markOf = ({ job }: ShownChange): string => {
+const markOf = ({ job }: Marks): string => {
   if (job === undefined) {
     return '';
   }
   return job === managedAccount ? ' [changes a scheduled job]' : ` [a recurring command as ${job}]`;
 };
 
-function describeChanges(changes: ShownListed['changes']): string {
+function describeChanges(shown: ShownListed): string {
+  const { changes, held } = shown;
   if (changes === undefined) {
-    return 'not previewed';
+    return `not previewed${markOf(shown)}`;
   }
-  return changes.length === 0
-    ? 'no change'
-    : changes.map((change) => `${change.description}${markOf(change)}`).join('; ');
+  if (changes.length === 0) {
+    return held === undefined ? 'no change' : `not planned${markOf(shown)}`;
+  }
+  return changes.map((change) => `${change.description}${markOf(change)}`).join('; ');
 }
 
 /** One listed declaration as lines for a person. */
 export function describeListed(
-  { changes, name, summary }: ShownListed,
+  shown: ShownListed,
   networkText: Readonly<Record<NetworkChecks, string>>,
 ): string[] {
-  const network = changes?.find((change) => change.network !== undefined)?.network;
+  const { changes = [], held, name, summary } = shown;
+  const network = [shown, ...changes].find((each) => each.network !== undefined)?.network;
   return [
     escapeControlCharacters(
-      `    ${name}${summary === '' ? '' : ` (${summary})`}: ${describeChanges(changes)}`,
+      `    ${name}${summary === '' ? '' : ` (${summary})`}: ${describeChanges(shown)}`,
     ),
     ...(network === undefined
       ? []
       : [`      changes the network, then must pass ${networkText[network]}`]),
+    ...(held === undefined ? [] : [escapeControlCharacters(`      held: ${held}`)]),
   ];
 }

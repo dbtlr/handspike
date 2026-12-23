@@ -745,11 +745,20 @@ async function mixedStages(first: string) {
   return checkout;
 }
 
-test('a rollout stage sends each listed step to a Node that an earlier stage selects, and its plan shows no change', async () => {
+test('a rollout stage sends each listed step to a Node that an earlier stage selects, and its plan shows each', async () => {
   const checkout = await mixedStages('steps: [{name: s, apply: x}]');
   const { stages } = await planProcedure({ checkout, database, version }, request);
   expect(stages[1]?.nodes).toMatchObject([
-    { listed: [{ changes: [] }, { changes: [] }], node: nodeA },
+    {
+      listed: [
+        { changes: [], name: 'file ~/tool' },
+        {
+          changes: [{ description: expect.stringMatching(/^check tool\.install and run apply/u) }],
+          name: 'step tool.install',
+        },
+      ],
+      node: nodeA,
+    },
     { listed: [{ changes: [] }, { changes: [] }], node: nodeB },
   ]);
   const run = await start(checkout);
