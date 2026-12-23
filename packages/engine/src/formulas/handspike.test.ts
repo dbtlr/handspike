@@ -179,12 +179,26 @@ test('a copy that fails partway leaves the old target whole', async () => {
   putTarget(dir, 'binary-v0', 0o755);
   const [result] = await run(dir, [op], (e) => ({
     ...e,
-    writeFile: async () => {
+    guardedChange: async () => {
       throw new Error('ENOSPC: no space left on device');
     },
   }));
   expect(result?.status).toBe('failed');
   expect(readFileSync(target, 'utf8')).toBe('binary-v0');
+});
+
+test('a build put at the target after the probe is not overwritten', async () => {
+  const { dir, target, op } = fixture();
+  putTarget(dir, 'binary-v0', 0o755);
+  const [result] = await run(dir, [op], (e) => ({
+    ...e,
+    guardedChange: async (...args) => {
+      writeFileSync(target, 'binary-mine');
+      await e.guardedChange(...args);
+    },
+  }));
+  expect(result).toMatchObject({ detail: expect.stringContaining('plan again'), status: 'failed' });
+  expect(readFileSync(target, 'utf8')).toBe('binary-mine');
 });
 
 test('a source swapped after the probe is not copied, and the target is untouched', async () => {

@@ -75,6 +75,8 @@ const follow = (options: { follow?: boolean | undefined } | undefined) =>
   options?.follow === undefined ? undefined : { follow: options.follow };
 
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64');
+const contentOf = (content: Extract<Call, { method: 'writeFile' }>['content']) =>
+  typeof content === 'string' ? content : new Uint8Array(Buffer.from(content.base64, 'base64'));
 
 /** Carries out one call on the executor, and gives what it resolves as the answer's `value`. */
 async function perform(executor: Executor, call: Call): Promise<Value> {
@@ -111,15 +113,17 @@ async function perform(executor: Executor, call: Call): Promise<Value> {
       return executor.physicalPath(call.path, follow(call.options));
     }
     case 'writeFile': {
-      const content =
-        typeof call.content === 'string'
-          ? call.content
-          : new Uint8Array(Buffer.from(call.content.base64, 'base64'));
-      await executor.writeFile(call.path, content, call.mode);
+      await executor.writeFile(call.path, contentOf(call.content), call.mode);
       return null;
     }
     case 'guardedChange': {
-      await executor.guardedChange(call.path, call.expected, call.next, call.backup);
+      const { next } = call;
+      await executor.guardedChange(
+        call.path,
+        call.expected,
+        next && 'content' in next ? { ...next, content: contentOf(next.content) } : next,
+        call.backup,
+      );
       return null;
     }
     case 'writeLink': {

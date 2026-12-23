@@ -42,6 +42,13 @@ export function rootedExecutor(
     list: (path) => inner.list(onDisk(path)),
     physicalPath: (path, options) => inner.physicalPath(onDisk(path), options),
     writeFile: (path, content, mode) => inner.writeFile(onDisk(path), content, mode),
+    guardedChange: (path, expected, next, backup) =>
+      inner.guardedChange(
+        onDisk(path),
+        expected,
+        next,
+        backup === undefined ? undefined : onDisk(backup),
+      ),
     copy: (from, to) => inner.copy(onDisk(from), onDisk(to)),
     move: (from, to) => inner.move(onDisk(from), onDisk(to)),
     remove: (path) => inner.remove(onDisk(path)),

@@ -23,7 +23,7 @@ import { basename, dirname } from 'node:path';
 import type { Host as LoomHost } from '@loomcli/core';
 
 import { boundedExit } from './bounded.js';
-import { codeOf, orNull, realText, utf8Name } from './disk.js';
+import { codeOf, orNull, realText, sameEntry, utf8Name } from './disk.js';
 import { commandEnv } from './env.js';
 import type { Executor, FileInfo, ReadOptions } from './executor.js';
 import { guardedChange } from './guarded.js';
@@ -189,8 +189,6 @@ export function storedName(
 ): string {
   return dirname(resolved) !== folder || listed.includes(given) ? given : basename(resolved);
 }
-
-const sameEntry = (a: Stats, b: Stats): boolean => a.dev === b.dev && a.ino === b.ino;
 
 /**
  * Whether `path` is the entry `source` or lies inside it, though the path need not exist yet: walks

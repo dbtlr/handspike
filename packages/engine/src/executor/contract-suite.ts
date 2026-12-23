@@ -287,7 +287,30 @@ export function describeExecutorContract(
         expect(await s.exists('backup')).toBe(false);
       });
 
-      test('guarded replacement through a parent that depends on the old link keeps access during the gap', async () => {
+      test('a guarded change installs bytes that are not text as given', async () => {
+        const s = await subject();
+        const content = new Uint8Array([0, 255, 10, 233]);
+        await s.executor.guardedChange(s.at('binary'), null, { content, mode: 0o700 });
+        expect(await s.executor.readFile(s.at('binary'))).toEqual(content);
+      });
+
+      // The folder's name is kept on disk across a crash, so a later version must still know it.
+      test('a creation where a crash left the original aside puts it back and refuses', async () => {
+        const s = await subject();
+        const name = `.handspike-${sha256('settings').slice(0, 16)}-abc123`;
+        await s.file(`${name}/original`, 'theirs');
+        await s.file(`${name}/new`, 'ours');
+        const create = () =>
+          s.executor.guardedChange(s.at('settings'), null, { content: 'ours', mode: 0o644 });
+        await expect(create()).rejects.toMatchObject({
+          code: 'ECHANGED',
+          message: expect.stringContaining('plan again'),
+        });
+        expect(await readText(s.executor, s.at('settings'))).toBe('theirs');
+        expect(await s.exists(name)).toBe(false);
+      });
+
+      test('guarded replacement through a parent that depends on the old link changes the entry it was given', async () => {
         const s = await subject();
         await s.dir('sub');
         await s.link('entry', 'sub');

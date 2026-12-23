@@ -88,8 +88,9 @@ export function createBackup(executor: Executor, backupDir: string): Backup {
         return prior;
       }
       if (expected === null) {
-        absent.add(target);
+        // A refused creation found an entry there, which a later change of the run must save.
         await executor.guardedChange(from, expected, next);
+        absent.add(target);
         return null;
       }
       const existing = await executor.stat(target);

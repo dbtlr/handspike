@@ -114,6 +114,8 @@ function remoteError(failure: { message: string; code?: string | undefined }): E
 }
 
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64');
+const wireContent = (content: string | Uint8Array) =>
+  typeof content === 'string' ? content : { base64: base64(content) };
 const bytesOf = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'base64'));
 
 function wireRunOptions(options: RunOptions | undefined) {
@@ -302,12 +304,16 @@ export async function openRemoteExecutor(
     physicalPath: async (path, options) =>
       request({ method: 'physicalPath', path, ...wireFollow(options) }, valueSchemas.physicalPath),
     writeFile: async (path, content, mode) => {
-      const wire = typeof content === 'string' ? content : { base64: base64(content) };
-      await request({ method: 'writeFile', path, content: wire, mode }, valueSchemas.writeFile);
+      await request(
+        { method: 'writeFile', path, content: wireContent(content), mode },
+        valueSchemas.writeFile,
+      );
     },
     guardedChange: async (path, expected, next, backup) => {
+      const wire =
+        next && 'content' in next ? { ...next, content: wireContent(next.content) } : next;
       await request(
-        { method: 'guardedChange', path, expected, next, backup },
+        { method: 'guardedChange', path, expected, next: wire, backup },
         valueSchemas.guardedChange,
       );
     },

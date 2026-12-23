@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { sha256 } from '@handspike/engine/capture/files.js';
 import { resolvePath } from '@handspike/engine/executor/executor.js';
 import type { Executor, FileInfo } from '@handspike/engine/executor/executor.js';
+import { removedAside } from '@handspike/engine/executor/guarded.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { accessAccount } from '@handspike/engine/formulas/adoption/account.js';
 import type { AccountFound } from '@handspike/engine/formulas/adoption/account.js';
@@ -71,6 +72,14 @@ export async function readAuthorizedKeys(executor: Executor, account: string, sy
   const file = resolvePath(executor, path);
   const info = dir && (await checkedEntry(executor, account, system, path, 'file'));
   if (!info) {
+    // The next change at the path would put such a file back, and authorize its keys again after a
+    // revocation had found none.
+    const aside = dir && (await removedAside(executor, file));
+    if (aside) {
+      throw new AccessHoldError(
+        `authorized_keys is missing because an interrupted removal left it at ${aside}. Move it back or delete it, then plan again.`,
+      );
+    }
     return { before: { file: null, folder: dir?.mode ?? null }, text: '' };
   }
   const bytes = await executor.readFile(file, { maxBytes: maxKeyFileBytes }).catch(() => {

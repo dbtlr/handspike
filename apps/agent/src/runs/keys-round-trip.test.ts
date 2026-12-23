@@ -1,7 +1,17 @@
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import fs from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
+import { sha256 } from '@handspike/engine/capture/files.js';
+import { names } from '@handspike/engine/executor/exchange.js';
 import { applyPlan } from '@handspike/hub/src/apply/apply.js';
 import { writeCheckout } from '@handspike/hub/src/apply/fixture.js';
 import { planNode } from '@handspike/hub/src/apply/plan.js';
@@ -118,15 +128,15 @@ test('a refused same-value save leaves prior monitoring intact and a fresh plan 
     );
     await check();
     const concurrent = '{"old":2,"new":3}';
-    const rename = fs.rename;
-    const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (from === file) {
-        writeFileSync(file, '{"displaced":true}');
+    // One save lands just before the exchange, and the next just before it is taken back.
+    const saves = ['{"displaced":true}', concurrent];
+    const { exchange } = names;
+    const spy = vi.spyOn(names, 'exchange').mockImplementation((staged, path) => {
+      const save = path === file ? saves.shift() : undefined;
+      if (save !== undefined) {
+        writeFileSync(file, save);
       }
-      await rename(from, to);
-      if (from === file) {
-        writeFileSync(file, concurrent);
-      }
+      exchange(staged, path);
     });
     try {
       const run = await trip.hub.push((await plan()).run.map((item) => item.operation));
@@ -219,6 +229,65 @@ test('losing the Agent store reestablishes monitoring without restoring permissi
     await apply();
     expect(readFileSync(file, 'utf8')).toBe(written);
     expect(trip.agent.kept?.all()).toEqual([]);
+  } finally {
+    await stopRoundTrip(trip);
+  }
+}, 30000);
+
+/** Leaves the file as a SIGKILL between its displacement and the new file's publication does. */
+function cutReplacement(file: string) {
+  const staging = mkdtempSync(
+    join(dirname(file), `.handspike-${sha256(basename(file)).slice(0, 16)}-`),
+  );
+  renameSync(file, join(staging, 'original'));
+}
+const enforceTheme =
+  'theme: {path: ~/settings, format: json, key: [theme], hold: enforce, value: dark}';
+
+test('an Agent that starts after a cut replacement puts the file back before it reports', async () => {
+  const { trip, plan, apply, check, file } = await settingsFleet(enforceTheme);
+  try {
+    writeFileSync(file, '{"theme":"light","mine":[1,2,3]}', { mode: 0o600 });
+    await check();
+    await trip.stopAgent();
+    cutReplacement(file);
+    await trip.restartAgent();
+    expect(readFileSync(file, 'utf8')).toBe('{"theme":"light","mine":[1,2,3]}');
+    expect((await plan()).run).toHaveLength(1);
+    await apply();
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ mine: [1, 2, 3], theme: 'dark' });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  } finally {
+    await stopRoundTrip(trip);
+  }
+}, 30000);
+
+test('a plan made while the original was aside writes nothing, and catch-up then keeps every key', async () => {
+  const { trip, plan, check, checkout, file } = await settingsFleet(enforceTheme);
+  const { hub } = trip;
+  try {
+    writeFileSync(file, '{"theme":"light","mine":[1,2,3]}', { mode: 0o600 });
+    cutReplacement(file);
+    // The Hub now believes there is no file, and pushes a change that would make one.
+    await check();
+    expect((await applyPlan({ checkout, ...hub }, await plan())).kind).toBe('pushed');
+    await until(() => existsSync(file), 'the refused creation put the original back');
+    await trip.agent.queue.idle();
+    await trip.agent.loop.idle();
+    expect(readFileSync(file, 'utf8')).toBe('{"theme":"light","mine":[1,2,3]}');
+    // No operator from here on.
+    hub.advanceClock(3_600_000);
+    await check();
+    // A replacement leaves the path empty for a moment, so a read can find nothing there.
+    const theme = (): unknown => {
+      try {
+        return JSON.parse(readFileSync(file, 'utf8')).theme;
+      } catch {
+        return undefined;
+      }
+    };
+    await until(() => theme() === 'dark', 'catch-up set the key');
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ mine: [1, 2, 3], theme: 'dark' });
   } finally {
     await stopRoundTrip(trip);
   }

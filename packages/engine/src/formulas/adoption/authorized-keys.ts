@@ -45,7 +45,8 @@ function notA(type: FileInfo['type'], path: string, info: FileInfo): Probed<neve
  * The authorized keys of the account the executor acts as, owned whole: `~/.ssh` a
  * folder at mode 0700, and `~/.ssh/authorized_keys` a file at mode 0600 holding exactly the keys.
  * The Hub carries it out as its own account, so `~` is that account's home and what it writes is
- * its own. A link, or anything but a folder and a file, at either path is a shape it does not know.
+ * its own. A file that changed since the probe fails the step and stays. A link, or anything but a
+ * folder and a file, at either path is a shape it does not know.
  * The formula names no account: the Hub picks the account each operation acts as.
  */
 export const accessAuthorizedKeys: Formula<AuthorizedKeysInputs, AuthorizedKeysFound> = {
@@ -72,12 +73,12 @@ export const accessAuthorizedKeys: Formula<AuthorizedKeysInputs, AuthorizedKeysF
     if (file.type !== 'file') {
       return notA('file', filePath, file);
     }
-    const bytes = (await ctx.executor.readFile(path)) ?? new Uint8Array();
+    const bytes = await ctx.executor.readFile(path);
     return {
       known: true,
       found: {
         folder: { mode: folder.mode & 0o777 },
-        file: { sha256: sha256(bytes), mode: file.mode & 0o777 },
+        file: bytes === null ? null : { sha256: sha256(bytes), mode: file.mode },
       },
     };
   },
@@ -88,12 +89,14 @@ export const accessAuthorizedKeys: Formula<AuthorizedKeysInputs, AuthorizedKeysF
   async apply(ctx, inputs, found) {
     const folder = resolvePath(ctx.executor, folderPath);
     const path = resolvePath(ctx.executor, filePath);
-    const backup = await ctx.backup(path);
     if (found.folder === null) {
       await mustRun(ctx.executor, 'mkdir', ['-m', '700', folder]);
     }
     await mustRun(ctx.executor, 'chmod', ['700', folder]);
-    await ctx.executor.writeFile(path, contentOf(inputs), 0o600);
+    const backup = await ctx.changeWithBackup(path, found.file, {
+      content: contentOf(inputs),
+      mode: 0o600,
+    });
     return {
       ok: true,
       detail: `wrote ${inputs.keys.length} keys${backup === null ? '' : `; backup in ${backup}`}`,

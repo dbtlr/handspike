@@ -163,8 +163,10 @@ with a different comment or restrictions. Inspect the full removal
 list. To remove all keys outside the declared set for this account,
 set `"mode": "exact"`. An empty `keys` list in exact mode requests
 removal of all keys. A malformed key file, certificate policy or a second
-`authorized_keys2` file needs operator review. The Hub reads up to 1 MiB
-of UTF-8 key file data.
+`authorized_keys2` file needs operator review. If an interrupted removal
+left `authorized_keys` aside, the command holds and names where the file
+is, because its keys could return. Move the file back or delete it, then
+plan again. The Hub reads up to 1 MiB of UTF-8 key file data.
 
 **A last-key warning means that the account could lose SSH access.**
 It also appears when only new or restricted keys would remain. Review

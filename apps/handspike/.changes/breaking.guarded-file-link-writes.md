@@ -1,4 +1,4 @@
-- Preserve concurrent saves when applying file, link and shared settings changes. If another save prevents restoration, the failed operation reports the recovery path separately from the run backup. Readers may briefly see an empty path during replacement.
+- Preserve concurrent saves when applying file, link and shared settings changes. If another save prevents restoration, the failed operation reports the recovery path separately from the run backup.
 - Reject symbolic links in source paths from `layers/` down, including links within the checkout.
 
 ### Migration

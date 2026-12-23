@@ -132,7 +132,7 @@ export async function applyAccess(
     }
     return {
       confirmed: false,
-      detail: `${failed.operation} may have taken effect. ${recoveryFailure ?? 'Inspect the account and authorized_keys, then plan again.'}`,
+      detail: `${failed.operation} may have taken effect${failed.detail ? `: ${failed.detail}` : ''}. ${recoveryFailure ?? 'Inspect the account and authorized_keys, then plan again.'}`,
       run,
     };
   }

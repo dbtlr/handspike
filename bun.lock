@@ -114,6 +114,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@handspike/api": "workspace:*",
+        "@handspike/engine": "workspace:*",
         "@loomcli/core": "0.21.0",
         "@loomcli/plugins": "0.21.0",
         "zod": "^4.6.7",

@@ -28,7 +28,7 @@ import { sendReport } from '../report/hub-client.js';
 import { inventoryPublisher } from '../report/inventory.js';
 import type { InventoryPublisher } from '../report/inventory.js';
 import { scriptChecks } from '../report/scripts.js';
-import { settleRunsAtStart } from '../runs/at-start.js';
+import { restoreInterruptedFiles, settleRunsAtStart } from '../runs/at-start.js';
 import { startRunQueue } from '../runs/queue.js';
 import type { RunQueue } from '../runs/queue.js';
 import {
@@ -114,7 +114,8 @@ import type { Updater } from '../update/updater.js';
  *     check-in has logged what it found, and then works the runs the Hub pushes. The loop reports
  *     promptly too when step 9 completed an attempt now. Before it starts, the Agent
  *     loads the capture scope kept in `capture-scope.json` (`../state/capture-scope.ts`), a file it
- *     cannot use being a warning and a scope never given. Every capture uses the scope held, and a
+ *     cannot use being a warning and a scope never given. `restoreInterruptedFiles` then puts back
+ *     each file that a crash left aside in the middle of its removal. Every capture uses the scope held, and a
  *     recorded answer that names another one has the loop keep it and check in again.
  *     Each check-in made while no run is held re-checks the kept desired state through the
  *     executor runs use, and its report carries the drift snapshot; each operation that
@@ -221,6 +222,12 @@ export const serveAgent: ActionHandler<typeof serveCommand> = async ({
       });
       const store = openKeptStore({ now, paths, platform, warn });
       kept = store;
+      await restoreInterruptedFiles({
+        home: host.home,
+        kept: store.all(),
+        scope: scope.current(),
+        warn,
+      });
       const scripts = scriptChecks(store);
       // The runs' executor, never cancelled: when the Agent stops, the program call that is working
       // finishes.

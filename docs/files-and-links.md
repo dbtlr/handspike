@@ -180,10 +180,17 @@ removal backs up and removes it. With no explicit mode, the write makes an
 executable file it finds 0644 and keeps other permissions, as a planned write
 does. An entry the plan found keeps the usual check.
 
-For a replacement or removal, the executor moves the entry aside and checks the
-entry it actually moved. A reader can briefly find the path empty during replacement.
-The executor installs a new file or link only at an empty path. The same rules
-apply locally and through the SSH executor.
+To replace an entry, the executor exchanges the new entry with the one at the path
+in one step, then checks the entry it displaced. A reader finds the old or the new
+entry, and never an empty path. To remove an entry, the executor moves it aside, then
+checks it. To create one, it installs a file or link only at an empty path. The same
+rules apply locally and through the SSH executor.
+
+**The volume must be able to exchange two names in one step.** APFS, ext4, XFS and
+Btrfs can. Where the volume or the system cannot, a replacement fails before it
+changes anything at the path, and the error says that the volume cannot replace the
+file safely. Planning again does not help. Move the file to a volume that can, or
+stop declaring it. Creating and removing an entry need no exchange.
 
 If the entry changed, the operation fails and asks for a fresh plan. The executor
 restores an unexpected entry if it can do so without overwriting another save.
@@ -194,8 +201,33 @@ restoring it leaves its target alone. If several settings share a refused write,
 each affected operation fails, even if the new occupant has the requested values.
 Operations on other files still verify independently.
 
-These checks cover saves at the destination path. They cannot prevent a program
-from continuing to write through an open file descriptor after its file has moved.
+### A crash or power loss during apply
+
+The Agent flushes the backup and the new entry to disk before each takes its name. If
+a program is killed or the power fails during a replacement, the path holds the old or
+the new entry. Only a removal can leave the path empty. An entry that was at the path
+can then be in a folder named `.handspike-<hash>-<random>` beside it: as `original`
+from a removal, or as `new` from a replacement.
+
+The Agent looks for such an entry when it starts, for each declared file and shared
+settings file. Every later change at the path looks for it too, locally or over SSH:
+
+- **From a removal.** If the path is empty, the entry goes back with its own content
+  and permissions. A change that was planned to create the file fails and asks for a
+  fresh plan.
+- **From a replacement.** If the entry is the version that the change replaced or the
+  one it installed, the Agent deletes it. Any other entry is a save made during the
+  change. It stays in the folder, and each change at the path fails and names it.
+
+If something else is at the path of a removed entry, or two entries were left, nothing
+is moved, and each change at the path fails and names what was left. Keep the version
+you want at the path, move or delete the entry that the message names, and plan again.
+
+### What the checks do not cover
+
+These checks cover saves at the destination path, and writes to the displaced file up
+to its last check. They cannot prevent a program from continuing to write through an
+open file descriptor after that check. Such a write is lost.
 
 ### Drift
 

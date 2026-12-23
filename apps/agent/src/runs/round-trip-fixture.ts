@@ -64,7 +64,7 @@ import { openKeptStore } from '../state/kept.js';
 import type { KeptStore } from '../state/kept.js';
 import { moveAsideForConflict, openLocalLog } from '../state/log.js';
 import type { LocalLog } from '../state/log.js';
-import { settleRunsAtStart } from './at-start.js';
+import { restoreInterruptedFiles, settleRunsAtStart } from './at-start.js';
 import type { RunQueueOptions, RunQueue } from './queue.js';
 import { startRunQueue } from './queue.js';
 
@@ -536,6 +536,12 @@ export async function startRoundTrip(
             ? openKeptStore({ now: now(), paths, platform, warn: () => {} })
             : undefined;
         const store = kept;
+        await restoreInterruptedFiles({
+          home,
+          kept: store?.all() ?? [],
+          scope: scope.current(),
+          warn: () => {},
+        });
         const scripts = store && scriptChecks(store);
         const instance = newInstanceIdentity();
         // Set once the queue exists: the loop asks it how many runs it holds.
