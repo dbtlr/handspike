@@ -1,4 +1,5 @@
 import { planDigestSchema } from '@handspike/api/requests.js';
+import { failureChoiceSchema } from '@handspike/engine/fleet/procedures.js';
 import { z } from 'zod';
 
 import { procedureRunIdentitySchema } from '../database/procedures.js';
@@ -14,6 +15,7 @@ export const startRequestSchema = z.strictObject({
   digest: planDigestSchema,
   from: z.string().optional(),
   inputs: z.record(z.string(), z.string()),
+  onFailure: failureChoiceSchema.optional(),
 });
 
 const problems = z.array(z.string());

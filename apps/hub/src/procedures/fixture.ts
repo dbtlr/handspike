@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 
 import { credentialHash } from '@handspike/api/credential.js';
+import { newRunIdentity } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { Inventory } from '@handspike/engine/inventory/schema.js';
 
@@ -9,6 +10,8 @@ import type { NodeReport } from '../apply/fixture.js';
 import { agentConnections } from '../database/agent-connections.js';
 import { inventoryRecorder } from '../database/inventory.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
+import { runStore } from '../database/runs.js';
 
 // Fixtures the tests of procedures share: a fleet of two Nodes with one procedure over both, and a
 // Node that is Ready with an Agent that can run a procedure's steps.
@@ -44,7 +47,10 @@ export const procedureCheckout = (files: Readonly<Record<string, string>> = {}) 
     ...files,
   });
 
-export const procedureFormulas = [{ name: 'procedures.step', version: 2 }];
+export const procedureFormulas = [
+  { name: 'procedures.down', version: 1 },
+  { name: 'procedures.step', version: 2 },
+];
 
 /** Opens an Agent connection for `node` that answered the Hub's probe, and gives what closes it. */
 export function connect(database: Database, node: NodeIdentity) {
@@ -91,6 +97,81 @@ export function readyNode(
     log: reporter.log,
     report,
   };
+}
+
+/**
+ * Records a run of `update` that stopped in its stage `stage`, whose steps `applied` completed their
+ * apply on the Node of `agent`, and whose step `interrupted` its Agent's restart cut short.
+ */
+export function stoppedRun(
+  database: Database,
+  node: NodeIdentity,
+  { log, report }: Pick<ReturnType<typeof readyNode>, 'log' | 'report'>,
+  {
+    applied = [],
+    inputs = { version: '2.4.0' },
+    interrupted,
+    stage,
+  }: {
+    readonly applied?: readonly string[];
+    readonly inputs?: Readonly<Record<string, string>>;
+    readonly interrupted?: string;
+    readonly stage: string;
+  },
+) {
+  const store = procedureStore(database);
+  const identity = newProcedureRunIdentity();
+  store.record(
+    {
+      digest: 'd'.repeat(64),
+      from: undefined,
+      identity,
+      inputs,
+      onFailure: 'stop',
+      procedure: 'update',
+      stages: [{ name: stage, nodes: [{ node, steps: [] }] }],
+    },
+    at(1),
+  );
+  const run = newRunIdentity();
+  const steps = [...applied, ...(interrupted === undefined ? [] : [interrupted])];
+  const operations = steps.map((name) => ({
+    attended: false,
+    barrier: false,
+    formula: 'procedures.step',
+    formulaVersion: 2,
+    id: `procedures.step:update.${stage}.${name}`,
+    inputs: {},
+    requires: [],
+  }));
+  const at0 = { run: identity, stage: 0 };
+  runStore(database).recordPending(node, run, log, operations, at(1), false, [], at0);
+  const ids = operations.map(({ id }) => id);
+  const entry = (operation: string, more: Readonly<Record<string, string | true>>) => ({
+    kind: 'operation' as const,
+    payload: { operation, run, ...more },
+  });
+  report({
+    extra: [
+      { kind: 'run', payload: { event: 'accepted', operations: ids, run } },
+      ...ids.map((id) => entry(id, { status: 'working' })),
+    ],
+  });
+  report({
+    extra: [
+      ...ids.map((id, index) =>
+        entry(
+          id,
+          index < applied.length
+            ? { applyStarted: true, detail: 'apply exited 0', status: 'completed' }
+            : { detail: 'stopped', interrupted: true, status: 'failed' },
+        ),
+      ),
+      { kind: 'run', payload: { event: 'ended', run } },
+    ],
+  });
+  store.stop(identity, 'It stopped.', at(2));
+  return identity;
 }
 
 const emptyInventory: Inventory = {

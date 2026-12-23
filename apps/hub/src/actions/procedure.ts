@@ -13,7 +13,8 @@ import { openExistingDatabase } from '../database/open.js';
 import { procedureStore } from '../database/procedures.js';
 import type { ProcedureRunIdentity, ProcedureRunRecord } from '../database/procedures.js';
 import { localHub } from '../local/client.js';
-import { describeProcedurePlan, planProcedure, ProcedureRefusedError } from '../procedures/plan.js';
+import { ProcedureRefusedError } from '../procedures/operations.js';
+import { describeProcedurePlan, planProcedure } from '../procedures/plan.js';
 import {
   describeCatchUp,
   describeStage,
@@ -113,7 +114,12 @@ export const planForProcedure: ActionHandler<typeof procedurePlanCommand> = asyn
   try {
     const plan = await planProcedure(
       { checkout, database, version: Package.version },
-      { from: options.from, inputs, procedure: args.procedure },
+      {
+        from: options.from,
+        inputs,
+        onFailure: options['on-failure'],
+        procedure: args.procedure,
+      },
     );
     await out.results(plan);
     await out.info(describeProcedurePlan(plan).join('\n'));
@@ -183,6 +189,7 @@ export const runProcedure: ActionHandler<typeof procedureRunCommand> = async ({
       digest: options.digest,
       from: options.from,
       inputs: Object.fromEntries(inputs),
+      onFailure: options['on-failure'],
     });
     if (answer.outcome === 'invalid') {
       throw new ProcedureRefusedError(answer.detail);
@@ -190,7 +197,7 @@ export const runProcedure: ActionHandler<typeof procedureRunCommand> = async ({
     if (answer.outcome === 'plan-changed') {
       await out.results({ outcome: 'plan-changed', procedure });
       throw new ProcedureNotStartedError(
-        `${procedure} did not start: the digest is not the plan you reviewed for these inputs and this start, or the Fleet configuration changed since. Review a new plan with handspike-hub procedure plan ${procedure}.`,
+        `${procedure} did not start: the digest is not the plan you reviewed for these inputs, this start and this failure choice, or the Fleet configuration changed since. Review a new plan with handspike-hub procedure plan ${procedure}.`,
       );
     }
     if (answer.outcome === 'refused') {

@@ -2,9 +2,14 @@ import { thingsOfId } from '@handspike/engine/plan/declarations.js';
 
 import { networkDetail } from '../database/network-hold.js';
 import type { NetworkHold } from '../database/network-hold.js';
-import type { ProcedureRunRecord, RecordedListed, RecordedStep } from '../database/procedures.js';
+import type {
+  ProcedureRunRecord,
+  RecordedEarlier,
+  RecordedListed,
+  RecordedStep,
+} from '../database/procedures.js';
 import type { RunRecord } from '../database/runs.js';
-import { stepDigest } from './plan.js';
+import { earlierSteps, stepDigest } from './plan.js';
 import type { ComposedProcedure } from './plan.js';
 
 // The sentences that say why a procedure stopped.
@@ -58,15 +63,33 @@ function stageChanges(before: Before, after: After): string[] {
   ];
 }
 
+const earlierKey = ({ node, stage, step }: RecordedEarlier) => JSON.stringify([stage, node, step]);
+
+// What changed of the steps that earlier runs left in place, which a rollback would reach.
+function earlierChanges(before: ProcedureRunRecord['earlier'], now: ComposedProcedure): string[] {
+  const is = new Map(earlierSteps(now.earlier).map((each) => [earlierKey(each), each.down]));
+  return before
+    .filter((each) => is.get(earlierKey(each)) !== each.down)
+    .map(
+      ({ node, stage, step }) =>
+        `the down of step ${step} of stage ${stage}, which an earlier run left in place on ${node}, changed`,
+    );
+}
+
 /** What the folder now says differently from the approval of `record`. */
 export function describeChange(record: ProcedureRunRecord, now: ComposedProcedure): string {
   const [was, is] = [record.stages, now.stages].map((stages) =>
     stages.map(({ name }) => name).join(', '),
   );
-  const changes =
-    was === is
+  const changes = [
+    ...(was === is
       ? now.stages.flatMap((stage, index) => stageChanges(record.stages[index]!, stage))
-      : [`its stages are now ${String(is)}, and were ${String(was)}`];
+      : [`its stages are now ${String(is)}, and were ${String(was)}`]),
+    ...earlierChanges(record.earlier, now),
+    ...(record.onFailure === undefined || record.onFailure === now.onFailure
+      ? []
+      : [`a failed step now means ${now.onFailure}, and meant ${record.onFailure}`]),
+  ];
   return `The Fleet configuration changed since the approval: ${changes.length > 0 ? changes.join('; ') : 'the plan is another one'}`;
 }
 

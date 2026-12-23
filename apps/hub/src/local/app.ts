@@ -124,11 +124,12 @@ export function localApp(settings: LocalAppSettings): Hono {
       return context.json({ code: 'malformed' } as const, 400);
     }
     try {
-      const { digest, from, inputs } = request.data;
+      const { digest, from, inputs, onFailure } = request.data;
       const answer = await settings.startProcedure({
         digest,
         from,
         inputs: new Map(Object.entries(inputs)),
+        onFailure,
         procedure: procedure.data,
       });
       switch (answer.outcome) {

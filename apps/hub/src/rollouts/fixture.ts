@@ -186,6 +186,7 @@ export async function release(
       from: undefined,
       identity: run,
       inputs: {},
+      onFailure: 'stop',
       procedure,
       stages: [
         {

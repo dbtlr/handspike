@@ -21,17 +21,10 @@ import {
   withoutSource,
 } from './describe.js';
 import { listedNetworkProblem } from './listed.js';
+import { networkProblem, plannedChanges, stageOperations } from './operations.js';
 import { finishWithout, recordRelease, sendPart } from './part.js';
 import type { RolloutReading } from './part.js';
-import {
-  checkStages,
-  composeProcedure,
-  mayMiss,
-  networkProblem,
-  plannedChanges,
-  stageOperations,
-  stepDigest,
-} from './plan.js';
+import { checkStages, composeProcedure, earlierSteps, startChecks, stepDigest } from './plan.js';
 import type { ComposedProcedure } from './plan.js';
 import { oldPackageCapture, startProblems, waitsFor } from './readiness.js';
 import type { StartAnswer, StartRequest } from './start.js';
@@ -157,8 +150,12 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         {
           from: record.from,
           inputs,
+          // What the file says may have changed since the approval, but not what the operator chose.
+          onFailure: record.onFailureGiven ? record.onFailure : undefined,
           procedure: record.procedure,
         },
+        // The run's own work is in place by now too, which its approval binds as its steps.
+        record.earlier,
       );
     } catch (error) {
       const problem = withoutSource(messageOf(error));
@@ -659,11 +656,8 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       }
       // The checks and the record are one step with no wait between them, so of two starts that
       // share a Node only one passes.
-      const problems = startProblems(
-        context,
-        composed.stages.flatMap(({ nodes }) => nodes.map(({ node }) => node)),
-        mayMiss(composed),
-      );
+      const { mayMiss, nodes: checked } = startChecks(composed);
+      const problems = startProblems(context, checked, mayMiss);
       if (problems.length > 0) {
         return { outcome: 'refused', problems };
       }
@@ -671,9 +665,12 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       store.record(
         {
           digest,
+          earlier: earlierSteps(composed.earlier),
           from: request.from,
           identity,
           inputs: Object.fromEntries(request.inputs),
+          onFailure: composed.onFailure,
+          onFailureGiven: request.onFailure !== undefined,
           procedure: request.procedure,
           stages: composed.stages.map(({ name, nodes, rollout }) => ({
             name,

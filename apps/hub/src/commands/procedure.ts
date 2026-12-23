@@ -1,5 +1,5 @@
 import { planDigestSchema } from '@handspike/api/requests.js';
-import { procedureNameSchema } from '@handspike/engine/fleet/procedures.js';
+import { failureChoiceSchema, procedureNameSchema } from '@handspike/engine/fleet/procedures.js';
 import { Command, optionSet } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';
 import { z } from 'zod';
@@ -30,9 +30,15 @@ const inputValue = z.string().transform((given, context) => {
 const requestOptions = optionSet({
   from: {
     description:
-      'The stage to start from. The run leaves the stages before it alone, and the digest covers only this stage and those after it.',
+      'The stage to start from. The run leaves the stages before it alone, and the digest covers this stage, those after it, and the work that earlier runs left in place.',
     type: 'string',
     validate: procedureNameSchema,
+  },
+  'on-failure': {
+    description:
+      "What a failed step of this run does: rollback or stop. Without it, the procedure's file says so.",
+    type: 'string',
+    validate: failureChoiceSchema,
   },
   with: {
     description:
@@ -45,7 +51,7 @@ const requestOptions = optionSet({
 
 export const procedurePlanCommand = new Command('plan', {
   description:
-    'Show what a run of a procedure would do: every stage in order, the Nodes it selects, each step it would run there, and the digest that approves the run. Marks each action and each network change with the checks that follow it, and warns of what may stop the run. Plan sends nothing and records nothing. The plan is written to stdout as JSON.',
+    'Show what a run of a procedure would do: every stage in order, the Nodes it selects, each step it would run there, and the digest that approves the run. Says what a failed step does, and lists what earlier runs left in place that a rollback would reach. Marks each action, each step that declares a down and each network change with the checks that follow it, and warns of what may stop the run. Plan sends nothing and records nothing. The plan is written to stdout as JSON.',
 })
   .argument('procedure', procedureArgument)
   .options(requestOptions)
@@ -60,7 +66,8 @@ export const procedureRunCommand = new Command('run', {
 })
   .argument('procedure', procedureArgument)
   .option('digest', {
-    description: 'The digest of the plan you reviewed, with the same inputs and --from.',
+    description:
+      'The digest of the plan you reviewed, with the same inputs, --from and --on-failure.',
     required: true,
     type: 'string',
     validate: planDigestSchema,

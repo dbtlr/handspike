@@ -53,9 +53,9 @@ export type Stage = StepStage | RolloutStage;
 
 export const isRollout = (stage: Stage): stage is RolloutStage => 'rollout' in stage;
 
-const failureChoices = ['rollback', 'stop'] as const;
 /** What a failed step does: roll back what the procedure applied, or leave it in place. */
-export type FailureChoice = (typeof failureChoices)[number];
+export const failureChoiceSchema = z.enum(['rollback', 'stop']);
+export type FailureChoice = z.infer<typeof failureChoiceSchema>;
 
 export type Procedure = {
   readonly name: string;
@@ -102,7 +102,7 @@ const inputName = z
   );
 const document = z.strictObject({
   inputs: z.array(inputName).default([]),
-  onFailure: z.enum(failureChoices).optional(),
+  onFailure: failureChoiceSchema.optional(),
   stages: z.array(z.unknown()).min(1),
 });
 const stageFields = z.strictObject({

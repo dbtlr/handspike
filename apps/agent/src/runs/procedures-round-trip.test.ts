@@ -5,6 +5,7 @@ import type { Formula } from '@handspike/engine/formula/formula.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { writeCheckout } from '@handspike/hub/src/apply/fixture.js';
 import { readActivity } from '@handspike/hub/src/database/activity.js';
+import { stepsInPlace } from '@handspike/hub/src/database/attempts.js';
 import { behindStore } from '@handspike/hub/src/database/behind.js';
 import { networkHold } from '@handspike/hub/src/database/network-hold.js';
 import { procedureStore } from '@handspike/hub/src/database/procedures.js';
@@ -121,8 +122,15 @@ async function fixture(
 
 test('a procedure runs its stages in order, repeats its actions and settles its checked steps, and leaves no declaration', async () => {
   const { ended, hub, log, start, status, trip } = await fixture(update);
+  const inPlace = (run: ProcedureRunIdentity) =>
+    stepsInPlace(hub.database, run).map(({ step, unknown }) => [step, unknown]);
   const first = await start();
   expect((await ended(first)).state).toBe('completed');
+  expect(inPlace(first)).toEqual([
+    ['backup', undefined],
+    ['install', undefined],
+    ['finish', undefined],
+  ]);
   expect(log()).toEqual(['backup', 'install', 'finish', '']);
   // Nothing of a procedure is kept, so no check-in monitors it or runs it again.
   expect(trip.agent.kept?.all()).toEqual([]);
@@ -136,6 +144,8 @@ test('a procedure runs its stages in order, repeats its actions and settles its 
   expect((await ended(second)).state).toBe('completed');
   expect(log()).toEqual(['backup', 'install', 'finish', 'backup', 'finish', '']);
   expect(status(second).stages[0]?.nodes[0]?.steps[1]).toMatchObject({ detail: 'already holds' });
+  // The second run is an attempt of its own, which did not make the settled step so.
+  expect(inPlace(second).map(([step]) => step)).toEqual(['backup', 'finish']);
 }, 30_000);
 
 test('the activity audit log names the procedure and the stage, and holds no input value or output', async () => {

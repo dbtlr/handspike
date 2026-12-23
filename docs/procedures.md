@@ -374,7 +374,7 @@ Stage clients:
   node-b
     check install and run apply if needed (user, check as user)
       VERSION=2.4.0
-Digest: f89839519b78d2932ea3e3518184b56a46feb88cdc14baaca4e5f2d251171718
+Digest: 5b02595d57090fe83d7291885b8c397f5191ae463fed42680b7e412f125147f8
 ```
 
 The same plan goes to stdout as JSON, with each step's Bash and the digest under

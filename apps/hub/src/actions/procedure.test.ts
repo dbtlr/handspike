@@ -136,6 +136,20 @@ test('plan shows the stages and ends with the digest, and records and sends noth
   expect(pushes).toBe(0);
 });
 
+test('--on-failure chooses for the plan and the run alike, and the run records it', async () => {
+  const checkout = procedureCheckout();
+  serving(checkout);
+  const digest = await planned(checkout, '--on-failure', 'rollback');
+  const start = ['procedure', 'run', 'update', '--with', 'version=2.4.0', '--digest', digest];
+  expect((await run(start)).result()).toMatchObject({ outcome: 'plan-changed' });
+  expect((await run([...start, '--on-failure', 'rollback'])).code).toBe(0);
+  expect(procedureStore(database).latest('update')).toMatchObject({
+    onFailure: 'rollback',
+    onFailureGiven: true,
+  });
+  expect((await run([...start, '--on-failure', 'other'])).code).not.toBe(0);
+});
+
 test('a value splits on the first =, may be empty, and may not be given twice', async () => {
   const checkout = procedureCheckout();
   const plan = async (...values: string[]) =>

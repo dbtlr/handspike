@@ -314,7 +314,7 @@ test('a Hub rebuilt with no recovery key is reset, then held until the restore i
   expect((await run('node', 'list', '--fleet', anyCheckout())).code).toBe(0);
 });
 
-test('confirm-restore stops a procedure that the copy says still runs, so nothing of it runs again', async () => {
+test('confirm-restore stops a procedure and a rollback that the copy says still run, so nothing of it runs again', async () => {
   seed();
   const procedure = newProcedureRunIdentity();
   const before = openDatabase(path);
@@ -324,10 +324,17 @@ test('confirm-restore stops a procedure that the copy says still runs, so nothin
       from: undefined,
       identity: procedure,
       inputs: {},
+      onFailure: 'stop',
       procedure: 'update',
       stages: [{ name: 'only', nodes: [{ node: nodeA, steps: [] }] }],
     },
     at(3),
+  );
+  const rollback = newProcedureRunIdentity();
+  const digest = 'd'.repeat(64);
+  procedureStore(before).recordRollback(
+    { attempt: procedure, digest, identity: rollback, stages: [] },
+    at(4),
   );
   before.close();
   rmSync(trustFilePath(path));
@@ -336,6 +343,7 @@ test('confirm-restore stops a procedure that the copy says still runs, so nothin
   const database = openDatabase(path);
   try {
     expect(procedureStore(database).running()).toEqual([]);
+    expect(procedureStore(database).getRollback(rollback)?.state).toBe('stopped');
     expect(procedureStore(database).get(procedure)?.reason).toContain('restored from a copy');
   } finally {
     database.close();
