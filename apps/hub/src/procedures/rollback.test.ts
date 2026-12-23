@@ -1366,3 +1366,55 @@ test('a rollback planned for a stopped attempt starts neither once it completed 
   expect(store().get(next)!.attempt).toBe(next);
   expect(await runner.startRollback(request)).toEqual(changed);
 });
+
+// An edit after the stop leaves a step that the rollback does not run without a value.
+
+test('a variable that a Node lost for a step with nothing to roll back keeps neither plan from being made', async () => {
+  const checkout = checkoutOf(
+    `inputs: [version]
+stages:
+  - name: clients
+    on: {tag: client}
+    steps:
+      - {name: stop, apply: stop, down: start}
+      - {name: update, inputs: {PORT: "\${port}"}, apply: update}
+`,
+    {
+      'layers/base/variables.yaml': 'name: x\n',
+      'layers/tag-client/variables.yaml': 'port: 8080\n',
+    },
+  );
+  serve(checkout);
+  const run = await start(checkout, { onFailure: 'stop' });
+  await reached(2);
+  finish(nodeA);
+  finish(nodeB, { stop: 'failed' });
+  await noRollback(run);
+  writeFileSync(join(checkout, 'fleet/hosts/node-b.yaml'), 'name: node-b\nos: debian\n');
+  const onBoth = [
+    { downs: [{ name: 'stop' }], node: nodeA },
+    { downs: [{ name: 'stop' }], node: nodeB },
+  ];
+  expect((await planBack(checkout)).stages).toMatchObject([{ name: 'clients', nodes: onBoth }]);
+  const planned = await planProcedure(
+    { checkout, database, version },
+    {
+      from: undefined,
+      inputs: new Map([['version', '2.4.0']]),
+      onFailure: 'stop',
+      procedure: 'update',
+    },
+  );
+  expect(planned.stages[0]?.nodes.map(({ node }) => node)).toEqual([nodeA]);
+  expect(planned.inPlace?.stages).toMatchObject([{ name: 'clients', nodes: onBoth }]);
+});
+
+test('an input added for a step with no down does not keep the rollback from being planned', async () => {
+  await stopInServer(server);
+  const edited = server
+    .replace('[version]', '[version, schema]')
+    .replace('{name: snapshot,', `{name: snapshot, inputs: {SCHEMA: "\${schema}"},`);
+  expect((await planBack(checkoutOf(edited))).stages).toMatchObject([
+    { name: 'server', nodes: [{ downs: [{ name: 'migrate' }, { name: 'install' }] }] },
+  ]);
+});

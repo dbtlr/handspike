@@ -49,25 +49,33 @@ export const redactedByName = (values: Variables): Map<string, string> =>
 const isChecked = (step: ProcedureStepInputs): step is ProcedureStepInputs & { check: string } =>
   step.check !== undefined;
 
+/**
+ * The names of `held` and of the steps their inputs take outputs from, directly or through one
+ * another. A step takes outputs only from the steps above it.
+ */
+function withSources(
+  held: Iterable<string>,
+  steps: readonly Pick<ProcedureStepInputs, 'inputs' | 'name'>[],
+): ReadonlySet<string> {
+  const needed = new Set(held);
+  for (const { inputs, name } of steps.toReversed()) {
+    if (needed.has(name)) {
+      for (const input of Object.values(inputs)) {
+        if (typeof input !== 'string') {
+          needed.add(input.step);
+        }
+      }
+    }
+  }
+  return needed;
+}
+
 // The steps whose checks supply the outputs `step` takes, directly or through one another. They stand
 // in the order written, so each comes after the steps it takes outputs from itself. The loader refuses
 // a down that would need an action's output, so each has a check.
 function readsOf(step: ProcedureStepInputs, steps: readonly ProcedureStepInputs[]) {
-  const needed = new Set<string>();
-  const need = ({ inputs }: ProcedureStepInputs): void => {
-    for (const input of Object.values(inputs)) {
-      if (typeof input !== 'string') {
-        needed.add(input.step);
-      }
-    }
-  };
-  need(step);
-  for (const above of steps.toReversed()) {
-    if (needed.has(above.name)) {
-      need(above);
-    }
-  }
-  return steps.filter(({ name }) => needed.has(name)).filter(isChecked);
+  const needed = withSources([step.name], steps);
+  return steps.filter(({ name }) => name !== step.name && needed.has(name)).filter(isChecked);
 }
 
 /** The down of each step of a stage that declares one, by the step's name. */
@@ -135,8 +143,14 @@ export async function composeDowns(
   const composeNode = async (stage: StepStage, host: Host, held: readonly StepInPlace[]) => {
     // One reading fills in both, so the plan shows what its digest approves.
     const variables = await composeNodeVariables(checkout, host);
+    // No other step may keep the downs from being filled in: an edit can have left it without a value.
+    const needed = withSources(
+      held.map(({ step }) => step),
+      stage.steps,
+    );
+    const part = { ...stage, steps: stage.steps.filter(({ name }) => needed.has(name)) };
     const fill = (values: Variables, given: ReadonlyMap<string, string>) =>
-      downsOf(stageSteps(values, host, procedure.name, stage, given));
+      downsOf(stageSteps(values, host, procedure.name, part, given));
     const filled = fill(variables, inputs);
     const shown = fill(redactedByName(variables), redactedByName(inputs));
     return {
