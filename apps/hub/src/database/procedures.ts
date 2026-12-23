@@ -31,33 +31,40 @@ export const newProcedureRunIdentity = (): ProcedureRunIdentity =>
   procedureRunIdentitySchema.parse(crypto.randomUUID());
 
 // The digest identifies the step as its Node was to receive it, so the Hub can say which one changed.
-const recordedSteps = z.array(
-  z.object({ action: z.boolean(), digest: z.string(), name: z.string() }),
-);
+const namedWork = z.object({ action: z.boolean(), digest: z.string(), name: z.string() });
+// `down` identifies the down that a rollback would run for the step, when it declares one.
+const recordedSteps = z.array(namedWork.extend({ down: z.string().exactOptional() }));
 export type RecordedStep = z.infer<typeof recordedSteps>[number];
 
 const unknownOutcome = z.enum(['apply', 'down']).exactOptional();
 // The digest identifies the down as its Node was to receive it, with the checks that run for it.
-const recordedDowns = z.array(recordedSteps.element.extend({ unknown: unknownOutcome }));
+const recordedDowns = z.array(namedWork.extend({ unknown: unknownOutcome }));
 /** A down that a rollback runs, named by its step. */
 export type RecordedDown = z.infer<typeof recordedDowns>[number];
 
 // Why a rollback leaves a step in place: it declares no down, or the folder no longer declares it
 // under its stage and name, or no longer declares its Node. A rollout stage's release has no step.
 const whyLeft = z.enum(['no-down', 'step-undeclared', 'node-undeclared']);
-const leftStep = z.object({ name: z.string(), why: whyLeft });
+// `action` is absent when the folder no longer declares the step, so nothing tells.
+const leftStep = z.object({
+  action: z.boolean().exactOptional(),
+  name: z.string(),
+  why: whyLeft,
+});
 const leftRelease = z.object({ why: z.literal('released') });
 const recordedLeft = z.array(z.union([leftStep, leftRelease]));
 export type RecordedLeft = z.infer<typeof recordedLeft>[number];
 
 // A step that earlier runs left in place, as the approval of a run has it: the digest of its down, or
-// null for one that a rollback would leave.
+// null for one that a rollback would leave, with why.
 const recordedEarlier = z.array(
   z.object({
+    action: z.boolean().exactOptional(),
     down: z.string().nullable(),
     node: nodeIdentitySchema,
     stage: z.string(),
     step: z.string(),
+    why: whyLeft.exactOptional(),
   }),
 );
 export type RecordedEarlier = z.infer<typeof recordedEarlier>[number];
@@ -107,6 +114,8 @@ export type NewProcedureRun = {
   readonly onFailureGiven?: boolean;
   /** What earlier runs of the attempt left in place, as the approval has it. */
   readonly earlier?: readonly RecordedEarlier[];
+  /** Every stage of the procedure in the order written, those the run skips included. */
+  readonly order?: readonly string[];
   /** The stages the run covers, in order. */
   readonly stages: readonly {
     readonly name: string;
@@ -129,6 +138,8 @@ export type ProcedureRunRecord = {
   readonly onFailure: FailureChoice | undefined;
   readonly onFailureGiven: boolean;
   readonly earlier: readonly RecordedEarlier[];
+  /** Every stage of the procedure, as the approval has it; empty when the Hub did not record it. */
+  readonly order: readonly string[];
   readonly state: ProcedureRunState;
   /** Why it stopped, for the operator. */
   readonly reason: string | undefined;
@@ -211,6 +222,10 @@ export type ProcedureStore = {
   getRollback: (rollback: ProcedureRunIdentity) => RollbackRecord | undefined;
   /** The latest rollback of the procedure `name`, when no run started since. */
   latestRollback: (name: string) => RollbackRecord | undefined;
+  /** The rollback that a failed step of the run `run` started, under the approval of that run. */
+  rollbackUnder: (run: ProcedureRunIdentity) => RollbackRecord | undefined;
+  /** The run whose approval covers `rollback`; `undefined` for a rollback with one of its own. */
+  approvedBy: (rollback: ProcedureRunIdentity) => ProcedureRunRecord | undefined;
   /** The latest run of the procedure `name`. */
   latest: (name: string) => ProcedureRunRecord | undefined;
   /** The latest run of each procedure that has run, by the procedure's name. */
@@ -239,6 +254,16 @@ export type ProcedureStore = {
   complete: (run: ProcedureRunIdentity, at: string) => void;
   /** Stops a run or a rollback still going at the stage it reached, for `reason`. */
   stop: (run: ProcedureRunIdentity, reason: string, at: string) => void;
+  /**
+   * Stops the run `run` for `reason` and records the rollback it starts, in one transaction, so that
+   * whoever finds the run stopped also finds the rollback. Records neither when the run is over.
+   */
+  stopAndRollBack: (
+    run: ProcedureRunIdentity,
+    reason: string,
+    rollback: NewRollback,
+    at: string,
+  ) => void;
   /** The procedure with a run still going that has `node` in a stage, or a rollback with a down for it. */
   busy: (node: NodeIdentity) => string | undefined;
   /** A run some procedure sent `node` whose end the Hub does not hold yet. */
@@ -276,6 +301,7 @@ export function runsToEnd(database: Database): (node: NodeIdentity) => RunIdenti
   return (node) => find.all(node).map((row) => runIdentitySchema.parse(row.identity));
 }
 
+const stageOrder = z.array(z.string());
 const inputValues = z.record(z.string(), z.string());
 
 type ProcedureRow = {
@@ -289,6 +315,7 @@ type ProcedureRow = {
   on_failure: FailureChoice | null;
   on_failure_given: number;
   earlier: string;
+  stage_order: string;
   state: ProcedureRunState;
   reason: string | null;
   started_at: string;
@@ -310,9 +337,9 @@ export function procedureStore(database: Database): ProcedureStore {
   const sealed = hubStore(database);
   const insertRun = database.query(
     `INSERT INTO procedure_run (identity, recorded, procedure, digest, from_stage, inputs, state, started_at,
-       attempt, on_failure, on_failure_given, earlier)
+       attempt, on_failure, on_failure_given, earlier, stage_order)
      VALUES (?, (SELECT COALESCE(MAX(recorded), 0) + 1 FROM procedure_run), ?, ?, ?, ?, 'running', ?,
-       ?, ?, ?, ?)`,
+       ?, ?, ?, ?, ?)`,
   );
   const insertRollback = database.query(
     `INSERT INTO procedure_run (identity, recorded, kind, attempt, procedure, digest, inputs, state, started_at)
@@ -336,6 +363,18 @@ export function procedureStore(database: Database): ProcedureStore {
   );
   const findLatestOfAny = database.query<ProcedureRow, [string]>(
     'SELECT * FROM procedure_run WHERE procedure = ? ORDER BY recorded DESC LIMIT 1',
+  );
+  // A rollback under the approval of a run carries the digest of that run, the latest one before it.
+  const underApproval = `FROM procedure_run AS run JOIN procedure_run AS back
+     ON back.attempt = run.attempt AND back.digest = run.digest AND back.recorded > run.recorded
+     WHERE run.kind = 'run' AND back.kind = 'rollback' AND NOT EXISTS (
+       SELECT 1 FROM procedure_run AS later WHERE later.attempt = run.attempt AND later.kind = 'run'
+         AND later.recorded > run.recorded AND later.recorded < back.recorded)`;
+  const findRollbackUnder = database.query<ProcedureRow, [string]>(
+    `SELECT back.* ${underApproval} AND run.identity = ? ORDER BY back.recorded LIMIT 1`,
+  );
+  const findApproval = database.query<ProcedureRow, [string]>(
+    `SELECT run.* ${underApproval} AND back.identity = ?`,
   );
   const listLatest = database.query<ProcedureRow, []>(
     `SELECT * FROM procedure_run WHERE recorded IN
@@ -432,6 +471,7 @@ export function procedureStore(database: Database): ProcedureStore {
     from: row.from_stage ?? undefined,
     onFailure: row.on_failure ?? undefined,
     onFailureGiven: row.on_failure_given === 1,
+    order: stageOrder.parse(JSON.parse(row.stage_order)),
     stages: stagesWithNodes(row.identity, readStage),
   });
   const readRollback = (row: ProcedureRow): RollbackRecord => ({
@@ -451,7 +491,7 @@ export function procedureStore(database: Database): ProcedureStore {
 
   const record = database.transaction((run: NewProcedureRun, at: string) => {
     const { digest, earlier = [], from, identity, inputs, procedure, stages } = run;
-    const { onFailure, onFailureGiven = false } = run;
+    const { onFailure, onFailureGiven = false, order = [] } = run;
     const before = latestAttempt(database, procedure);
     const attempt = attemptToContinue(database, procedure) ?? identity;
     if (before !== undefined && before !== attempt) {
@@ -468,6 +508,7 @@ export function procedureStore(database: Database): ProcedureStore {
       onFailure,
       onFailureGiven ? 1 : 0,
       canonicalJson(recordedEarlier.parse(earlier)),
+      canonicalJson(stageOrder.parse(order)),
     );
     for (const [stage, { name, nodes, rollout }] of stages.entries()) {
       insertStage.run(identity, stage, name, rollout === true ? 'rollout' : 'steps');
@@ -506,13 +547,21 @@ export function procedureStore(database: Database): ProcedureStore {
   const end = database.transaction(
     (run: ProcedureRunIdentity, state: 'completed' | 'stopped', reason: string | null, at) => {
       if (endRun.run(state, reason, at, run).changes === 0) {
-        return;
+        return false;
       }
       if (state === 'stopped') {
         stopStage.run(run);
       }
       // A rollback that ends can end its attempt. A run never does: a rollback may still follow it.
       forgetRolledBackInputs(database, find.get(run)!.procedure);
+      return true;
+    },
+  );
+  const stopAndRollBack = database.transaction(
+    (run: ProcedureRunIdentity, reason: string, rollback: NewRollback, at: string) => {
+      if (end(run, 'stopped', reason, at)) {
+        recordRollback(rollback, at);
+      }
     },
   );
   const one = (row: ProcedureRow | null) => (row?.kind === 'run' ? read(row) : undefined);
@@ -523,6 +572,7 @@ export function procedureStore(database: Database): ProcedureStore {
     advance: (run, stage, state) => {
       setStage.run(state, run, stage);
     },
+    approvedBy: (rollback) => one(findApproval.get(rollback)),
     busy: (node) => findBusy.get(node)?.procedure,
     complete: (run, at) => {
       assertInstant('at', at);
@@ -552,6 +602,7 @@ export function procedureStore(database: Database): ProcedureStore {
       assertInstant('at', at);
       recordRollback.immediate(rollback, at);
     },
+    rollbackUnder: (run) => oneRollback(findRollbackUnder.get(run)),
     running: () =>
       listRunning.all().map(({ identity }) => procedureRunIdentitySchema.parse(identity)),
     sealedInputs: (run) => {
@@ -566,6 +617,10 @@ export function procedureStore(database: Database): ProcedureStore {
     stop: (run, reason, at) => {
       assertInstant('at', at);
       end.immediate(run, 'stopped', reason, at);
+    },
+    stopAndRollBack: (run, reason, rollback, at) => {
+      assertInstant('at', at);
+      stopAndRollBack.immediate(run, reason, rollback, at);
     },
     unsettled: (node) => {
       const row = findUnsettled.get(node);

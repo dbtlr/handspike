@@ -106,6 +106,7 @@ test('a procedure run is recorded with its stages, their Nodes and steps, before
     inputs: { version: '2.4.0' },
     onFailure: 'stop',
     onFailureGiven: false,
+    order: [],
     procedure: 'update',
     reason: undefined,
     stages: [

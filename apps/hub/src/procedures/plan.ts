@@ -3,7 +3,7 @@ import type { Database } from 'bun:sqlite';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { canonicalJson } from '@handspike/api/json.js';
-import { maxRunBytes, maxRunOperations } from '@handspike/api/run.js';
+import { maxRunOperations } from '@handspike/api/run.js';
 import type { NetworkChecks } from '@handspike/api/run.js';
 import { redactText, redactValue } from '@handspike/engine/capture/redact.js';
 import {
@@ -40,7 +40,12 @@ import { composeDowns, redactedByName } from './downs.js';
 import type { ComposedDowns, LeftStep } from './downs.js';
 import { describeListed, listedNetworkProblem, missingSudo, previewPart } from './listed.js';
 import type { ShownListed } from './listed.js';
-import { networkProblem, ProcedureRefusedError, stageOperations } from './operations.js';
+import {
+  networkProblem,
+  ProcedureRefusedError,
+  sizeProblem,
+  stageOperations,
+} from './operations.js';
 import { notReady, startProblems } from './readiness.js';
 import { describeInputs } from './status.js';
 
@@ -73,6 +78,8 @@ type NodeSteps = {
 export type ComposedProcedure = {
   readonly digest: string;
   readonly from: string;
+  /** Every stage of the procedure in the order written, those the run skips included. */
+  readonly order: readonly string[];
   readonly stages: readonly {
     readonly name: string;
     readonly nodes: readonly NodeSteps[];
@@ -106,6 +113,7 @@ export const earlierSteps = ({ left, stages }: ComposedDowns): RecordedEarlier[]
   ...stages.flatMap(({ name: stage, nodes }) =>
     nodes.flatMap(({ downs, node }) =>
       downs.map(({ inputs }) => ({
+        action: inputs.check === undefined,
         down: stepDigest(inputs),
         node,
         stage,
@@ -113,7 +121,7 @@ export const earlierSteps = ({ left, stages }: ComposedDowns): RecordedEarlier[]
       })),
     ),
   ),
-  ...left.map(({ node, stage, step }) => ({ down: null, node, stage, step })),
+  ...left.map((each) => ({ ...each, down: null })),
 ];
 
 // A rollback leaves what a rollout stage released, whatever it takes back in the stages before it.
@@ -262,13 +270,11 @@ export async function composeProcedure(
     earlier: downs,
     from: first.name,
     onFailure,
+    order: names,
     rollouts,
     stages,
   };
 }
-
-// Room for what a push carries beside its operations.
-const pushMargin = 4096;
 
 function checkStage(
   database: Database,
@@ -285,11 +291,9 @@ function checkStage(
         `stage ${name} has ${String(steps.length)} steps, and one run carries at most ${String(maxRunOperations)}.`,
       );
     }
-    const bytes = Buffer.byteLength(JSON.stringify(stageOperations(database, node, steps)));
-    if (bytes > maxRunBytes - pushMargin) {
-      throw new ProcedureRefusedError(
-        `stage ${name} is ${String(bytes)} bytes for ${node}, and one run carries at most ${String(maxRunBytes - pushMargin)}.`,
-      );
+    const large = sizeProblem(`stage ${name}`, node, stageOperations(database, node, steps));
+    if (large !== undefined) {
+      throw new ProcedureRefusedError(`${large}.`);
     }
   }
 }

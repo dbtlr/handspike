@@ -967,7 +967,8 @@ export const migrations: readonly Migration[] = [
     // `on_failure_given` whether the operator chose it for that run rather than the procedure's file.
     // `on_failure` is NULL for a rollback, and for a run recorded before attempts were: each of those
     // is an ended attempt of its own. `earlier` holds what the approval of a run bound of the work
-    // that earlier runs of its attempt left in place. In a rollback, a stage's `steps` on a Node are
+    // that earlier runs of its attempt left in place, and `stage_order` names every stage of the
+    // procedure at that approval, in the order written. In a rollback, a stage's `steps` on a Node are
     // the downs to run, in their order, and `left_in_place` is what it leaves there and why.
     // `apply_started` marks an operation that went on from its check to its apply.
     sql: `
@@ -981,6 +982,8 @@ export const migrations: readonly Migration[] = [
         CHECK (on_failure_given IN (0, 1));
       ALTER TABLE procedure_run ADD COLUMN earlier TEXT NOT NULL DEFAULT '[]'
         CHECK (json_valid(earlier));
+      ALTER TABLE procedure_run ADD COLUMN stage_order TEXT NOT NULL DEFAULT '[]'
+        CHECK (json_valid(stage_order));
       CREATE INDEX procedure_run_of_attempt ON procedure_run (attempt, recorded);
       ALTER TABLE procedure_stage_node ADD COLUMN left_in_place TEXT NOT NULL DEFAULT '[]'
         CHECK (json_valid(left_in_place));

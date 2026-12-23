@@ -1,14 +1,17 @@
 import { thingsOfId } from '@handspike/engine/plan/declarations.js';
 
+import type { StepOnNode } from '../database/attempts.js';
 import { networkDetail } from '../database/network-hold.js';
 import type { NetworkHold } from '../database/network-hold.js';
 import type {
   ProcedureRunRecord,
-  RecordedEarlier,
+  RecordedDown,
   RecordedListed,
   RecordedStep,
+  RollbackRecord,
 } from '../database/procedures.js';
 import type { RunRecord } from '../database/runs.js';
+import type { ComposedDowns } from './downs.js';
 import { earlierSteps, stepDigest } from './plan.js';
 import type { ComposedProcedure } from './plan.js';
 
@@ -63,7 +66,7 @@ function stageChanges(before: Before, after: After): string[] {
   ];
 }
 
-const earlierKey = ({ node, stage, step }: RecordedEarlier) => JSON.stringify([stage, node, step]);
+const earlierKey = ({ node, stage, step }: StepOnNode) => JSON.stringify([stage, node, step]);
 
 // What changed of the steps that earlier runs left in place, which a rollback would reach.
 function earlierChanges(before: ProcedureRunRecord['earlier'], now: ComposedProcedure): string[] {
@@ -93,13 +96,45 @@ export function describeChange(record: ProcedureRunRecord, now: ComposedProcedur
   return `The Fleet configuration changed since the approval: ${changes.length > 0 ? changes.join('; ') : 'the plan is another one'}`;
 }
 
+/** What the folder now says differently of the downs of `record`, or `undefined` for nothing. */
+export function describeDownChange(
+  { stages }: Pick<RollbackRecord, 'stages'>,
+  now: ComposedDowns,
+): string | undefined {
+  const is = new Map(
+    now.stages.flatMap(({ name, nodes }) =>
+      nodes.flatMap(({ downs, node }) =>
+        downs.map(
+          ({ inputs }) =>
+            [earlierKey({ node, stage: name, step: inputs.name }), stepDigest(inputs)] as const,
+        ),
+      ),
+    ),
+  );
+  const changed = stages.flatMap(({ name, nodes }) =>
+    nodes.flatMap(({ downs, node }) =>
+      downs
+        .filter(
+          (down) => is.get(earlierKey({ node, stage: name, step: down.name })) !== down.digest,
+        )
+        .map((down) => `the down of step ${down.name} of stage ${name} changed on ${node}`),
+    ),
+  );
+  return changed.length === 0
+    ? undefined
+    : `The Fleet configuration changed since the approval: ${changed.join('; ')}`;
+}
+
 /** Why the work of a stage on one Node, which ended, did not complete. */
 export function describeNodeFailure(
   steps: readonly RecordedStep[],
   { node, operations, outcome }: Pick<RunRecord, 'node' | 'operations' | 'outcome'>,
   hold: NetworkHold | null,
-  /** Names the operation at a position; a step by default. */
-  nameOf?: (position: number) => string,
+  /**
+   * Names the operation at a position, a step by default, and says what follows from an unknown
+   * outcome.
+   */
+  { nameOf, next }: { nameOf?: (position: number) => string; next?: string } = {},
 ): string {
   // The operations are the steps, in the same order.
   const position = operations.findIndex(({ status }) => status !== 'completed');
@@ -111,13 +146,14 @@ export function describeNodeFailure(
   const recovery =
     hold === null ? '' : `. ${node} has a network recovery hold. ${networkDetail(hold)}`;
   if (failed?.status === 'failed' && failed.outcomeUnknown) {
-    const next =
-      step?.action === true
+    const advice =
+      next ??
+      (step?.action === true
         ? `Its outcome is unknown, and nothing runs it again. Check ${node} before you start again`
-        : 'On the next run its check tells whether its work was done';
+        : 'On the next run its check tells whether its work was done');
     const cause =
       outcome === 'lost' ? `the Hub lost the log of ${node}` : `the Agent of ${node} restarted`;
-    return `${cause} during ${what}. ${next}${recovery}`;
+    return `${cause} during ${what}. ${advice}${recovery}`;
   }
   if (failed?.status === 'failed' && !failed.neverRan) {
     return `${what} failed on ${node}: ${failed.detail ?? 'no detail'}${recovery}`;
@@ -142,7 +178,18 @@ export function describePartFailure(
   const operations = run.operations.toSorted(
     (a, b) => Number(b.status === 'failed') - Number(a.status === 'failed'),
   );
-  return describeNodeFailure([], { ...run, operations }, hold, (position) =>
-    listedName(listed, operations[position]?.id ?? ''),
-  );
+  return describeNodeFailure([], { ...run, operations }, hold, {
+    nameOf: (position) => listedName(listed, operations[position]?.id ?? ''),
+  });
 }
+
+/** Why the downs of a stage on one Node, which ended, did not all complete. */
+export const describeDownFailure = (
+  downs: readonly RecordedDown[],
+  run: Pick<RunRecord, 'node' | 'operations' | 'outcome'>,
+  hold: NetworkHold | null,
+): string =>
+  describeNodeFailure([], run, hold, {
+    nameOf: (position) => `the down of ${downs[position]?.name ?? String(position + 1)}`,
+    next: `Its outcome is unknown, and nothing runs it again without a new approval. Check ${run.node} before you roll back again`,
+  });

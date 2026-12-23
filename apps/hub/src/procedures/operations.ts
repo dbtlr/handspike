@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 
 import type { NodeIdentity } from '@handspike/api/identity.js';
-import { runOperationSchema } from '@handspike/api/run.js';
+import { maxRunBytes, runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { operation } from '@handspike/engine/formula/formula.js';
 import type { Operation } from '@handspike/engine/formula/formula.js';
@@ -104,6 +104,22 @@ export function downOperations(
   });
 }
 
+// Room for what a push carries beside its operations.
+const pushMargin = 4096;
+
+/** Says that `what` is more than one run carries to `node`, or `undefined` when it is not. */
+export function sizeProblem(
+  what: string,
+  node: NodeIdentity,
+  operations: readonly RunOperation[],
+): string | undefined {
+  const bytes = Buffer.byteLength(JSON.stringify(operations));
+  const most = maxRunBytes - pushMargin;
+  return bytes > most
+    ? `${what} is ${String(bytes)} bytes for ${node}, and one run carries at most ${String(most)}`
+    : undefined;
+}
+
 /** What the activity audit log says of each step a stage's run carries out: never an input value. */
 export const plannedChanges = (steps: readonly ProcedureStepInputs[]): RunChange[] =>
   steps.map((step) => ({
@@ -111,5 +127,15 @@ export const plannedChanges = (steps: readonly ProcedureStepInputs[]): RunChange
     detail: `stage ${step.stage} of procedure ${step.procedure}: ${describeOperation(builtInFormulas, operation(procedureStep, step))}`,
     item: step.name,
     operation: procedureThing(step),
+    provider: 'procedures',
+  }));
+
+/** The same for each down of a stage's rollback, which names it as one. */
+export const plannedDowns = (downs: readonly ProcedureDownInputs[]): RunChange[] =>
+  downs.map((down) => ({
+    action: 'run',
+    detail: `rollback of stage ${down.stage} of procedure ${down.procedure}: ${describeOperation(builtInFormulas, operation(procedureDown, down))}`,
+    item: down.name,
+    operation: procedureDownThing(down),
     provider: 'procedures',
   }));

@@ -188,6 +188,16 @@ function rolledBack(database: Database, { attempt, identity, kind, state }: Late
   );
 }
 
+/** Whether `rollback` ended its attempt: it completed, or late reports settled its last downs. */
+export function isRolledBack(database: Database, rollback: ProcedureRunIdentity): boolean {
+  const row = database
+    .query<LatestRow, [string]>(
+      'SELECT identity, attempt, kind, state, on_failure FROM procedure_run WHERE identity = ?',
+    )
+    .get(rollback);
+  return row !== null && rolledBack(database, row);
+}
+
 /**
  * The attempt that a run of `procedure` started now continues, or `undefined` when it starts a new
  * one: at the first run, after a run that completed with no rollback since, and once the attempt was

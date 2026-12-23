@@ -16,6 +16,13 @@ import { localHub } from '../local/client.js';
 import { ProcedureRefusedError } from '../procedures/operations.js';
 import { describeProcedurePlan, planProcedure } from '../procedures/plan.js';
 import {
+  describeRollback,
+  describeRollbackStage,
+  rollbackStatus,
+  rollbackSummary,
+} from '../procedures/rollback-status.js';
+import type { RollbackStatus } from '../procedures/rollback-status.js';
+import {
   describeCatchUp,
   describeStage,
   describeStatus,
@@ -30,6 +37,9 @@ import { databasePathFrom, requiredFleetCheckout } from './serve.js';
 // hands the approved plan to the serving Hub, which runs it, and follows its record in the
 // database. `status` reads that record.
 
+/** A run, with the rollback that followed it. */
+type WithRollback = ProcedureStatus & { readonly rollback?: RollbackStatus };
+
 /** What `procedure run` writes to stdout. */
 export type ProcedureRunResult =
   | { readonly outcome: 'plan-changed'; readonly procedure: string }
@@ -38,11 +48,14 @@ export type ProcedureRunResult =
       readonly procedure: string;
       readonly problems: readonly string[];
     }
-  /** `running` when the command was interrupted while the procedure goes on. */
-  | { readonly outcome: ProcedureStatus['state']; readonly run: ProcedureStatus };
+  /** `running` when the command was interrupted while the procedure, or its rollback, goes on. */
+  | { readonly outcome: ProcedureStatus['state']; readonly run: WithRollback };
 
-/** What `procedure status` writes to stdout: every procedure's latest run, or all of one. */
-export type ProcedureStatusResult = readonly ProcedureSummary[] | ProcedureStatus;
+/**
+ * What `procedure status` writes to stdout: the latest thing every procedure did, or all of the
+ * latest run of one with the latest rollback since.
+ */
+export type ProcedureStatusResult = readonly ProcedureSummary[] | WithRollback;
 
 /** `--with` names one input more than once. */
 export class RepeatedInputError extends UsageError {
@@ -131,28 +144,33 @@ export const planForProcedure: ActionHandler<typeof procedurePlanCommand> = asyn
 /** How often the command reads the run's record. */
 const followPollMs = 500;
 
-// Follows the record until the run ends or `signal` aborts, and says each stage as it ends.
-async function follow(
-  database: Database,
-  run: ProcedureRunIdentity,
-  {
-    signal,
-    stageEnded,
-  }: {
-    readonly signal: AbortSignal;
-    readonly stageEnded: (stage: ProcedureStatus['stages'][number]) => Promise<void>;
-  },
-): Promise<ProcedureStatus> {
-  const store = procedureStore(database);
+type Followed = {
+  readonly state: ProcedureStatus['state'];
+  readonly stages: readonly { readonly state: string }[];
+};
+
+// Follows a record through `read` until it ends or `signal` aborts, and says each stage as it ends.
+async function follow<Status extends Followed>({
+  isOver,
+  read,
+  signal,
+  stageEnded,
+}: {
+  /** Whether nothing more is to come of a stage. */
+  readonly isOver: (stage: Status['stages'][number], status: Status) => boolean;
+  readonly read: () => Status;
+  readonly signal: AbortSignal;
+  readonly stageEnded: (stage: Status['stages'][number]) => Promise<void>;
+}): Promise<Status> {
   const aborted = Promise.withResolvers<void>();
   const abort = () => aborted.resolve();
   signal.addEventListener('abort', abort, { once: true });
   let said = 0;
   try {
     for (;;) {
-      const status = procedureStatus(database, store.get(run)!);
+      const status = read();
       for (const stage of status.stages.slice(said)) {
-        if (stage.state !== 'completed' && stage.state !== 'stopped') {
+        if (!isOver(stage, status)) {
           break;
         }
         // oxlint-disable-next-line eslint/no-await-in-loop -- the stages are said in order.
@@ -168,6 +186,54 @@ async function follow(
   } finally {
     signal.removeEventListener('abort', abort);
   }
+}
+
+const isEnded = ({ state }: { readonly state: string }): boolean =>
+  state === 'completed' || state === 'stopped';
+
+type Out = Parameters<ActionHandler<typeof procedureRunCommand>>[0]['out'];
+
+async function followRun(
+  database: Database,
+  run: ProcedureRunIdentity,
+  { out, signal }: { readonly out: Out; readonly signal: AbortSignal },
+): Promise<WithRollback> {
+  const store = procedureStore(database);
+  const status = await follow({
+    isOver: isEnded,
+    read: () => procedureStatus(database, store.get(run)!),
+    signal,
+    stageEnded: async (stage) => out.info(describeStage(stage).join('\n')),
+  });
+  // A run and the rollback that its failed step starts are recorded together.
+  const rollback = status.state === 'stopped' ? store.rollbackUnder(run) : undefined;
+  if (rollback === undefined) {
+    return status;
+  }
+  await out.info('Rolling back.');
+  const followed = await follow({
+    // A rollback that ended names what it did not reach too, which is all still in place.
+    isOver: (stage, { state }) =>
+      isEnded(stage) ||
+      stage.state === 'left-in-place' ||
+      stage.state === 'delivered' ||
+      state !== 'running',
+    read: () => rollbackStatus(database, store.getRollback(rollback.identity)!),
+    signal,
+    stageEnded: async (stage) => out.info(describeRollbackStage(stage).join('\n')),
+  });
+  return { ...status, rollback: followed };
+}
+
+/** How a stopped run ended, for the operator, with its rollback when one followed. */
+function describeStop({ procedure, reason = '', rollback, stages }: WithRollback): string {
+  if (rollback !== undefined) {
+    return rollback.state === 'completed'
+      ? `${procedure} stopped and was rolled back.`
+      : `${procedure} stopped, and its rollback stopped. ${rollback.reason ?? ''}`;
+  }
+  const left = stages.filter(({ state }) => state === 'pending').map(({ name }) => name);
+  return `${procedure} stopped. ${reason}${left.length === 0 ? '' : ` Not started: ${left.join(', ')}.`}`;
 }
 
 /**
@@ -208,22 +274,17 @@ export const runProcedure: ActionHandler<typeof procedureRunCommand> = async ({
       );
     }
     await out.info(`Started ${procedure}.`);
-    const status = await follow(database, answer.run, {
-      signal,
-      stageEnded: async (stage) => out.info(describeStage(stage).join('\n')),
-    });
-    await out.results({ outcome: status.state, run: status });
-    if (status.state === 'running') {
+    const status = await followRun(database, answer.run, { out, signal });
+    const goesOn = status.state === 'running' || status.rollback?.state === 'running';
+    await out.results({ outcome: goesOn ? 'running' : status.state, run: status });
+    if (goesOn) {
       await out.info(
-        `Stopped following ${procedure}; it goes on. Read it with handspike-hub procedure status ${procedure}.`,
+        `Stopped following ${procedure}; ${status.rollback === undefined ? 'it' : 'its rollback'} goes on. Read it with handspike-hub procedure status ${procedure}.`,
       );
       return;
     }
     if (status.state === 'stopped') {
-      const left = status.stages.filter(({ state }) => state === 'pending').map(({ name }) => name);
-      throw new ProcedureStoppedError(
-        `${procedure} stopped. ${status.reason ?? ''}${left.length === 0 ? '' : ` Not started: ${left.join(', ')}.`}`,
-      );
+      throw new ProcedureStoppedError(describeStop(status));
     }
     await out.info([`${procedure} completed.`, ...describeCatchUp(status)].join('\n'));
   } finally {
@@ -241,7 +302,12 @@ export const showProcedures: ActionHandler<typeof procedureStatusCommand> = asyn
   try {
     const store = procedureStore(database);
     if (args.procedure === undefined) {
-      const all = store.list().map(summaryOf);
+      const all = store.list().map((run) => {
+        const rollback = store.latestRollback(run.procedure);
+        return rollback === undefined
+          ? summaryOf(run)
+          : rollbackSummary(run.procedure, rollbackStatus(database, rollback));
+      });
       await out.results(all);
       await out.info(
         all.length === 0 ? 'No procedure has run.' : all.map(describeSummary).join('\n'),
@@ -253,8 +319,15 @@ export const showProcedures: ActionHandler<typeof procedureStatusCommand> = asyn
       throw new ProcedureNotRunError(args.procedure);
     }
     const status = procedureStatus(database, latest);
-    await out.results(status);
-    await out.info(describeStatus(status).join('\n'));
+    const recorded = store.latestRollback(args.procedure);
+    const rollback = recorded && rollbackStatus(database, recorded);
+    await out.results({ ...status, ...(rollback !== undefined && { rollback }) });
+    await out.info(
+      [
+        ...describeStatus(status),
+        ...(rollback === undefined ? [] : describeRollback(rollback)),
+      ].join('\n'),
+    );
   } finally {
     database.close();
   }

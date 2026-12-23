@@ -297,7 +297,7 @@ test('a run that continues an attempt shows what earlier runs left in place, wit
   readyNode(database, nodeB);
   const planned = await plan(attemptedCheckout(), { from: 'clients', onFailure: 'rollback' });
   expect(planned.inPlace).toEqual({
-    left: [{ node: 'node-a', stage: 'server', step: 'note', why: 'no-down' }],
+    left: [{ action: true, node: 'node-a', stage: 'server', step: 'note', why: 'no-down' }],
     stages: [
       {
         name: 'server',
@@ -371,7 +371,7 @@ test('a step the folder no longer declares, or on a Node it no longer declares, 
   rmSync(join(checkout, 'fleet/hosts/node-b.yaml'));
   const planned = await plan(checkout);
   expect(planned.inPlace?.left).toEqual([
-    { node: 'node-b', stage: 'clients', step: 'go', why: 'node-undeclared' },
+    { action: true, node: 'node-b', stage: 'clients', step: 'go', why: 'node-undeclared' },
     { node: 'node-a', stage: 'server', step: 'gone', why: 'step-undeclared' },
     { node: 'node-a', stage: 'removed', step: 'go', why: 'step-undeclared' },
   ]);

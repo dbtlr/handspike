@@ -23,7 +23,11 @@ export type ComposedDown = Pick<StepInPlace, 'unknown'> & {
 };
 
 /** A step whose work a rollback would leave in place. */
-export type LeftStep = StepOnNode & { readonly why: Exclude<RecordedLeft['why'], 'released'> };
+export type LeftStep = StepOnNode & {
+  /** Whether the step has no check; absent when the folder no longer declares the step. */
+  readonly action?: boolean;
+  readonly why: Exclude<RecordedLeft['why'], 'released'>;
+};
 
 export type ComposedDowns = {
   /** The stages with a down to run, in the order they roll back. */
@@ -66,8 +70,8 @@ function readsOf(step: ProcedureStepInputs, steps: readonly ProcedureStepInputs[
   return steps.filter(({ name }) => needed.has(name)).filter(isChecked);
 }
 
-// The down of each step of a stage that declares one, by the step's name.
-function downsOf(steps: readonly ProcedureStepInputs[]): Map<string, ProcedureDownInputs> {
+/** The down of each step of a stage that declares one, by the step's name. */
+export function downsOf(steps: readonly ProcedureStepInputs[]): Map<string, ProcedureDownInputs> {
   return new Map(
     steps.flatMap((step) =>
       step.down === undefined
@@ -81,19 +85,20 @@ function whyLeft(
   { stages }: Procedure,
   host: Host | undefined,
   at: StepOnNode,
-): LeftStep['why'] | undefined {
-  if (host === undefined) {
-    return 'node-undeclared';
-  }
+): Pick<LeftStep, 'action' | 'why'> | undefined {
   const stage = stages.find(({ name }) => name === at.stage);
   const step =
     stage === undefined || isRollout(stage)
       ? undefined
       : stage.steps.find(({ name }) => name === at.step);
-  if (step === undefined) {
-    return 'step-undeclared';
+  const action = step && { action: step.check === undefined };
+  if (host === undefined) {
+    return { ...action, why: 'node-undeclared' };
   }
-  return step.down === undefined ? 'no-down' : undefined;
+  if (step === undefined) {
+    return { why: 'step-undeclared' };
+  }
+  return step.down === undefined ? { ...action, why: 'no-down' } : undefined;
 }
 
 /**
@@ -119,7 +124,7 @@ export async function composeDowns(
   const left = inPlace
     .flatMap(({ node, stage, step }) => {
       const why = whyLeft(procedure, hosts.get(node), { node, stage, step });
-      return why === undefined ? [] : [{ node, stage, step, why }];
+      return why === undefined ? [] : [{ ...why, node, stage, step }];
     })
     .toSorted((a, b) => order.indexOf(b.stage) - order.indexOf(a.stage));
   const kept = new Set(left.map(({ node, stage, step }) => JSON.stringify([stage, node, step])));

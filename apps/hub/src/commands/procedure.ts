@@ -62,7 +62,7 @@ export const procedurePlanCommand = new Command('plan', {
 
 export const procedureRunCommand = new Command('run', {
   description:
-    'Run a procedure under the digest of its reviewed plan, and follow it until it ends. The Hub serving the database (handspike-hub serve) plans from its Fleet configuration checkout (serve --fleet) and runs it, so it must be running. The digest approves the whole run, network changes included. Interrupting the command leaves the procedure running. Exits 0 when the procedure completes, and with a failure status when it stops or does not start. What the run did is written to stdout as JSON.',
+    'Run a procedure under the digest of its reviewed plan, and follow it until it ends. The Hub serving the database (handspike-hub serve) plans from its Fleet configuration checkout (serve --fleet) and runs it, so it must be running. The digest approves the whole run, network changes included. Interrupting the command leaves the procedure running. Exits 0 when the procedure completes, and with a failure status when it stops, rolled back or not, or does not start. When a failed step rolls back, it follows the rollback too. What the run did is written to stdout as JSON.',
 })
   .argument('procedure', procedureArgument)
   .option('digest', {
@@ -79,7 +79,7 @@ export const procedureRunCommand = new Command('run', {
 
 export const procedureStatusCommand = new Command('status', {
   description:
-    'Show what procedures did. Without a name, list each procedure that has run with the state of its latest run. With one, show its latest run: the inputs, each stage with its Nodes, the status of each step on each Node, and why it stopped. Reads the Hub database, so it works while the Hub is not serving. The result is written to stdout as JSON.',
+    'Show what procedures did. Without a name, list each procedure that has run with the state of its latest run, or of the rollback since. With one, show its latest run: the inputs, each stage with its Nodes, the status of each step on each Node, and why it stopped. When a rollback followed that run, show each down and what the rollback left in place too. Reads the Hub database, so it works while the Hub is not serving. The result is written to stdout as JSON.',
 })
   .argument('procedure', { ...procedureArgument, required: false })
   .options(databaseOption)
