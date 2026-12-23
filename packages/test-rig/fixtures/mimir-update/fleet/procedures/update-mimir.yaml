@@ -89,11 +89,17 @@ stages:
           cp -p .env .env.new
           sed "s/^MIMIR_VERSION=.*/MIMIR_VERSION=$VERSION/" .env > .env.new
           mv .env.new .env
-          # The mark goes only when the start is known to have failed. A run cut off here leaves it.
+          # The mark goes only when the server says that it refused to start, as it does when a migration
+          # fails, and does not answer. After a timeout, a Docker error or a run cut off here, it stays:
+          # the server may have taken writes.
           touch "$copy/started"
+          since=$(date +%s)
           docker compose up --detach --wait --wait-timeout 120 || {
+            if ! curl --silent --fail --max-time 5 http://127.0.0.1:64647/health > /dev/null &&
+              docker compose logs --since "$since" mimir 2>&1 | grep -qF 'startup refused'; then
+              rm "$copy/started"
+            fi
             docker compose stop
-            rm "$copy/started"
             exit 1
           }
         # A server refuses data that a newer one has migrated, even in part, so the data and the version

@@ -68,6 +68,7 @@ beforeEach(() => {
   for (const each of ['bin', 'data', 'mimir']) {
     mkdirSync(join(folder, each));
   }
+  put('log', '');
   put('mimir/.env', 'MIMIR_VERSION=0.33.0\n');
   put('data/store.sqlite', 'current');
   put('bin/curl', '#!/bin/sh\ntest -s "$HOME/answer" || exit 7\ncat "$HOME/answer"\n');
@@ -78,16 +79,18 @@ beforeEach(() => {
 echo "$*" >> "$HOME/calls"
 case "$*" in
   'compose stop') : > "$HOME/answer" ;;
+  'compose logs'*) cat "$HOME/log" ;;
   *'--entrypoint tar'*) test ! -f "$HOME/full" || exit 1; exec tar -czf - -C "$HOME/data" . ;;
   *'--entrypoint sh'*)
     rm -f "$HOME/data/store.sqlite"
     test ! -f "$HOME/full" || exit 1
     exec tar -xzf - -C "$HOME/data" ;;
   'compose up'*)
-    test ! -f "$HOME/broken" || exit 1
+    test ! -f "$HOME/broken" || { echo 'host: startup refused: a migration failed' > "$HOME/log"; exit 1; }
     test -f "$HOME/data/store.sqlite" || printf empty > "$HOME/data/store.sqlite"
     . "$HOME/mimir/.env"
     printf '"version":"%s"' "$MIMIR_VERSION" > "$HOME/answer"
+    test ! -f "$HOME/slow" || exit 1
     test ! -f "$HOME/cut" || kill -KILL "$PPID" ;;
 esac
 `,
@@ -207,6 +210,28 @@ test('a start that was cut off counts as one that served', async () => {
   expect(await run('update', 'check')).toBe(0);
   serves(undefined);
   expect(await run('backup', 'check')).toBe(3);
+  expect(await run('update', 'down')).not.toBe(0);
+  expect(read('data/store.sqlite')).toBe('written since');
+});
+
+test('a failed start counts as one that served unless the server refused to start', async () => {
+  // The server answers, and may take writes, but too late for the command that waits for it. The
+  // refusal in its log is from a start before this one, so it does not count while the server answers.
+  serves('0.33.0');
+  expect(await run('backup', 'apply')).toBe(0);
+  put('slow', '');
+  put('log', 'host: startup refused: a migration failed\n');
+  expect(await run('update', 'apply')).not.toBe(0);
+  put('data/store.sqlite', 'written since');
+  expect(await run('update', 'down')).not.toBe(0);
+  expect(read('data/store.sqlite')).toBe('written since');
+  // A start that ends with no word from the server, such as one Docker could not make.
+  remove(mark);
+  remove('slow');
+  put('log', '');
+  put('broken', '');
+  put('bin/docker', read('bin/docker').replace(/echo 'host: startup refused[^;]*; /u, ''));
+  expect(await run('update', 'apply')).not.toBe(0);
   expect(await run('update', 'down')).not.toBe(0);
   expect(read('data/store.sqlite')).toBe('written since');
 });

@@ -727,8 +727,10 @@ fails a real migration. It follows these rules:
   the current data. The example copies again while the server answers with
   another version, and keeps the copy while the server does not answer.
 - **Mark the copy before the new version starts,** and take the mark away only
-  when that start is known to have failed. From the start on, the new version
-  can write data that the copy does not hold. The example's backup check fails
+  when the service itself says that it did not start. From the start on, the
+  new version can write data that the copy does not hold, and a command that
+  gave up waiting does not prove otherwise. The example looks for the line that
+  Mimir logs when a migration fails. The example's backup check fails
   on a marked copy when the server is down, and the down refuses to restore
   one. The down has to refuse too: a rollback covers the whole attempt, so a
   step that fails in a rerun also runs the downs of earlier runs.
