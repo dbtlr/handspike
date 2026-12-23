@@ -248,7 +248,7 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
     success(await on('node-b').run('touch home/broken'));
     const failed = await run((await plan()).digest);
     expect(failed.code, failed.stderr).toBe(65);
-    expect(failed.stderr).toContain('action update failed on node-b: apply exited 7');
+    expect(failed.stderr).toContain('update (action): failed, apply exited 7');
     expect(failed.stderr).toContain('Stage config: delivered, not rolled back');
     expect(failed.stderr).toContain('update stopped and was rolled back.');
     await expectRolledBack();
