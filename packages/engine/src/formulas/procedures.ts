@@ -8,6 +8,7 @@ import {
   checkAccount,
   describePermissions,
   failureAdvice,
+  parseBash,
   probe,
   requirePermissions,
   runCheck,
@@ -56,12 +57,13 @@ async function runAction(ctx: FormulaContext, step: ProcedureStepInputs) {
   }
 }
 
-const runApply = async (
+// Fills in the apply's environment and parses its Bash, and gives what runs it.
+const parseApply = async (
   ctx: FormulaContext,
   step: ProcedureStepInputs,
   more: Record<string, string> = {},
 ) =>
-  bash(
+  parseBash(
     ctx.executor,
     step.apply,
     { ...environment(ctx, step), ...more },
@@ -69,6 +71,11 @@ const runApply = async (
     'apply',
     account(step),
   );
+
+async function runApply(...apply: Parameters<typeof parseApply>): Promise<number> {
+  const run = await parseApply(...apply);
+  return run();
+}
 
 /**
  * One step of a procedure's stage. A step with a check runs as a present script step does. A step
@@ -92,9 +99,16 @@ export const procedureStep: Formula<ProcedureStepInputs, number> = {
     if (!isChecked(step) && ctx.written === true) {
       return { known: true, found: 0 };
     }
-    // Before a network change records its hold, so an action that cannot run leaves none.
     await requirePermissions(ctx.executor, step);
-    return isChecked(step) ? probe(ctx, asScript(step)) : { known: true, found: 1 };
+    const probed = isChecked(step)
+      ? await probe(ctx, asScript(step))
+      : { known: true as const, found: 1 };
+    // Whatever keeps the apply from running fails here, before a network change records its hold and
+    // before the apply counts as started.
+    if (ctx.written !== true && probed.known && probed.found !== 0) {
+      await parseApply(ctx, step);
+    }
+    return probed;
   },
   check: (_step, code) => code === 0,
   async apply(ctx, step) {
@@ -103,7 +117,7 @@ export const procedureStep: Formula<ProcedureStepInputs, number> = {
     return {
       ok: code === 0,
       detail: `apply exited ${code}${code ? `. ${failureAdvice}` : ''}`,
-      ...(isChecked(step) ? {} : { written: new Map([[0, true]]) }),
+      written: new Map([[0, true]]),
     };
   },
   drift: 'none',

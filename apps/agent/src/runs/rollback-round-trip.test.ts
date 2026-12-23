@@ -157,3 +157,37 @@ stages:
   ]);
   expect(attemptToContinue(database, 'update')).toBe(run);
 }, 30_000);
+
+test('a step whose apply does not parse is not in place, and its down does not run', async () => {
+  const { exists, rolledBack, start } = await fixture(`inputs: [version]
+stages:
+  - name: server
+    on: {node: node-a}
+    steps:
+      - {name: install, apply: touch installed, down: rm installed}
+      - name: migrate
+        apply: |
+          touch migrated
+          if test -f migrated; then echo done
+        down: touch restored
+`);
+  const status = await rolledBack(await start());
+  expect(downsOf(status)).toEqual(['server install rolled-back']);
+  expect(status.state).toBe('completed');
+  expect(['installed', 'migrated', 'restored'].filter(exists)).toEqual([]);
+}, 30_000);
+
+test('a step that a missing output kept from starting is not in place, and the steps above it roll back', async () => {
+  const { exists, rolledBack, start } = await fixture(`inputs: [version]
+stages:
+  - name: server
+    on: {node: node-a}
+    steps:
+      - {name: install, outputs: [place], check: test -f installed || exit 1, apply: touch installed, down: rm installed}
+      - {name: window, inputs: {PLACE: {step: install, output: place}}, apply: touch window, down: rm window}
+`);
+  const status = await rolledBack(await start());
+  expect(downsOf(status)).toEqual(['server install rolled-back']);
+  expect(status.state).toBe('completed');
+  expect(exists('installed')).toBe(false);
+}, 30_000);

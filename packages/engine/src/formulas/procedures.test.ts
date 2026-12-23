@@ -232,6 +232,35 @@ test('Bash that does not parse fails before anything runs', async () => {
   expect(existsSync(join(home, 'seed'))).toBe(true);
 });
 
+test('an apply that cannot start fails before the change begins, for an action and a checked step', async () => {
+  const { changing, home, run } = fixture();
+  const check = 'test -f tool || exit 1';
+  for (const step of [{}, { check }]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one run at a time.
+    expect(await run([{ ...step, apply: 'touch tool; if', name: 'broken' }])).toMatchObject([
+      { detail: expect.stringContaining('invalid Bash syntax in apply'), status: 'failed' },
+    ]);
+  }
+  expect(changing).toEqual([]);
+  const inputs = { IN: { output: 'place', step: 'above' } };
+  expect(
+    await run([
+      { check: 'exit 0', name: 'above', outputs: ['place'] },
+      { apply: 'touch tool', inputs, name: 'use' },
+    ]),
+  ).toMatchObject([
+    { status: 'completed' },
+    { detail: expect.stringContaining('missing output place'), status: 'failed' },
+  ]);
+  // A network change records its hold here, and the Agent takes the apply as started.
+  expect(changing).toEqual([]);
+  expect(existsSync(join(home, 'tool'))).toBe(false);
+  // Nothing parses the apply of a step that holds.
+  expect(await run([{ apply: 'if', check: 'exit 0', name: 'held' }])).toMatchObject([
+    { detail: 'already holds', status: 'completed' },
+  ]);
+});
+
 // The downs of docs/procedures.md, "Give a step a down".
 
 test('a step carries its down and never runs it', async () => {

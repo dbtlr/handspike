@@ -66,14 +66,15 @@ export async function requirePermissions(
   }
 }
 
-export async function bash(
+/** Parses `source` in its environment without running it, and gives what runs it. */
+export async function parseBash(
   executor: Executor,
   source: string,
   env: Record<string, string>,
   seconds: number,
   action: string,
   account: 'user' | 'root',
-) {
+): Promise<() => Promise<number>> {
   if (account === 'root') {
     await requireSudo(executor);
   }
@@ -126,7 +127,12 @@ export async function bash(
   if ((await invoke(['-n', '-c', source])) !== 0) {
     throw new Error(`invalid Bash syntax in ${action}`);
   }
-  return invoke(['-c', supervise, 'handspike', source]);
+  return async () => invoke(['-c', supervise, 'handspike', source]);
+}
+
+export async function bash(...script: Parameters<typeof parseBash>): Promise<number> {
+  const run = await parseBash(...script);
+  return run();
 }
 
 // The producer of an absent step that left it no outputs, because that producer is absent too.
