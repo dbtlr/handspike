@@ -474,6 +474,27 @@ The test prints the key lines of its proof, each on a line that starts with `[ro
 
 The test removes the guest folder, `~/handspike-rollout`, at the end. Run `bun run rig:down` and close the tmux session afterward.
 
+### Prove a rollback across two Nodes
+
+The rollback test, `src/rollback.rig.test.ts`, proves the [rollback](../../docs/procedures.md#roll-back) of a procedure with the shipped programs on two real Nodes at once: `node-a` is the Debian guest and `node-b` the macOS guest. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. It downloads nothing onto the guests.
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/rollback.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+The test prints the key lines of its proof, each on a line that starts with `[rollback]`. The procedure's first stage works on `node-a`, its second rolls out a file to `node-b`, and its last works on both Nodes. The test checks that:
+
+1. When a step of the last stage fails, `procedure run` exits 65 and the downs run in reverse, the last stage on both Nodes before the first. What the applies made is gone, and the rollout stage is named as delivered and not rolled back.
+2. When the Agent of `node-b` is killed during an action, the run stops and rolls nothing back. After a rerun with `--from clients`, `procedure rollback` takes back the first stage too.
+3. A down that fails stops the rollback with exit 65. A new plan holds only that down, and a second `procedure rollback` finishes without repeating a completed one.
+4. With the Hub stopped and started again while a down works, the rollback goes on and runs each down once.
+
+The test removes the guest folder, `~/handspike-rollback`, at the end. Run `bun run rig:down` and close the tmux session afterward.
+
 ### Prove mixed-tool recipes
 
 The mixed recipe test, `src/mixed-recipes.rig.test.ts`, proves the [named recipe example](../../docs/fleet-configuration.md#compose-named-recipes) with real Git, uv, rustup and T3 Code, on each test machine. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. To run one guest, add `-t linux` or `-t macos`. The guests need the downloads of the workspace test, plus the pinned uv and rustup in `src/toolchains.ts` and a toolchain from the Rust release server.
