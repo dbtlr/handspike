@@ -1,0 +1,5 @@
+- Hold a scheduled apt upgrade that would move another declared package out of its range, or one without `autoUpdate: true`, including while the Hub is unreachable. After you update a Node with automatic apt upgrades, apply its new `packages.updates:policy`. Its apt upgrades, all its package catch-up, from every manager, and any rollout stage with package work wait until then.
+- On a Node with an automatic apt upgrade, declaring, changing or withdrawing an apt package can now change `packages.updates:policy`. All package catch-up, from every manager, and any rollout stage with package work then wait for an operator's apply.
+- Hold an apt upgrade that would replace another declared package with a different build of the same version.
+- Refuse an apt install or upgrade in an operator's apply when it would move another declared package out of its range.
+- Refuse an apt install or upgrade that would move a declared package that changes the network, such as `ufw` or one marked `changesNetwork: true`. Only its own approved operation moves it.

@@ -190,7 +190,10 @@ Nothing is planned and no hold is dropped until the file is fixed.
   the stage. The two cannot govern one package. Taking `autoUpdate` off a
   package is an ordinary change to the Node's update policy: apply it before
   the procedure runs, or the stage fails on that Node as work that waits for
-  unlisted work.
+  unlisted work. On a Node with an automatic apt upgrade, declaring, changing
+  or withdrawing any apt package can change that policy too. The policy also
+  changes once after you update to the release that protects declared apt
+  packages. Any stage with package work then waits for the same apply.
 - A rollout cannot use the procedure's inputs. A Node that was away catches
   up from the folder, where the inputs do not exist.
 

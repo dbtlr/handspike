@@ -4,6 +4,7 @@ import { operation } from '../formula/formula.js';
 import { miseEntryHolds, packageFormula } from '../formulas/packages.js';
 import { dailySeconds, policyDigest, updateFormula, updatePolicy } from '../formulas/updates.js';
 import { aptSatisfies, aptUpdate, matchesApt } from '../packages/apt.js';
+import type { AptGuards } from '../packages/apt.js';
 import { matchesPackage } from '../packages/brew.js';
 import { handspikeMiseFile, miseOverride } from '../packages/mise.js';
 import {
@@ -11,12 +12,14 @@ import {
   brewItem,
   canonicalPackageName,
   miseItem,
+  networkPackage,
   packageKey,
   packageObservation,
   selectedItems,
 } from '../packages/schema.js';
 import type {
   AptItem,
+  AptPeer,
   BrewItem,
   MiseItem,
   PackageItem,
@@ -293,7 +296,7 @@ function aptConflicts(items: AptItem[], native: string | undefined) {
 function planApt(
   items: AptItem[],
   conflicts: ReadonlyMap<string, string>,
-  pins: readonly string[],
+  guards: Required<AptGuards>,
   data: PackageObservation | undefined,
   skipped: boolean,
   digest: string,
@@ -313,7 +316,7 @@ function planApt(
   for (const item of items) {
     const check = checks.get(item.name);
     monitored.delete(item.name);
-    const op = operation(packageFormula, protectPins(item, pins));
+    const op = operation(packageFormula, guarded(item, guards));
     const conflict = conflicts.get(item.name);
     if (conflict) {
       changes.push({
@@ -386,10 +389,38 @@ function planApt(
   return [...changes, ...[...monitored.values()].map(retirement)];
 }
 
-function protectPins(item: AptItem, pins: readonly string[]) {
-  const aptPins = pins.filter((name) => name !== item.name);
-  return item.state === 'present' && aptPins.length ? { ...item, aptPins } : item;
+/** The item with what the other declared packages allow its change to do. */
+function guarded(item: AptItem, guards: AptGuards) {
+  const aptPins = guards.aptPins?.filter((name) => name !== item.name);
+  const aptPeers = guards.aptPeers?.filter(({ name }) => name !== item.name);
+  return item.state === 'present'
+    ? { ...item, ...(aptPins?.length && { aptPins }), ...(aptPeers?.length && { aptPeers }) }
+    : item;
 }
+
+const byName = (a: AptPeer, b: AptPeer) => (a.name < b.name ? -1 : 1);
+
+/**
+ * What an operator's apply of one package may do to the others: their ranges bind, not opt-ins. One
+ * that changes the network never moves with another, since only its own operation has the proof.
+ */
+const appliedPeers = (items: readonly AptItem[], onNetwork: ReadonlySet<string>) =>
+  items
+    .flatMap(({ name, version }): AptPeer[] => {
+      if (onNetwork.has(name)) {
+        return [{ name }];
+      }
+      return version && version !== 'latest' ? [{ name, within: version }] : [];
+    })
+    .toSorted(byName);
+
+/** What an automatic upgrade may do to each package: only what its own opt-in allows. */
+const automaticPeers = (items: readonly AptItem[], optedIn: ReadonlySet<string>) =>
+  items
+    .map(({ name, version }): AptPeer =>
+      version && optedIn.has(name) ? { name, within: version } : { name },
+    )
+    .toSorted(byName);
 
 export const packagesPlanner: Planner = {
   provider: 'packages',
@@ -411,19 +442,29 @@ export const packagesPlanner: Planner = {
       )
       .map((item) => item.name)
       .toSorted();
+    const unpinned = apt.filter(({ name }) => !pins.includes(name));
     const optedIn =
       packages?.items.filter(
         (item) => item.autoUpdate && !(item.manager === 'apt' && conflicts.has(item.name)),
       ) ?? [];
+    const optedInApt = new Set(
+      optedIn.flatMap((item) => (item.manager === 'apt' ? [item.name] : [])),
+    );
+    const onNetwork = new Set(
+      (packages?.items ?? []).flatMap((item) =>
+        item.manager === 'apt' && (item.changesNetwork === true || networkPackage(item))
+          ? [item.name]
+          : [],
+      ),
+    );
     const policy = updatePolicy.parse({
       intervalSeconds: host.packageUpdateInterval ?? dailySeconds,
       itemFormulaVersion: packageFormula.version,
       items: optedIn.map(({ changesNetwork: _network, ...item }) =>
-        item.manager === 'apt' ? protectPins(item, pins) : item,
+        item.manager === 'apt' ? guarded(item, { aptPins: pins }) : item,
       ),
-      aptElevation: optedIn.some((item) => item.manager === 'apt')
-        ? (packages?.aptElevation ?? 'sudo')
-        : 'sudo',
+      aptElevation: optedInApt.size ? (packages?.aptElevation ?? 'sudo') : 'sudo',
+      ...(optedInApt.size && { aptPeers: automaticPeers(unpinned, optedInApt) }),
     });
     if (policyDigest(policy) !== data?.updatePolicy) {
       changes.push({
@@ -443,7 +484,15 @@ export const packagesPlanner: Planner = {
     const skipped = observations.get('packages')?.status === 'skipped';
     changes.push(...planMise(mise, data, skipped, selectionDigest(packages, 'mise'), discovered));
     changes.push(
-      ...planApt(apt, conflicts, pins, data, skipped, selectionDigest(packages, 'apt'), discovered),
+      ...planApt(
+        apt,
+        conflicts,
+        { aptPins: pins, aptPeers: appliedPeers(unpinned, onNetwork) },
+        data,
+        skipped,
+        selectionDigest(packages, 'apt'),
+        discovered,
+      ),
     );
     return changes;
   },

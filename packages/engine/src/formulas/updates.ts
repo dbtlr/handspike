@@ -5,7 +5,14 @@ import { packageUpdateInterval } from '../fleet/schema.js';
 import type { KeptThing } from '../formula/drift.js';
 import type { Formula } from '../formula/formula.js';
 import { aptElevation } from '../layers/packages.js';
-import { aptOperation, brewItem, canAutoUpdate, miseItem, packageKey } from '../packages/schema.js';
+import {
+  aptOperation,
+  aptPeer,
+  brewItem,
+  canAutoUpdate,
+  miseItem,
+  packageKey,
+} from '../packages/schema.js';
 import { stableJson } from '../settings/values.js';
 import { packageFormula } from './packages.js';
 
@@ -24,6 +31,11 @@ export const updatePolicy = z
     itemFormulaVersion: z.int().positive(),
     aptElevation,
     items: z.array(approvedItem),
+    /**
+     * What an automatic apt upgrade may do to each declared apt package without a pin. A policy
+     * from before this field has none, and then no apt package upgrades until the next apply.
+     */
+    aptPeers: z.array(aptPeer).optional(),
   })
   .refine(
     ({ items, itemFormulaVersion }) =>
@@ -53,7 +65,11 @@ function describe(policy: UpdatePolicy) {
             : '';
     return `${packageKey(item)} ${item.version}${extra}`;
   });
-  return `check packages every ${policy.intervalSeconds} seconds and ${items.length ? `replace automatic upgrades with ${items.join(', ')}` : 'withdraw all automatic upgrades'}`;
+  const fixed = (policy.aptPeers ?? []).flatMap((peer) => (peer.within ? [] : [peer.name]));
+  const holds = fixed.length
+    ? `, and hold an apt upgrade that would change ${fixed.join(', ')}`
+    : '';
+  return `check packages every ${policy.intervalSeconds} seconds and ${items.length ? `replace automatic upgrades with ${items.join(', ')}` : 'withdraw all automatic upgrades'}${holds}`;
 }
 
 // The kept record itself is the entire change. The queue persists it before logging completion.

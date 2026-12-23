@@ -14,6 +14,8 @@ import { node, startRoundTrip, stopRoundTrip, until } from './round-trip-fixture
 const file = 'layers/base/packages.yaml';
 const recipe = (optIn: boolean) =>
   `inventory: false\napt: {elevation: user}\nitems: [{manager: apt, name: example, version: ">=18 <19", autoUpdate: ${optIn}}]\n`;
+const declared = (library: string) =>
+  `inventory: false\napt: {elevation: user}\nitems:\n  - {manager: apt, name: example, version: ">=18 <19", autoUpdate: true}\n  - {manager: apt, name: libexample, ${library}}\n`;
 
 test('only an acknowledged apply grants upgrades, and the disconnected Agent reconciles once before opt-out', async () => {
   const scratch = makeScratchDirectory('auto-');
@@ -98,6 +100,65 @@ test('only an acknowledged apply grants upgrades, and the disconnected Agent rec
       { candidate: '19', event: 'held' },
       { event: 'cleared' },
     ]);
+  } finally {
+    await stopRoundTrip(trip);
+  }
+}, 60000);
+
+test('a disconnected Agent holds an upgrade that would move another declared package beyond its applied permission', async () => {
+  const scratch = makeScratchDirectory('peers-');
+  const apt = scriptedApt();
+  apt.install('example', '18.1');
+  apt.install('libexample', '18.1', { mark: 'auto' });
+  const fleet = writeCheckout({
+    'fleet/hosts/node-a.yaml':
+      'name: node-a\nos: debian\ngrants: [apply]\npackageUpdateInterval: 60\n',
+    'layers/base/packages.yaml': declared('version: ">=18 <19", autoUpdate: true'),
+  });
+  let instant = Date.now();
+  const trip = await startRoundTrip(scratch, {
+    agentClock: () => new Date(instant),
+    drift: true,
+    fleet,
+    programs: apt.programs,
+  });
+  const { hub } = trip;
+  const cli = hub.cli();
+  const tick = async () => {
+    instant += 60000;
+    trip.agent.timers.fire('check-in');
+    await trip.agent.loop.idle();
+  };
+  const offer = (client: string, library: string) => {
+    apt.state.published.set('example', client).set('libexample', library);
+    apt.state.moves.set(`example=${client}`, new Map([['libexample', library]]));
+  };
+  const installed = () =>
+    ['example', 'libexample'].map((name) => apt.state.packages.get(name)?.version);
+  try {
+    await tick();
+    const planned = await cli.plan();
+    if (planned.outcome !== 'planned') {
+      throw new Error(JSON.stringify(planned));
+    }
+    const pushed = await cli.apply(planned.digest);
+    if (pushed.outcome !== 'pushed') {
+      throw new Error(JSON.stringify(pushed));
+    }
+    await until(() => hub.record(pushed.run).endedAt !== undefined, 'apply ended');
+    await trip.agent.queue.idle();
+    await trip.agent.loop.idle();
+    hub.pauseRequests(true);
+    hub.cutConnection();
+    await until(() => !hub.links.openForCalls(node), 'disconnected');
+    // An edit on the Hub changes no permission the Node received.
+    writeFileSync(join(fleet, file), declared('version: latest, autoUpdate: true'));
+    offer('18.2', '19');
+    await tick();
+    expect(installed()).toEqual(['18.1', '18.1']);
+    offer('18.3', '18.3');
+    await tick();
+    expect(installed()).toEqual(['18.3', '18.3']);
   } finally {
     await stopRoundTrip(trip);
   }

@@ -567,7 +567,7 @@ async function applyApt(ctx: FormulaContext, item: AptOperation, found: AptFound
     return refreshed;
   }
   if (!item.version) {
-    const installed = await aptAdapter.install(ctx.executor, item.name, item.aptPins);
+    const installed = await aptAdapter.install(ctx.executor, item.name, item);
     return installed.ok
       ? { ...installed, written: new Map([[0, { installed: true }]]) }
       : installed;
@@ -602,8 +602,8 @@ async function applyApt(ctx: FormulaContext, item: AptOperation, found: AptFound
   }
   const argument = `${item.name}=${target}`;
   const result = row
-    ? await aptAdapter.upgrade(ctx.executor, argument, item.aptPins)
-    : await aptAdapter.install(ctx.executor, argument, item.aptPins);
+    ? await aptAdapter.upgrade(ctx.executor, argument, item)
+    : await aptAdapter.install(ctx.executor, argument, item);
   return result.ok ? { ...result, written: new Map([[0, { installed: !row, target }]]) } : result;
 }
 
@@ -721,10 +721,13 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
       }
       if (isApt(found)) {
         const row = found.apt?.row;
-        // Peer pins constrain this transaction, not the local drift check for this item.
+        // Other packages constrain this transaction, not the local drift check for this item.
         const item = { ...inputs };
         if ('aptPins' in item) {
           delete item.aptPins;
+        }
+        if ('aptPeers' in item) {
+          delete item.aptPeers;
         }
         return row
           ? {

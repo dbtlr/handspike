@@ -75,6 +75,13 @@ export function scriptedApt() {
     dependents: new Map<string, string[]>(),
     /** Packages apt refuses to plan the removal of, such as a protected one. */
     protectedPackages: new Set<string>(),
+    /**
+     * The other packages apt changes with a version, by `<name>=<version>`, each with the version
+     * it moves to, as a dependency of that version makes it.
+     */
+    moves: new Map<string, ReadonlyMap<string, string>>(),
+    /** Installed packages of which the index offers another build under the same version. */
+    rebuilt: new Set<string>(),
     /** Installs that apt can only complete by removing another package. */
     conflicts: new Set<string>(),
     /** apt's configuration sets `APT::Get::Purge "true";`, so a removal purges. */
@@ -102,6 +109,17 @@ export function scriptedApt() {
       .map(([name]) => `${name}\n`)
       .join('');
   const installed = (name: string) => state.packages.get(name)?.status === 'installed';
+  /** Adds an installed package: `name` bare for the native architecture or `name:arch`. */
+  const install = (name: string, version: string, fields: Partial<Known> = {}): void => {
+    state.packages.set(name, {
+      architecture: name.includes(':') ? name.split(':')[1]! : state.native,
+      version,
+      status: 'installed',
+      want: 'install',
+      mark: 'manual',
+      ...fields,
+    });
+  };
   const dpkgQuery: ScriptedProgram = (args) => {
     const key = `dpkg-query ${args.join(' ')}`;
     state.runs.push(key);
@@ -164,6 +182,29 @@ export function scriptedApt() {
     }
     return patternOnly ? [] : all.filter((each) => new RegExp(name, 'u').test(each));
   };
+  /**
+   * What apt changes with the first of these operands, or undefined when apt refuses another one:
+   * a version that is neither the one it moves to nor, for a package that stays, the installed
+   * one, or `name-` for a package that would be installed or that the index does not offer.
+   * Naming the installed version of a rebuilt package selects the index's build.
+   */
+  const movesWith = ([requested = '', ...constraints]: readonly string[]) => {
+    const [name = '', target = state.index.get(name)] = requested.split('=');
+    const moves = new Map(state.moves.get(`${name}=${target}`));
+    return constraints.every((constraint) => {
+      if (constraint.endsWith('-')) {
+        const excluded = constraint.slice(0, -1);
+        return state.index.has(excluded) && !moves.has(excluded);
+      }
+      const [peer = '', version] = constraint.split('=');
+      if (state.rebuilt.has(peer) && version === state.packages.get(peer)?.version) {
+        moves.set(peer, version!);
+      }
+      return version === (moves.get(peer) ?? state.packages.get(peer)?.version);
+    })
+      ? moves
+      : undefined;
+  };
   /** The packages a removal of `name` takes with it, or undefined when apt refuses. */
   const removal = (name: string, patternOnly: boolean) => {
     const targets = named(name, state.packages.keys(), patternOnly);
@@ -186,10 +227,19 @@ export function scriptedApt() {
     }
     const [flag, verb, name = ''] = rest;
     if (flag === '-s' && verb === 'install') {
-      const requested = rest.find((arg, index) => index > 1 && !arg.startsWith('-'))!;
-      const [pkg, target] = requested.split('=');
+      const operands = rest.slice(2).filter((arg) => !arg.startsWith('-'));
+      const [pkg = '', target = state.index.get(pkg)] = operands[0]!.split('=');
+      const moves = movesWith(operands);
+      if (moves === undefined) {
+        return refused('E: Unable to correct problems, you have held broken packages.\n');
+      }
       return ok(
-        `${simulationNote}Inst ${pkg} (${target ?? state.index.get(pkg!)} localhost [${state.native}])\n`,
+        `${simulationNote}${[[pkg, target] as const, ...moves]
+          .map(([each, version]) => {
+            const from = installed(each) ? `[${state.packages.get(each)!.version}] ` : '';
+            return `Inst ${each} ${from}(${version} localhost [${state.native}])\n`;
+          })
+          .join('')}`,
       );
     }
     if (flag !== '-s' || verb !== 'remove' || rest.length !== 3) {
@@ -238,11 +288,9 @@ export function scriptedApt() {
       );
     }
     if (verb === 'install' && (flags === '--no-remove' || flags === '--only-upgrade --no-remove')) {
-      for (const constraint of operands.slice(1)) {
-        const [peer, version] = constraint.split('=');
-        if (!peer || !version || state.packages.get(peer)?.version !== version) {
-          return refused('E: Unmet dependencies');
-        }
+      const moves = movesWith(operands);
+      if (moves === undefined) {
+        return refused('E: Unmet dependencies');
       }
       if (state.conflicts.has(name)) {
         return refused('E: Packages need to be removed but remove is disabled.\n');
@@ -273,6 +321,10 @@ export function scriptedApt() {
             mark: 'manual',
           });
         }
+      }
+      for (const [each, version] of moves) {
+        const { mark } = state.packages.get(each) ?? { mark: 'auto' };
+        install(each, version, { mark });
       }
       return ok();
     }
@@ -354,17 +406,6 @@ export function scriptedApt() {
     sudo: () => {
       throw new Error('sudo on PATH must never run');
     },
-  };
-  /** Adds an installed package: `name` bare for the native architecture or `name:arch`. */
-  const install = (name: string, version: string, fields: Partial<Known> = {}): void => {
-    state.packages.set(name, {
-      architecture: name.includes(':') ? name.split(':')[1]! : state.native,
-      version,
-      status: 'installed',
-      want: 'install',
-      mark: 'manual',
-      ...fields,
-    });
   };
   /** The changes run through sudo since the last call, as `apt-get <args>`. */
   const changesSince = (() => {

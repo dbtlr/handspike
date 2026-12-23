@@ -1,7 +1,7 @@
 import { unknownAtLimit } from '../executor/bounded.js';
 import type { Executor } from '../executor/executor.js';
 import { asRoot } from '../executor/sudo.js';
-import type { AptItem, AptObservation, PackageUpdate } from './schema.js';
+import type { AptItem, AptObservation, AptOperation, AptPeer, PackageUpdate } from './schema.js';
 import { comparisons, debianRelease, within } from './versions.js';
 
 /**
@@ -219,6 +219,19 @@ export const parseRemovals = (text: string): string[] =>
     return removed ? [removed[1]!] : [];
   });
 
+/** One package a simulated run installs, or moves `from` its installed version. */
+type AptMove = { name: string; from?: string | undefined; to?: string | undefined };
+
+/** What a simulated `apt-get -s` run installs or moves, each as its `Inst` line names it. */
+const parseMoves = (text: string, native: string): AptMove[] =>
+  [...text.matchAll(/^Inst (\S+)(?: \[([^\]\s]+)\])?(?: \((\S+))?/gmu)].map(
+    ([, name, from, to]) => ({
+      name: canonicalAptName(name!, native),
+      from,
+      to,
+    }),
+  );
+
 const isDigit = (c: string | undefined) => c !== undefined && c >= '0' && c <= '9';
 
 /** dpkg's order of one character of a non-digit part: `~` sorts before anything, letters next. */
@@ -291,7 +304,7 @@ export function compareDebianVersions(a: string, b: string): number {
   );
 }
 
-export function aptSatisfies(item: AptItem, version: string) {
+export function aptSatisfies(item: Pick<AptItem, 'version'>, version: string) {
   if (!item.version || item.version === 'latest') {
     return true;
   }
@@ -379,31 +392,73 @@ async function change(executor: Executor, args: string[], timeoutMs: number): Pr
 
 type Transaction = { args: string[] } | { hold: string };
 
+/** What the other declared packages allow a change to do. */
+export type AptGuards = Pick<AptOperation, 'aptPins' | 'aptPeers'>;
+
+function describeMove({ name, from, to = 'an unknown version' }: AptMove) {
+  if (from === undefined) {
+    return `install ${name} ${to}`;
+  }
+  return from === to
+    ? `replace ${name} ${from} with another build of that version`
+    : `move ${name} from ${from} to ${to}`;
+}
+
+/** Why the peer's permission refuses the move, or undefined when it allows it. */
+function refusal({ within: range }: AptPeer, move: AptMove) {
+  if (range && move.to !== undefined && aptSatisfies({ version: range }, move.to)) {
+    return undefined;
+  }
+  return `${describeMove(move)}, ${range ? `outside ${range}` : 'which has no permission to change automatically'}`;
+}
+
+/** What apt would install or move, by name, or undefined when it refuses to plan the change. */
+async function simulate(executor: Executor, args: string[], native: string) {
+  const ran = await executor.run(aptTools.aptGet, [...aptGetOptions, '-s', ...args], {
+    cwd: '/',
+    env: { LC_ALL: 'C' },
+    timeoutMs: readTimeout,
+  });
+  return ran?.code === 0
+    ? new Map(parseMoves(ran.stdout, native).map((move) => [move.name, move]))
+    : undefined;
+}
+
 /**
  * Keep other pins at their installed versions in apt's solver, including on the real write.
- * Only-upgrade preserves their auto marks. On a fresh install, naming a peer would mark it
- * manual, and naming a missing pin could install it. In those cases let apt change only the
- * requested package. The simulation explains the hold before an independent attempt starts.
+ * Only-upgrade usually preserves their auto marks, but apt can mark a named peer manual when
+ * nothing installed needed it before and the new target version does. On a fresh install, naming
+ * a peer would mark it manual, and naming a missing pin could install it. In those cases let apt
+ * change only the requested package. The simulation explains the hold before an independent
+ * attempt starts.
+ *
+ * Every other declared package may move only as its permission allows. An upgrade's real write
+ * names each at the version the simulation gave it, installed or not, and excludes, as `name-`,
+ * one that stays absent though the index offers it. An index or a package that changes in between
+ * then fails the write. Naming a version can itself change the plan, as when the index offers
+ * another build of the installed version, so a second simulation of the exact write must agree.
  */
 async function transaction(
   executor: Executor,
   argument: string,
   upgrade: boolean,
-  pins: readonly string[] = [],
+  { aptPins: pins = [], aptPeers = [] }: AptGuards = {},
 ): Promise<Transaction> {
   const args = ['install', ...(upgrade ? ['--only-upgrade'] : []), '--no-remove'];
-  if (!pins.length) {
+  if (!pins.length && !aptPeers.length) {
     return { args: [...args, argument] };
   }
   const { packages, native } = await aptAdapter.packages(executor);
   const target = canonicalAptName(argument.split('=')[0]!, native);
   const protectedNames = new Set(pins.map((name) => canonicalAptName(name, native)));
-  const hold = `apt cannot change ${target} while protecting pinned packages ${pins.join(', ')}`;
+  const hold = pins.length
+    ? `apt cannot change ${target} while protecting pinned packages ${pins.join(', ')}`
+    : `apt cannot plan the change of ${target}`;
   if (protectedNames.has(target)) {
     return { hold };
   }
   const peers = packages.filter((row) => protectedNames.has(row.name));
-  const single = !upgrade || peers.length !== protectedNames.size;
+  const single = pins.length > 0 && (!upgrade || peers.length !== protectedNames.size);
   if (single) {
     args.push('--trivial-only');
   }
@@ -416,32 +471,65 @@ async function transaction(
       args.push(`${peer.name}=${peer.version}`);
     }
   }
-  const result = await executor.run(aptTools.aptGet, [...aptGetOptions, '-s', ...args], {
-    cwd: '/',
-    env: { LC_ALL: 'C' },
-    timeoutMs: readTimeout,
-  });
-  if (result?.code !== 0) {
+  const moves = await simulate(executor, args, native);
+  if (
+    !moves?.has(target) ||
+    [...moves.keys()].some((name) => protectedNames.has(name) || (single && name !== target))
+  ) {
     return { hold };
   }
-  let selected = false;
-  for (const match of result.stdout.matchAll(/^Inst (\S+)/gmu)) {
-    const name = canonicalAptName(match[1]!, native);
-    if (protectedNames.has(name) || (single && name !== target)) {
+  const named: string[] = [];
+  const absent: string[] = [];
+  for (const peer of aptPeers) {
+    const name = canonicalAptName(peer.name, native);
+    const move = moves.get(name);
+    const refused = move && refusal(peer, move);
+    if (refused) {
+      return { hold: `apt cannot change ${target}: it would also ${refused}` };
+    }
+    const version = move?.to ?? packages.find((row) => row.name === name)?.version;
+    if (version === undefined) {
+      absent.push(name);
+    } else if (debianRelease(version)) {
+      named.push(`${name}=${version}`);
+    } else {
       return { hold };
     }
-    selected ||= name === target;
   }
-  return selected ? { args } : { hold };
+  if (!upgrade || single) {
+    return { args };
+  }
+  // apt fails the whole change over an excluded name that it does not know.
+  const offered = await aptAdapter.candidates(
+    executor,
+    absent.map((name) => ({ name, version: null })),
+  );
+  const guards = [...named, ...[...offered.keys()].map((name) => `${name}-`)];
+  if (!guards.length) {
+    return { args };
+  }
+  const exact = [...args, ...guards];
+  const confirmed = await simulate(executor, exact, native);
+  if (!confirmed) {
+    return { hold: `apt cannot change ${target} together with ${guards.join(', ')}` };
+  }
+  const added = [...confirmed.values()].filter(({ name, from, to }) => {
+    const move = moves.get(name);
+    return !move || move.from !== from || move.to !== to;
+  });
+  if (added.length) {
+    return {
+      hold: `apt cannot change ${target}: it would also ${added.map(describeMove).join(' and ')}`,
+    };
+  }
+  const dropped = [...moves.keys()].filter((name) => !confirmed.has(name));
+  return dropped.length
+    ? { hold: `apt cannot change ${target}: its plan no longer changes ${dropped.join(', ')}` }
+    : { args: exact };
 }
 
-async function install(
-  executor: Executor,
-  argument: string,
-  upgrade: boolean,
-  pins?: readonly string[],
-) {
-  const plan = await transaction(executor, argument, upgrade, pins);
+async function install(executor: Executor, argument: string, upgrade: boolean, guards?: AptGuards) {
+  const plan = await transaction(executor, argument, upgrade, guards);
   return 'hold' in plan
     ? { ok: false, detail: plan.hold }
     : change(executor, plan.args, changeTimeout);
@@ -529,11 +617,11 @@ export const aptAdapter = {
   /** Refreshes the package index through sudo, failing when any source fails to download. */
   refresh: (executor: Executor) => change(executor, ['update', '--error-on=any'], refreshTimeout),
   /** Installs the package, failing rather than removing any other. */
-  install: (executor: Executor, name: string, pins?: readonly string[]) =>
-    install(executor, name, false, pins),
+  install: (executor: Executor, name: string, guards?: AptGuards) =>
+    install(executor, name, false, guards),
   /** Upgrades the installed package alone, failing rather than removing any other. */
-  upgrade: (executor: Executor, name: string, pins?: readonly string[]) =>
-    install(executor, name, true, pins),
+  upgrade: (executor: Executor, name: string, guards?: AptGuards) =>
+    install(executor, name, true, guards),
   transaction,
   /** Removes the package, keeping its configuration files and its dependencies. */
   remove: (executor: Executor, name: string) => change(executor, ['remove', name], changeTimeout),

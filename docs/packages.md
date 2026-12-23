@@ -133,13 +133,23 @@ after reconnecting**. While the policy change is held, package items wait
 with it so the previous permission cannot undo a new pin. The Hub can
 still finish unrelated work. A new pairing drops the old policy.
 
+On a Node with an automatic apt upgrade, the policy also covers the other
+declared apt packages. Declaring, changing or withdrawing any apt package can
+therefore change the policy. All package catch-up, from every manager, and
+any rollout stage with package work then wait for an operator's apply. The
+same happens once on each such Node after you update to the release that adds
+these permissions.
+
 The first scheduled check-in after the interval passes checks once, including
 at startup after a long stop. Replacing the policy starts a new interval.
 The Agent finishes a run already in progress first. An incoming run waits
-for an independent pass to finish. A missing package stays missing. For mise
+for an independent pass to finish. The Agent never starts the installation of
+a missing item. A scheduled apt upgrade can still install a declared package
+as a dependency when that package's own permission allows the version. For mise
 the Agent requires a globally active installed version. It leaves a tool used
 only in a project alone. The same version constraints, release ages and
-manager holds apply as on an operator apply.
+manager holds apply as on an operator apply. A scheduled apt upgrade also
+[leaves every other declared package within its permission](#apt-items).
 
 With the default apt elevation an eligible change waits for an authorized
 apply, unless the Node has
@@ -319,6 +329,52 @@ as manually installed. A missing pin could also be installed as a side
 effect. In either case, when protecting other pins the Agent requires a
 single-package transaction with `--trivial-only`. If apt needs to change
 additional packages, install the prerequisites separately and apply again.
+
+An install or upgrade can also move other packages that have no pin. The
+Agent reads each move from the same simulation, before it changes anything:
+
+| Package that apt would also change | Scheduled upgrade | Operator's apply |
+| --- | --- | --- |
+| Declared with a range and `autoUpdate: true` | Allowed within the range | Allowed within the range |
+| Declared with a range, without `autoUpdate: true` | Held | Allowed within the range |
+| Declared `latest` with `autoUpdate: true` | Allowed | Allowed |
+| Declared `latest` without `autoUpdate: true`, or without a version | Held | Allowed |
+| Declared, and a [network change](network-recovery.md) | Held | Refused |
+| Declared `state: absent` | Held | Allowed |
+| Not declared | Allowed | Allowed |
+
+A package is a network change when you mark it `changesNetwork: true` or when
+Handspike knows it as one, such as `ufw`. Only its own operation, which proves
+the connection afterward, moves it. Apply that one first.
+
+An undeclared dependency can therefore move to any version that apt selects.
+To limit it, declare it with a range or a pin.
+
+When a move is not allowed, a scheduled upgrade is held and an operator's
+apply fails that item. The reason names the package and both versions, such
+as `it would also move libexample from 18.1 to 19, outside >=18 <19`. Nothing
+changes except the refreshed index. The plan does not simulate the
+transaction, so it can offer an upgrade that the apply then refuses.
+
+For an upgrade, the real command names each declared package that is
+installed, or that the upgrade installs, at its simulated version. It excludes
+a declared package that stays missing, if the index offers one. If the Node
+changes in between, apt refuses the command or keeps to those choices.
+
+The Agent simulates that exact command first, and refuses the upgrade when
+apt would do anything more. This happens when a declared package was
+installed from a local build and the index offers another build with the same
+version: the reason says that apt would `replace` it. Give the local build its
+own version, such as `1.0+local1`, to let other upgrades continue.
+
+The applied policy carries these permissions, so they also hold while the Hub
+is unreachable. `packages.updates:policy` in the plan lists the declared
+packages without a pin that no scheduled upgrade may change. Pinned packages
+are protected too, but not listed. An Agent that still has a policy from a
+release without these permissions holds every eligible apt upgrade until you
+apply the new policy. An older Agent protects only pins until you update it.
+An Agent put back to an older build after it kept a new policy runs no
+automatic upgrades, for any manager, until you update it.
 
 Each change runs `apt-get` noninteractively, keeps a configuration file that
 the operator changed when a package ships a new one, and waits up to two

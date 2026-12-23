@@ -487,9 +487,7 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
       const library = 'handspike-rig-library';
       const client = 'handspike-rig-client';
       const index = 'cd /var/local/handspike-apt-rig';
-      const prepared = await asRoot(`set -e
-        ${index}
-        build() {
+      const buildPackage = `build() {
           {
             echo "Package: $1"
             echo "Version: $2"
@@ -507,7 +505,10 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
             echo "SHA256: $(sha256sum "$deb" | cut -d' ' -f1)"
             echo
           } > "$1-$2.index"
-        }
+        }`;
+      const prepared = await asRoot(`set -e
+        ${index}
+        ${buildPackage}
         build ${library} 18.1
         build ${library} 19
         build ${client} 18.1 18.1
@@ -612,6 +613,89 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
         'completed',
       ]);
       say('18.3 completed offline with the library still automatic at 18.1');
+
+      // The same dependency under a range: its own opt-in and bounds decide, still offline.
+      const offer = async (files: string) => {
+        const ran = await asRoot(`${index} && cat ${files} > Packages`);
+        expect(ran.code, ran.stderr).toBe(0);
+      };
+      const settledIndex = `${library}-18.1.index ${client}-18.1.index ${client}-18.3.index`;
+      const declareLibrary = async (fields: string) => {
+        await offer(settledIndex);
+        expect((await asRoot('apt-get update --error-on=any')).code).toBe(0);
+        writeIn(
+          checkout,
+          layer,
+          `inventory: false\napt: {elevation: user}\nitems:
+  - {manager: apt, name: ${library}, ${fields}}
+  - {manager: apt, name: ${client}, version: ">=18 <19", autoUpdate: true}
+`,
+        );
+        // The Agent can report again before its connection for calls is back.
+        await until(
+          'the reconnected Agent refreshes its inventory',
+          () => hubCommand(['node', 'inventory', node, '--refresh']),
+          (ran) => ran.code === 0,
+        );
+        await untilAuthorizedPlans('replaces the permission of the library', [
+          'packages.updates:policy',
+        ]);
+        const applied = await apply(false);
+        expect(applied.code, applied.stderr).toBe(0);
+        await untilSettled();
+      };
+      const untilHeld = (reason: string) =>
+        until(`the hold replays: ${reason}`, audit, (rows) =>
+          rows.some((row) => row.reason.includes(reason)),
+        );
+      const built = await asRoot(`set -e
+        ${index}
+        ${buildPackage}
+        build ${library} 18.2
+        build ${client} 18.4 18.2
+        build ${client} 18.5 19`);
+      expect(built.code, built.stderr).toBe(0);
+      const compatible = `${settledIndex} ${library}-18.2.index ${client}-18.4.index`;
+
+      await declareLibrary('version: ">=18 <19"');
+      relay.hold(true);
+      try {
+        await offer(compatible);
+        await until(
+          'the Agent refreshed 18.4',
+          () => guestOrFail().run(`apt-cache policy ${client}`),
+          (ran) => ran.stdout.includes('Candidate: 18.4'),
+        );
+      } finally {
+        relay.hold(false);
+      }
+      await untilHeld(`move ${library} from 18.1 to 18.2, which has no permission`);
+      expect(await dpkg(client)).toBe('ii 18.3');
+      expect(await dpkg(library)).toBe('ii 18.1');
+      say('18.4 was held because the library has a range and no opt-in');
+
+      await declareLibrary('version: ">=18 <19", autoUpdate: true');
+      relay.hold(true);
+      try {
+        await offer(compatible);
+        await until(
+          'the client and the library advance together offline',
+          async () => [await dpkg(client), await dpkg(library)].join(' '),
+          (seen) => seen === 'ii 18.4 ii 18.2',
+        );
+        await offer(`${compatible} ${library}-19.index ${client}-18.5.index`);
+        await until(
+          'the Agent refreshed 18.5',
+          () => guestOrFail().run(`apt-cache policy ${client}`),
+          (ran) => ran.stdout.includes('Candidate: 18.5'),
+        );
+      } finally {
+        relay.hold(false);
+      }
+      await untilHeld(`move ${library} from 18.2 to 19, outside >=18 <19`);
+      expect(await dpkg(client)).toBe('ii 18.4');
+      expect(await dpkg(library)).toBe('ii 18.2');
+      say('18.4 moved the library within its range, and 18.5 was held because it required 19');
     },
   );
 

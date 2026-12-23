@@ -96,6 +96,14 @@ const aptName = /^[a-z0-9][a-z0-9+.-]+(?::[a-z0-9][a-z0-9-]*)?$/u;
 /** Architecture qualifiers that name no one architecture, so they never match what dpkg lists. */
 const aptPseudoArchitectures = new Set(['any', 'native', 'all']);
 
+const aptVersion = z
+  .string()
+  .max(256)
+  .refine(
+    (v) => v === 'latest' || debianRelease(v) || comparisons(v, debianRelease) !== undefined,
+    'expected latest, an exact Debian version or a comparison range',
+  );
+
 /**
  * One declared apt package, named as `dpkg-query` lists it. A bare name means the package for the
  * Node's native architecture, or the architecture-independent one; `name:arch` names a foreign one.
@@ -106,14 +114,7 @@ export const aptItem = z
     manager: z.literal('apt'),
     name: z.string().max(512),
     state: z.enum(['present', 'absent']),
-    version: z
-      .string()
-      .max(256)
-      .refine(
-        (v) => v === 'latest' || debianRelease(v) || comparisons(v, debianRelease) !== undefined,
-        'expected latest, an exact Debian version or a comparison range',
-      )
-      .optional(),
+    version: aptVersion.optional(),
   })
   .superRefine((item, ctx) => {
     if (!aptName.test(item.name)) {
@@ -137,17 +138,26 @@ export const aptItem = z
   });
 export type AptItem = z.infer<typeof aptItem>;
 
-/** The Hub supplies the other pinned names. They constrain a transaction, never a declaration. */
+const aptPeerName = z
+  .string()
+  .max(512)
+  .regex(aptName)
+  .refine((name) => !aptPseudoArchitectures.has(name.split(':')[1] ?? ''));
+
+/**
+ * What a change of one apt package may do to another declared one: move it to a version `within`
+ * its range or `latest`, or, without `within`, neither move nor install it.
+ */
+export const aptPeer = z.strictObject({ name: aptPeerName, within: aptVersion.optional() });
+export type AptPeer = z.infer<typeof aptPeer>;
+
+/**
+ * The Hub supplies the other pinned names, and the permission of other declared packages. They
+ * constrain a transaction, never a declaration.
+ */
 export const aptOperation = aptItem.safeExtend({
-  aptPins: z
-    .array(
-      z
-        .string()
-        .max(512)
-        .regex(aptName)
-        .refine((name) => !aptPseudoArchitectures.has(name.split(':')[1] ?? '')),
-    )
-    .optional(),
+  aptPins: z.array(aptPeerName).optional(),
+  aptPeers: z.array(aptPeer).optional(),
 });
 export type AptOperation = z.infer<typeof aptOperation>;
 
