@@ -266,7 +266,10 @@ export type ProcedureStore = {
     rollback: NewRollback,
     at: string,
   ) => void;
-  /** The procedure with a run still going that has `node` in a stage, or a rollback with a down for it. */
+  /**
+   * The procedure with a run still going that has `node` in a stage or would roll it back, or with a
+   * rollback still going that has a down for it.
+   */
   busy: (node: NodeIdentity) => string | undefined;
   /** A run some procedure sent `node` whose end the Hub does not hold yet. */
   unsettled: (node: NodeIdentity) => RunIdentity | undefined;
@@ -420,7 +423,11 @@ export function procedureStore(database: Database): ProcedureStore {
   const findBusy = database.query<{ procedure: string }, [string]>(
     `SELECT procedure FROM procedure_run
      JOIN procedure_stage_node AS each ON each.procedure_run = procedure_run.identity
-     WHERE state = 'running' AND node = ? AND (kind = 'run' OR json_array_length(steps) > 0)
+     WHERE state = 'running' AND (
+       (node = ?1 AND (kind = 'run' OR json_array_length(steps) > 0))
+       OR (on_failure = 'rollback' AND EXISTS (
+         SELECT 1 FROM json_each(earlier) AS work
+         WHERE work.value ->> 'node' = ?1 AND work.value ->> 'down' IS NOT NULL)))
      ORDER BY recorded LIMIT 1`,
   );
   const findUnsettled = database.query<{ identity: string }, [string]>(

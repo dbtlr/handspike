@@ -1266,3 +1266,40 @@ test('of a run and a rollback of one procedure asked for at the same time, one s
   expect(answers.map(({ outcome }) => outcome).toSorted()).toEqual(['refused', 'started']);
   expect(store().running()).toHaveLength(1);
 });
+
+const checkedClients = `inputs: [version]
+stages:
+  - name: server
+    on: {node: node-a}
+    steps: [{name: install, apply: install, down: remove}]
+  - name: clients
+    on: {node: node-b}
+    steps: [{name: update, check: x, apply: update}]
+`;
+
+/** Starts `checkedClients`, whose first stage completes and whose second fails, and leaves it stopped. */
+async function stopInClients(checkout: string) {
+  serve(checkout);
+  const run = await start(checkout, { onFailure: 'stop' });
+  await reached(1);
+  finish(nodeA);
+  await reached(2);
+  finish(nodeB, { update: 'check-failed' });
+  await noRollback(run);
+  return run;
+}
+
+test('a Node that a run still going would roll back is in that run for another start', async () => {
+  const checkout = checkoutOf(checkedClients, {
+    'fleet/procedures/other.yaml':
+      'stages: [{name: only, on: {node: node-a}, steps: [{name: go, apply: go}]}]',
+  });
+  await stopInClients(checkout);
+  // It covers node-b, and rolls node-a back when it fails.
+  await start(checkout, { from: 'clients', onFailure: 'rollback' });
+  await reached(3);
+  expect(await ask(checkout, { procedure: 'other' })).toEqual({
+    outcome: 'refused',
+    problems: [expect.stringContaining('node-a is in a run of update that is still going')],
+  });
+});
