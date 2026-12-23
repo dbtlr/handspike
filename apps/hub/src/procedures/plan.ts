@@ -537,11 +537,19 @@ async function viewProcedure(
   });
   const context = { checkout, database, stages: composed.rollouts };
   const previews = await Promise.all(
-    composed.stages.map(async ({ nodes, rollout }, index) => {
+    composed.stages.map(async ({ follows, nodes, rollout }, index) => {
       const earlier = composed.stages.slice(0, index).flatMap((stage) => stage.rollout ?? []);
       return Promise.all(
         nodes.map(async ({ listed, node }) =>
-          rollout === undefined ? undefined : previewPart(context, node, rollout, listed, earlier),
+          rollout === undefined
+            ? undefined
+            : previewPart(
+                { ...context, recheckSteps: follows.has(node) },
+                node,
+                rollout,
+                listed,
+                earlier,
+              ),
         ),
       );
     }),
