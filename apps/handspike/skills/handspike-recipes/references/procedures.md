@@ -254,10 +254,10 @@ Give `--with` once for each input. `plan` reads the checkout that `--fleet` name
 - **Network changes.** Set `changesNetwork: true` on a step that can change connectivity. The digest approves it, and the Hub proves a fresh connection after it. On a Node whose check needs the administrator's identity file, planning refuses the step: use [an ordinary apply](../SKILL.md#mark-changes-to-connectivity) there.
 - **After a failed step.** A failed step skips the rest on its Node, and no later stage starts. When the procedure has a `down`, it then rolls back by itself, and the run's output shows each step taken back and each left in place.
 - **After any other stop.** The work stays in place. Fix the cause, then plan and run again. From the start, checked steps settle and actions repeat. To keep an action in an earlier stage from repeating, give `--from <stage>` to both `plan` and `run`. The new run continues the same attempt, so a later rollback still takes back what the earlier runs did.
-- **Take it back on purpose.** The operator can roll back the latest attempt, stopped or completed, with its own plan and digest. It takes no `--with`: the Hub kept the values of the latest run.
+- **Take it back on purpose.** The operator can roll back the latest attempt of a procedure that declares a `down`, such as [`upgrade-service`](#take-the-work-back-when-a-step-fails), stopped or completed, with its own plan and digest. It takes no `--with`: the Hub kept the values of the latest run.
 
   ```sh
-  handspike-hub procedure plan update-service --rollback --fleet "$checkout"
-  handspike-hub procedure rollback update-service --digest "$digest"
+  handspike-hub procedure plan upgrade-service --rollback --fleet "$checkout"
+  handspike-hub procedure rollback upgrade-service --digest "$digest"
   ```
 - **Edits.** Editing the file, a variable it uses or a tag it selects by stops a procedure that is running, before its next stage. Let a run end before you change what it does. No command stops one part way.

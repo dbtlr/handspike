@@ -22,7 +22,9 @@ The grader composes both checkouts as the Hub does and compares what each
 Node gets. Scopes, tags and declaration names may differ, and so may the form:
 additions on a use, a named recipe and a repeat agree when they place the same
 targets with the same prerequisites. It prints each candidate step so you can
-read its Bash, which it does not compare. It exits 1 when it finds a problem.
+read its Bash, which it does not compare. For a procedure's step it prints the
+check and the apply, and only whether the step has a `down`: read a down's Bash
+in the candidate's file. It exits 1 when it finds a problem.
 
 - **Whole declarations.** Host fields, grants, packages, jobs, keys, files and
   links are compared field by field.
