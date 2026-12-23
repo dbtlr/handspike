@@ -4,9 +4,19 @@ import { Command, optionSet } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';
 import { z } from 'zod';
 
-import { planForProcedure, runProcedure, showProcedures } from '../actions/procedure.js';
-import type { ProcedureRunResult, ProcedureStatusResult } from '../actions/procedure.js';
+import {
+  planForProcedure,
+  rollBackProcedure,
+  runProcedure,
+  showProcedures,
+} from '../actions/procedure.js';
+import type {
+  ProcedureRollbackResult,
+  ProcedureRunResult,
+  ProcedureStatusResult,
+} from '../actions/procedure.js';
 import type { ProcedurePlan } from '../procedures/plan.js';
+import type { RollbackPlan } from '../procedures/rollback-plan.js';
 import { databaseOption } from './database-option.js';
 import { fleetOption } from './fleet-option.js';
 
@@ -51,13 +61,18 @@ const requestOptions = optionSet({
 
 export const procedurePlanCommand = new Command('plan', {
   description:
-    'Show what a run of a procedure would do: every stage in order, the Nodes it selects, each step it would run there, and the digest that approves the run. Says what a failed step does, and lists what earlier runs left in place that a rollback would reach. Marks each action, each step that declares a down and each network change with the checks that follow it, and warns of what may stop the run. Plan sends nothing and records nothing. The plan is written to stdout as JSON.',
+    'Show what a run of a procedure would do: every stage in order, the Nodes it selects, each step it would run there, and the digest that approves the run. Says what a failed step does, and lists what earlier runs left in place that a rollback would reach. Marks each action, each step that declares a down and each network change with the checks that follow it, and warns of what may stop the run. With --rollback, show instead what a rollback of its latest attempt would do: each down it would run, what it would leave in place, and the digest that approves it. Plan sends nothing and records nothing. The plan is written to stdout as JSON.',
 })
   .argument('procedure', procedureArgument)
   .options(requestOptions)
+  .option('rollback', {
+    description:
+      'Plan the rollback of the latest attempt, for procedure rollback. The Hub kept its input values, so give no --with, --from or --on-failure.',
+    type: 'boolean',
+  })
   .options(fleetOption)
   .options(databaseOption)
-  .result<ProcedurePlan>({ views: { json: json() } })
+  .result<ProcedurePlan | RollbackPlan>({ views: { json: json() } })
   .action(planForProcedure);
 
 export const procedureRunCommand = new Command('run', {
@@ -77,6 +92,21 @@ export const procedureRunCommand = new Command('run', {
   .result<ProcedureRunResult>({ views: { json: json() } })
   .action(runProcedure);
 
+export const procedureRollbackCommand = new Command('rollback', {
+  description:
+    'Roll back the latest attempt of a procedure under the digest of its reviewed plan (procedure plan --rollback), and follow it until it ends. It runs the down of each step the attempt has in place, the last stage first, whether the latest run stopped or completed. The Hub serving the database (handspike-hub serve) plans from its Fleet configuration checkout (serve --fleet) and runs it, so it must be running. Interrupting the command leaves the rollback running. Exits 0 when the attempt was rolled back, and with a failure status when the rollback stops or does not start. What the rollback did is written to stdout as JSON.',
+})
+  .argument('procedure', procedureArgument)
+  .option('digest', {
+    description: 'The digest of the rollback plan you reviewed.',
+    required: true,
+    type: 'string',
+    validate: planDigestSchema,
+  })
+  .options(databaseOption)
+  .result<ProcedureRollbackResult>({ views: { json: json() } })
+  .action(rollBackProcedure);
+
 export const procedureStatusCommand = new Command('status', {
   description:
     'Show what procedures did. Without a name, list each procedure that has run with the state of its latest run, or of the rollback since. With one, show its latest run: the inputs, each stage with its Nodes, the status of each step on each Node, and why it stopped. When a rollback followed that run, show each down and what the rollback left in place too. Reads the Hub database, so it works while the Hub is not serving. The result is written to stdout as JSON.',
@@ -89,8 +119,9 @@ export const procedureStatusCommand = new Command('status', {
 /** Only the operator on the Hub starts a procedure, so a Node's CLI has no such command. */
 export const procedureCommand = new Command('procedure', {
   description:
-    'Plan, run and read procedures: ordered work across Nodes that the Fleet configuration declares under fleet/procedures.',
+    'Plan, run, roll back and read procedures: ordered work across Nodes that the Fleet configuration declares under fleet/procedures.',
 })
   .command(procedurePlanCommand)
   .command(procedureRunCommand)
+  .command(procedureRollbackCommand)
   .command(procedureStatusCommand);

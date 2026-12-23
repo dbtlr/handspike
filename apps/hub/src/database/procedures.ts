@@ -230,11 +230,13 @@ export type ProcedureStore = {
   latest: (name: string) => ProcedureRunRecord | undefined;
   /** The latest run of each procedure that has run, by the procedure's name. */
   list: () => readonly ProcedureRunRecord[];
+  /** What of the procedure `name` is still going, if anything is. */
+  going: (name: string) => 'run' | 'rollback' | undefined;
   /** The runs and rollbacks still going, oldest first. */
   running: () => readonly ProcedureRunIdentity[];
   /**
    * The true input values of the latest run in the attempt of `run`, a run or a rollback, or
-   * `undefined` once the store no longer has them.
+   * `undefined` once the store no longer has them. A run that took none needs nothing of the store.
    */
   sealedInputs: (run: ProcedureRunIdentity) => ReadonlyMap<string, string> | undefined;
   advance: (
@@ -383,6 +385,9 @@ export function procedureStore(database: Database): ProcedureStore {
   );
   const listRunning = database.query<{ identity: string }, []>(
     "SELECT identity FROM procedure_run WHERE state = 'running' ORDER BY recorded",
+  );
+  const findGoing = database.query<Pick<ProcedureRow, 'kind'>, [string]>(
+    "SELECT kind FROM procedure_run WHERE procedure = ? AND state = 'running' LIMIT 1",
   );
   const stagesOf = database.query<StageRow, [string]>(
     'SELECT stage, name, state, work FROM procedure_stage WHERE procedure_run = ? ORDER BY stage',
@@ -585,6 +590,7 @@ export function procedureStore(database: Database): ProcedureStore {
       return markGivenUp.run(at, run, heardAt ?? null).changes > 0;
     },
     givenUp: (run) => typeof findGivenUp.get(run)?.given_up_at === 'string',
+    going: (name) => findGoing.get(name)?.kind,
     latest: (name) => one(findLatest.get(name)),
     latestRollback: (name) => oneRollback(findLatestOfAny.get(name)),
     list: () => listLatest.all().map(read),
@@ -607,7 +613,11 @@ export function procedureStore(database: Database): ProcedureStore {
       listRunning.all().map(({ identity }) => procedureRunIdentitySchema.parse(identity)),
     sealedInputs: (run) => {
       const row = find.get(run);
-      const text = row === null ? undefined : sealed.get(attemptInputsEntry(row.attempt));
+      if (row === null) {
+        return undefined;
+      }
+      const none = Object.keys(readHead(row).inputs).length === 0;
+      const text = none ? '{}' : sealed.get(attemptInputsEntry(row.attempt));
       if (text === undefined) {
         return undefined;
       }

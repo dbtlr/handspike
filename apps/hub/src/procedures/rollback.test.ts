@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
@@ -9,7 +10,7 @@ import { runPushSchema } from '@handspike/api/run.js';
 import type { RunPush } from '@handspike/api/run.js';
 import type { FailureChoice } from '@handspike/engine/fleet/procedures.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
+import { beforeEach, expect, onTestFinished, test, vi } from 'vite-plus/test';
 
 import { at } from '../apply/fixture.js';
 import { holdStalePending } from '../apply/push-lock.js';
@@ -24,7 +25,8 @@ import { observedFiles, toolRecipe, allFormulas } from '../rollouts/fixture.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
 import { procedureCheckout, readyNode } from './fixture.js';
-import { composeProcedure } from './plan.js';
+import { composeProcedure, planProcedure } from './plan.js';
+import { describeRollbackPlan, planRollback } from './rollback-plan.js';
 import { describeRollback, rollbackStatus } from './rollback-status.js';
 import { approvedSteps, rollbackStages } from './rollback.js';
 import { procedureRunner } from './runner.js';
@@ -970,4 +972,297 @@ test('a rollback under an approval of its own is driven the same way, and stops 
   );
   expect(pushes).toHaveLength(5);
   expect(store().rollbackUnder(run)).toBeUndefined();
+});
+
+// A rollback by command: docs/procedures.md, "Roll back by command".
+
+const planBack = async (checkout: string) =>
+  planRollback({ checkout, database, version }, 'update');
+async function rollBack(checkout: string): Promise<ProcedureRunIdentity> {
+  const { digest } = await planBack(checkout);
+  const answer = await runner.startRollback({ digest, procedure: 'update' });
+  if (answer.outcome !== 'started') {
+    throw new Error(JSON.stringify(answer));
+  }
+  return answer.run;
+}
+
+test('a completed attempt rolls back by command, and is over with its input values gone', async () => {
+  const checkout = checkoutOf();
+  serve(checkout);
+  const run = await start(checkout);
+  await reached(1);
+  finish(nodeA);
+  await reached(3);
+  finish(nodeA);
+  finish(nodeB);
+  await poll(() => store().get(run)!.state).toBe('completed');
+  const planned = await planBack(checkout);
+  expect(planned).toMatchObject({
+    latestRun: { endedAt: store().get(run)!.endedAt, state: 'completed' },
+    warnings: [expect.stringMatching(/latest run completed.*cannot show what has changed/u)],
+  });
+  expect(describeRollbackPlan(planned)[0]).toMatch(
+    /^update: rollback of the attempt that completed \S+Z\.$/u,
+  );
+  const identity = await rollBack(checkout);
+  await reached(5);
+  expect(rollback()).toMatchObject({ attempt: run, digest: planned.digest, identity });
+  finish(nodeA);
+  finish(nodeB);
+  await reached(6);
+  finish(nodeA);
+  expect((await rolledBack()).state).toBe('completed');
+  const inClients = ['down:update.clients.update', 'down:update.clients.stop'];
+  expect(sent(3)).toEqual([
+    { node: nodeA, operations: inClients },
+    { node: nodeB, operations: inClients },
+    { node: nodeA, operations: ['down:update.server.migrate', 'down:update.server.install'] },
+  ]);
+  expect(attemptToContinue(database, 'update')).toBeUndefined();
+  expect(store().sealedInputs(run)).toBeUndefined();
+  await expect(planBack(checkout)).rejects.toThrow(/was rolled back already/u);
+});
+
+test('a rollback by command takes back the whole attempt after a rerun with --from', async () => {
+  const checkout = checkoutOf();
+  await noRollback(await failInClients(checkout, { onFailure: 'stop' }));
+  const again = await start(checkout, { from: 'clients', onFailure: 'stop' });
+  await reached(5);
+  finish(nodeA, { stop: 'interrupted' });
+  finish(nodeB);
+  await noRollback(again);
+  expect((await planBack(checkout)).stages).toMatchObject([
+    {
+      name: 'clients',
+      nodes: [
+        { downs: [{ name: 'update' }, { name: 'stop', unknown: 'apply' }], node: nodeA },
+        { downs: [{ name: 'update' }, { name: 'stop' }], node: nodeB },
+      ],
+    },
+    { name: 'server', nodes: [{ downs: [{ name: 'migrate' }, { name: 'install' }] }] },
+  ]);
+  await rollBack(checkout);
+  await reached(7);
+  finish(nodeA);
+  finish(nodeB);
+  await reached(8);
+  finish(nodeA);
+  expect((await rolledBack()).state).toBe('completed');
+});
+
+test('a second rollback repeats no completed down, and repeats one whose outcome was unknown', async () => {
+  const { checkout, run } = await rollingBack();
+  finish(nodeA, { stop: 'failed' });
+  finish(nodeB, { stop: 'interrupted' });
+  await rolledBack();
+  const planned = await planBack(checkout);
+  expect(planned.stages[0]).toMatchObject({
+    name: 'clients',
+    nodes: [
+      { downs: [{ name: 'stop' }], node: nodeA },
+      { downs: [{ name: 'stop', unknown: 'down' }], node: nodeB },
+    ],
+  });
+  expect(describeRollbackPlan(planned)).toContain(
+    '    run the down of stop (user) [outcome unknown: its down may have run already]',
+  );
+  await rollBack(checkout);
+  await reached(7);
+  const operations = ['down:update.clients.stop'];
+  expect(sent(5)).toEqual([
+    { node: nodeA, operations },
+    { node: nodeB, operations },
+  ]);
+  finish(nodeA);
+  finish(nodeB);
+  await reached(8);
+  finish(nodeA);
+  expect((await rolledBack()).state).toBe('completed');
+  expect(store().sealedInputs(run)).toBeUndefined();
+});
+
+test('the plan names a rollout stage that released, with what takes it back', async () => {
+  const checkout = checkoutOf(server + rollout, withTool);
+  agents.get(nodeB)!.report({ formulas: allFormulas, observed: observedFiles({}) });
+  serve(checkout);
+  const run = await start(checkout);
+  await reached(1);
+  finish(nodeA);
+  await reached(2);
+  deliver();
+  await poll(() => store().get(run)!.state).toBe('completed');
+  const planned = await planBack(checkout);
+  expect(planned.left).toEqual([
+    { nodes: [nodeB], stage: 'config', why: 'released' },
+    { action: true, node: nodeA, stage: 'server', step: 'snapshot', why: 'no-down' },
+  ]);
+  expect(describeRollbackPlan(planned)).toContain(
+    '  Stage config, node-b: what the stage released stays delivered. To take it back, restore the earlier text in the folder and run the procedure again.',
+  );
+});
+
+/** Stops a run whose steps on node-a are in place, with nothing left going. */
+async function stopInServer(text = twoStages) {
+  const run = await endServer({ migrate: 'failed' }, { over: { onFailure: 'stop' }, text });
+  await noRollback(run);
+  return run;
+}
+const refusedFor = async (checkout: string, problem: RegExp) => {
+  const { digest } = await planBack(checkout);
+  expect(await runner.startRollback({ digest, procedure: 'update' })).toEqual({
+    outcome: 'refused',
+    problems: [expect.stringMatching(problem)],
+  });
+  expect(store().latestRollback('update')).toBeUndefined();
+};
+
+test('a Node with work in place that fails a check keeps the rollback from starting', async () => {
+  await stopInServer();
+  const checkout = checkoutOf(twoStages, {
+    'fleet/procedures/other.yaml':
+      'stages: [{name: only, on: {node: node-a}, steps: [{name: go, apply: go}]}]',
+  });
+  await restart(checkout);
+  // The rollback has nothing for node-b, so it need not be Ready.
+  goAway(nodeB);
+  goAway(nodeA);
+  await refusedFor(checkout, /^node-a is not Ready/u);
+  comeBack(nodeA);
+  agents.get(nodeA)!.report({ formulas: [] });
+  await refusedFor(checkout, /^node-a's Agent cannot run/u);
+  agents.get(nodeA)!.report({ formulas: allFormulas });
+  const other = await start(checkout, { procedure: 'other' });
+  await reached(2);
+  await refusedFor(checkout, /^node-a is in a run of other that is still going/u);
+  finish(nodeA, { go: 'working' });
+  goAway(nodeA);
+  await settled();
+  waited += limitMs;
+  await stopped(other);
+  comeBack(nodeA);
+  await refusedFor(checkout, /^node-a has not reported how run/u);
+  finish(nodeA);
+  failedNetworkChange(database, nodeA, now());
+  const { digest } = await planBack(checkout);
+  expect(await runner.startRollback({ digest, procedure: 'update' })).toMatchObject({
+    outcome: 'refused',
+    problems: expect.arrayContaining([
+      expect.stringMatching(/^node-a has a network recovery hold/u),
+    ]),
+  });
+  expect(pushes).toHaveLength(2);
+});
+
+test('a digest that is not the plan the Hub makes now starts no rollback', async () => {
+  await stopInServer();
+  const checkout = checkoutOf();
+  await restart(checkout);
+  const { digest } = await planBack(checkout);
+  writeFileSync(join(checkout, file), twoStages.replace('rm installed', 'rm other'));
+  const request = { digest, procedure: 'update' };
+  expect(await runner.startRollback(request)).toEqual({ outcome: 'plan-changed' });
+  writeFileSync(join(checkout, file), 'stages: 1');
+  expect(await runner.startRollback(request)).toMatchObject({ outcome: 'invalid' });
+  expect(store().latestRollback('update')).toBeUndefined();
+  await runner.stop();
+  expect(await runner.startRollback(request)).toEqual({ outcome: 'stopping' });
+  serve(undefined);
+  expect(await runner.startRollback(request)).toEqual({ outcome: 'no-fleet' });
+});
+
+test('a down that a late report settles while the Hub reads the folder is not sent again', async () => {
+  const { checkout } = await rollingBack();
+  finish(nodeA);
+  finish(nodeB, { update: 'working' });
+  goAway(nodeB);
+  await settled();
+  waited += limitMs;
+  await rolledBack();
+  comeBack(nodeB);
+  const { digest } = await planBack(checkout);
+  const { open } = fs;
+  let reported = false;
+  const opened = vi.spyOn(fs, 'open').mockImplementation(async (path, ...rest) => {
+    if (!reported && String(path).endsWith('variables.yaml')) {
+      reported = true;
+      finish(nodeB);
+    }
+    return open(path, ...rest);
+  });
+  onTestFinished(() => opened.mockRestore());
+  expect(await runner.startRollback({ digest, procedure: 'update' })).toEqual({
+    outcome: 'plan-changed',
+  });
+  expect(reported).toBe(true);
+  expect(pushes).toHaveLength(5);
+});
+
+const apart = `inputs: [version]
+stages:
+  - name: server
+    on: {node: node-a}
+    steps: [{name: install, apply: install, down: remove}]
+  - name: other
+    on: {node: node-b}
+    steps: [{name: go, apply: go}]
+`;
+const going = (kind: string) => ({
+  outcome: 'refused',
+  problems: [expect.stringMatching(new RegExp(`^A ${kind} of update is still going`, 'u'))],
+});
+const other: Over = { from: 'other', onFailure: 'stop' };
+
+test('a run does not start beside a rollback of the same procedure on other Nodes, and its plan warns', async () => {
+  await endServer({ install: 'failed' }, { text: apart });
+  await reached(2);
+  const checkout = checkoutOf(apart);
+  expect(await ask(checkout, other)).toEqual(going('rollback'));
+  const request = { ...other, from: 'other', inputs: new Map([['version', '2.4.0']]) };
+  const { warnings } = await planProcedure(
+    { checkout, database, version },
+    { ...request, procedure: 'update' },
+  );
+  expect(warnings).toEqual([expect.stringMatching(/^A rollback of update is still going/u)]);
+  await expect(planBack(checkout)).rejects.toThrow(/A rollback of update is still going/u);
+  expect(await runner.startRollback({ digest: 'd'.repeat(64), procedure: 'update' })).toEqual(
+    going('rollback'),
+  );
+});
+
+test('neither a rollback nor a run starts beside a run of the same procedure on other Nodes', async () => {
+  const run = await endServer({ install: 'failed' }, { over: { onFailure: 'stop' }, text: apart });
+  await noRollback(run);
+  const checkout = checkoutOf(apart);
+  await restart(checkout);
+  const { digest } = await planBack(checkout);
+  await start(checkout, other);
+  await reached(2);
+  expect(await runner.startRollback({ digest, procedure: 'update' })).toEqual(going('run'));
+  await expect(planBack(checkout)).rejects.toThrow(/A run of update is still going/u);
+  writeFileSync(join(checkout, file), apart.replace('node: node-b', 'node: node-a'));
+  expect(await ask(checkout, other)).toEqual(going('run'));
+  expect(store().running()).toHaveLength(1);
+});
+
+test('of a run and a rollback of one procedure asked for at the same time, one starts', async () => {
+  const run = await endServer({ install: 'failed' }, { over: { onFailure: 'stop' }, text: apart });
+  await noRollback(run);
+  const checkout = checkoutOf(apart);
+  await restart(checkout);
+  const { digest } = await planBack(checkout);
+  const request = {
+    from: 'other',
+    inputs: new Map([['version', '2.4.0']]),
+    onFailure: 'stop' as const,
+    procedure: 'update',
+  };
+  const approved = await composeProcedure({ checkout, database }, request);
+  // They share no Node, so nothing but the procedure keeps them apart.
+  const answers = await Promise.all([
+    runner.startRollback({ digest, procedure: 'update' }),
+    runner.start({ ...request, digest: approved.digest }),
+  ]);
+  expect(answers.map(({ outcome }) => outcome).toSorted()).toEqual(['refused', 'started']);
+  expect(store().running()).toHaveLength(1);
 });

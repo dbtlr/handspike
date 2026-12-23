@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 
 import type { NodeIdentity } from '@handspike/api/identity.js';
-import { maxRunBytes, runOperationSchema } from '@handspike/api/run.js';
+import { maxRunBytes, maxRunOperations, runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { operation } from '@handspike/engine/formula/formula.js';
 import type { Operation } from '@handspike/engine/formula/formula.js';
@@ -113,12 +113,22 @@ export function sizeProblem(
   node: NodeIdentity,
   operations: readonly RunOperation[],
 ): string | undefined {
+  if (operations.length > maxRunOperations) {
+    return `${what} is ${String(operations.length)} operations for ${node}, and one run carries at most ${String(maxRunOperations)}`;
+  }
   const bytes = Buffer.byteLength(JSON.stringify(operations));
   const most = maxRunBytes - pushMargin;
   return bytes > most
     ? `${what} is ${String(bytes)} bytes for ${node}, and one run carries at most ${String(most)}`
     : undefined;
 }
+
+/** The same for the downs of a stage. */
+export const rollbackSizeProblem = (
+  stage: string,
+  node: NodeIdentity,
+  operations: readonly RunOperation[],
+): string | undefined => sizeProblem(`the rollback of stage ${stage}`, node, operations);
 
 /** What the activity audit log says of each step a stage's run carries out: never an input value. */
 export const plannedChanges = (steps: readonly ProcedureStepInputs[]): RunChange[] =>

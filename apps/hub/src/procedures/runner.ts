@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 
 import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
+import { canonicalJson } from '@handspike/api/json.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import type { ProcedureStepInputs } from '@handspike/engine/layers/scripts.js';
 import type { ExclusiveLock } from '@handspike/service/exclusive-lock.js';
@@ -9,6 +10,7 @@ import { settleRuns } from '../apply/apply.js';
 import { defaultStopBoundMs, within } from '../apply/finisher.js';
 import { takePushLock } from '../apply/push-lock.js';
 import { agentConnections } from '../database/agent-connections.js';
+import { stepsInPlace } from '../database/attempts.js';
 import { networkDetail, networkHold } from '../database/network-hold.js';
 import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
 import type {
@@ -36,16 +38,18 @@ import {
   networkProblem,
   plannedChanges,
   plannedDowns,
-  sizeProblem,
+  rollbackSizeProblem,
   stageOperations,
 } from './operations.js';
 import { finishWithout, recordRelease, sendPart } from './part.js';
 import type { RolloutReading } from './part.js';
 import { checkStages, composeProcedure, earlierSteps, startChecks, stepDigest } from './plan.js';
 import type { ComposedProcedure } from './plan.js';
-import { oldPackageCapture, startProblems, waitsFor } from './readiness.js';
+import { oldPackageCapture, startProblems, stillGoing, waitsFor } from './readiness.js';
+import { checkRollback, composeRollback, rollbackStartProblems } from './rollback-plan.js';
+import type { ComposedRollback } from './rollback-plan.js';
 import { hasDowns, readDowns, rollbackAfter } from './rollback.js';
-import type { StartAnswer, StartRequest } from './start.js';
+import type { RollbackRequest, StartAnswer, StartRequest } from './start.js';
 
 // Running procedures in the serving Hub. The database says how far each run got, and is written
 // before the Hub acts on it, so this only ever decides the next move from what it reads there: it
@@ -85,6 +89,8 @@ export type ProcedureRunnerSettings = {
 export type ProcedureRunner = {
   /** Starts a run under the approval `digest`, and answers before any of it runs. */
   readonly start: (request: StartRequest) => Promise<StartAnswer>;
+  /** Starts a rollback of the latest attempt under the approval `digest`, and answers the same way. */
+  readonly startRollback: (request: RollbackRequest) => Promise<StartAnswer>;
   /** Goes on with every run a Hub that stopped left going. */
   readonly resume: () => void;
   /** Starts and sends nothing more, and waits a bounded time for the pushes in flight. */
@@ -314,7 +320,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         );
         const operations = downOperations(database, node, steps);
         return {
-          large: sizeProblem(`the rollback of stage ${name}`, node, operations),
+          large: rollbackSizeProblem(name, node, operations),
           listed: [],
           node,
           steps,
@@ -855,6 +861,12 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     inFlight.add(work);
   }
 
+  // The answer to a start while a run or a rollback of the same procedure is still going.
+  function refusedWhileGoing(procedure: string): StartAnswer | undefined {
+    const going = stillGoing(database, procedure);
+    return going === undefined ? undefined : { outcome: 'refused', problems: [going] };
+  }
+
   return {
     resume: () => {
       for (const identity of store.running()) {
@@ -867,6 +879,11 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       }
       if (checkout === undefined) {
         return { outcome: 'no-fleet' };
+      }
+      // Before the plan, which what is still going keeps changing.
+      const going = refusedWhileGoing(request.procedure);
+      if (going !== undefined) {
+        return going;
       }
       let composed: ComposedProcedure;
       try {
@@ -881,8 +898,12 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       if (isStopped()) {
         return { outcome: 'stopping' };
       }
-      // The checks and the record are one step with no wait between them, so of two starts that
-      // share a Node only one passes.
+      // The checks and the record are one step with no wait between them, so of two starts of one
+      // procedure, or that share a Node, only one passes.
+      const since = refusedWhileGoing(request.procedure);
+      if (since !== undefined) {
+        return since;
+      }
       const { mayMiss, nodes: checked } = startChecks(composed);
       const problems = startProblems(context, checked, mayMiss);
       if (problems.length > 0) {
@@ -912,6 +933,52 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         },
         now(),
       );
+      launch(identity);
+      return { outcome: 'started', run: identity };
+    },
+    startRollback: async ({ digest, procedure }) => {
+      if (isStopped()) {
+        return { outcome: 'stopping' };
+      }
+      if (checkout === undefined) {
+        return { outcome: 'no-fleet' };
+      }
+      const going = refusedWhileGoing(procedure);
+      if (going !== undefined) {
+        return going;
+      }
+      let composed: ComposedRollback;
+      try {
+        composed = await composeRollback({ checkout, database }, procedure);
+        if (composed.digest !== digest) {
+          return { outcome: 'plan-changed' };
+        }
+        checkRollback(database, composed);
+      } catch (error) {
+        return { detail: messageOf(error), outcome: 'invalid' };
+      }
+      if (isStopped()) {
+        return { outcome: 'stopping' };
+      }
+      // As for a run, nothing waits between the checks and the record.
+      const since = refusedWhileGoing(procedure);
+      if (since !== undefined) {
+        return since;
+      }
+      // A report can settle a down, or a run can come and go, while the folder is read.
+      const { attempt, inPlace, latest, stages } = composed;
+      if (
+        store.latest(procedure)?.identity !== latest.identity ||
+        canonicalJson(stepsInPlace(database, attempt)) !== canonicalJson(inPlace)
+      ) {
+        return { outcome: 'plan-changed' };
+      }
+      const problems = rollbackStartProblems(context, composed);
+      if (problems.length > 0) {
+        return { outcome: 'refused', problems };
+      }
+      const identity = newProcedureRunIdentity();
+      store.recordRollback({ attempt, digest, identity, stages }, now());
       launch(identity);
       return { outcome: 'started', run: identity };
     },

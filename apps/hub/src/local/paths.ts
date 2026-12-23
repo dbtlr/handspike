@@ -31,8 +31,11 @@ export const localRoute = (work: LocalWork): string => `/nodes/:node/${work}`;
 /** The route that starts a run of the procedure its `procedure` parameter names. */
 export const localProcedureRoute = '/procedures/:procedure/run';
 
-export const localProcedurePath = (procedure: string): string =>
-  localProcedureRoute.replace(':procedure', procedure);
+/** The route that starts a rollback of its latest attempt. */
+export const localRollbackRoute = '/procedures/:procedure/rollback';
+
+export const localProcedurePath = (procedure: string, route: string): string =>
+  route.replace(':procedure', procedure);
 
 /** The path of `work` for `node`. */
 export const localPath = (node: NodeIdentity, work: LocalWork): string => `/nodes/${node}/${work}`;

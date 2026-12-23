@@ -431,6 +431,7 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
         inventory: inventoryRefresher(database, links),
         requests: requests.operator,
         startProcedure: procedures.start,
+        startRollback: procedures.startRollback,
         update: operatorUpdate(database, runner, Package.version),
         verify: recovery.verify,
         version: Package.version,

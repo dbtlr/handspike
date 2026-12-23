@@ -2,10 +2,12 @@ import type { Database } from 'bun:sqlite';
 
 import { EX_DATAERR, EX_TEMPFAIL, FatalError, UsageError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
+import type { z } from 'zod';
 
 import Package from '../../package.json' with { type: 'json' };
 import type {
   procedurePlanCommand,
+  procedureRollbackCommand,
   procedureRunCommand,
   procedureStatusCommand,
 } from '../commands/procedure.js';
@@ -15,6 +17,7 @@ import type { ProcedureRunIdentity, ProcedureRunRecord } from '../database/proce
 import { localHub } from '../local/client.js';
 import { ProcedureRefusedError } from '../procedures/operations.js';
 import { describeProcedurePlan, planProcedure } from '../procedures/plan.js';
+import { describeRollbackPlan, planRollback } from '../procedures/rollback-plan.js';
 import {
   describeRollback,
   describeRollbackStage,
@@ -22,6 +25,7 @@ import {
   rollbackSummary,
 } from '../procedures/rollback-status.js';
 import type { RollbackStatus } from '../procedures/rollback-status.js';
+import type { startAnswerSchema } from '../procedures/start.js';
 import {
   describeCatchUp,
   describeStage,
@@ -34,22 +38,36 @@ import type { ProcedureStatus, ProcedureSummary } from '../procedures/status.js'
 import { databasePathFrom, requiredFleetCheckout } from './serve.js';
 
 // `handspike-hub procedure`: `plan` reads the folder and the database, and changes nothing. `run`
-// hands the approved plan to the serving Hub, which runs it, and follows its record in the
+// and `rollback` hand the approved plan to the serving Hub, which runs it, and follow its record in the
 // database. `status` reads that record.
 
 /** A run, with the rollback that followed it. */
 type WithRollback = ProcedureStatus & { readonly rollback?: RollbackStatus };
 
-/** What `procedure run` writes to stdout. */
-export type ProcedureRunResult =
+/** A start that the serving Hub answered with nothing started. */
+type NotStarted =
   | { readonly outcome: 'plan-changed'; readonly procedure: string }
   | {
       readonly outcome: 'refused';
       readonly procedure: string;
       readonly problems: readonly string[];
-    }
+    };
+
+/** What `procedure run` writes to stdout. */
+export type ProcedureRunResult =
+  | NotStarted
   /** `running` when the command was interrupted while the procedure, or its rollback, goes on. */
   | { readonly outcome: ProcedureStatus['state']; readonly run: WithRollback };
+
+/** What `procedure rollback` writes to stdout. */
+export type ProcedureRollbackResult =
+  | NotStarted
+  /** `running` when the command was interrupted while the rollback goes on. */
+  | {
+      readonly outcome: RollbackStatus['state'];
+      readonly procedure: string;
+      readonly rollback: RollbackStatus;
+    };
 
 /**
  * What `procedure status` writes to stdout: the latest thing every procedure did, or all of the
@@ -67,6 +85,18 @@ export class RepeatedInputError extends UsageError {
   }
 }
 
+/** `procedure plan --rollback` with an option that only a run takes. */
+export class RollbackOptionError extends UsageError {
+  static override readonly code = 'rollback-option';
+
+  constructor(names: readonly string[]) {
+    super(
+      `--rollback takes no ${names.join(' or ')}: a rollback covers the whole attempt, with the input values of its latest run.`,
+    );
+    this.name = 'RollbackOptionError';
+  }
+}
+
 /** The approved plan is not the one the serving Hub makes now, or a Node failed a check. */
 export class ProcedureNotStartedError extends FatalError {
   static override readonly code = 'procedure-not-started';
@@ -78,7 +108,7 @@ export class ProcedureNotStartedError extends FatalError {
   }
 }
 
-/** The procedure started and stopped before its last stage completed. */
+/** The procedure started and stopped before its last stage completed, or its rollback stopped. */
 export class ProcedureStoppedError extends FatalError {
   static override readonly code = 'procedure-stopped';
   static override readonly exitCode = EX_DATAERR;
@@ -122,18 +152,28 @@ export const planForProcedure: ActionHandler<typeof procedurePlanCommand> = asyn
   out,
 }) => {
   const inputs = inputsFrom(options.with);
+  const ofRuns = (['with', 'from', 'on-failure'] as const).filter(
+    (name) => options[name] !== undefined && !(name === 'with' && inputs.size === 0),
+  );
+  if (options.rollback && ofRuns.length > 0) {
+    throw new RollbackOptionError(ofRuns.map((name) => `--${name}`));
+  }
   const checkout = await requiredFleetCheckout(host, options.fleet);
   const database = openExistingDatabase(databasePathFrom(host, options.database));
+  const settings = { checkout, database, version: Package.version };
   try {
-    const plan = await planProcedure(
-      { checkout, database, version: Package.version },
-      {
-        from: options.from,
-        inputs,
-        onFailure: options['on-failure'],
-        procedure: args.procedure,
-      },
-    );
+    if (options.rollback) {
+      const plan = await planRollback(settings, args.procedure);
+      await out.results(plan);
+      await out.info(describeRollbackPlan(plan).join('\n'));
+      return;
+    }
+    const plan = await planProcedure(settings, {
+      from: options.from,
+      inputs,
+      onFailure: options['on-failure'],
+      procedure: args.procedure,
+    });
     await out.results(plan);
     await out.info(describeProcedurePlan(plan).join('\n'));
   } finally {
@@ -191,12 +231,14 @@ async function follow<Status extends Followed>({
 const isEnded = ({ state }: { readonly state: string }): boolean =>
   state === 'completed' || state === 'stopped';
 
-type Out = Parameters<ActionHandler<typeof procedureRunCommand>>[0]['out'];
+type Out = Pick<Parameters<ActionHandler<typeof procedureRunCommand>>[0]['out'], 'info'>;
+
+type Following = { readonly out: Out; readonly signal: AbortSignal };
 
 async function followRun(
   database: Database,
   run: ProcedureRunIdentity,
-  { out, signal }: { readonly out: Out; readonly signal: AbortSignal },
+  { out, signal }: Following,
 ): Promise<WithRollback> {
   const store = procedureStore(database);
   const status = await follow({
@@ -211,18 +253,30 @@ async function followRun(
     return status;
   }
   await out.info('Rolling back.');
-  const followed = await follow({
+  return {
+    ...status,
+    rollback: await followRollback(database, rollback.identity, { out, signal }),
+  };
+}
+
+/** Follows a rollback, and says each stage as it ends. */
+async function followRollback(
+  database: Database,
+  rollback: ProcedureRunIdentity,
+  { out, signal }: Following,
+): Promise<RollbackStatus> {
+  const store = procedureStore(database);
+  return follow({
     // A rollback that ended names what it did not reach too, which is all still in place.
     isOver: (stage, { state }) =>
       isEnded(stage) ||
       stage.state === 'left-in-place' ||
       stage.state === 'delivered' ||
       state !== 'running',
-    read: () => rollbackStatus(database, store.getRollback(rollback.identity)!),
+    read: () => rollbackStatus(database, store.getRollback(rollback)!),
     signal,
     stageEnded: async (stage) => out.info(describeRollbackStage(stage).join('\n')),
   });
-  return { ...status, rollback: followed };
 }
 
 /** How a stopped run ended, for the operator, with its rollback when one followed. */
@@ -234,6 +288,41 @@ function describeStop({ procedure, reason = '', rollback, stages }: WithRollback
   }
   const left = stages.filter(({ state }) => state === 'pending').map(({ name }) => name);
   return `${procedure} stopped. ${reason}${left.length === 0 ? '' : ` Not started: ${left.join(', ')}.`}`;
+}
+
+/**
+ * What the serving Hub started, a run or a rollback. Otherwise writes what `answer` says to stdout and
+ * throws why nothing started, which is `changed` for a digest of another plan.
+ */
+async function startedBy(
+  answer: z.output<typeof startAnswerSchema>,
+  {
+    changed,
+    procedure,
+    what,
+  }: {
+    readonly changed: string;
+    readonly procedure: string;
+    /** What did not start, for the operator. */
+    readonly what: string;
+  },
+  out: { readonly results: (result: NotStarted) => Promise<void> },
+): Promise<ProcedureRunIdentity> {
+  if (answer.outcome === 'started') {
+    return answer.run;
+  }
+  if (answer.outcome === 'invalid') {
+    throw new ProcedureRefusedError(answer.detail);
+  }
+  if (answer.outcome === 'plan-changed') {
+    await out.results({ outcome: 'plan-changed', procedure });
+    throw new ProcedureNotStartedError(changed);
+  }
+  const { problems } = answer;
+  await out.results({ outcome: 'refused', problems, procedure });
+  throw new ProcedureNotStartedError(
+    `${what} did not start, and nothing changed. ${problems.join(' ')}`,
+  );
 }
 
 /**
@@ -257,24 +346,17 @@ export const runProcedure: ActionHandler<typeof procedureRunCommand> = async ({
       inputs: Object.fromEntries(inputs),
       onFailure: options['on-failure'],
     });
-    if (answer.outcome === 'invalid') {
-      throw new ProcedureRefusedError(answer.detail);
-    }
-    if (answer.outcome === 'plan-changed') {
-      await out.results({ outcome: 'plan-changed', procedure });
-      throw new ProcedureNotStartedError(
-        `${procedure} did not start: the digest is not the plan you reviewed for these inputs, this start and this failure choice, or the Fleet configuration changed since. Review a new plan with handspike-hub procedure plan ${procedure}.`,
-      );
-    }
-    if (answer.outcome === 'refused') {
-      const { problems } = answer;
-      await out.results({ outcome: 'refused', problems, procedure });
-      throw new ProcedureNotStartedError(
-        `${procedure} did not start, and nothing changed. ${problems.join(' ')}`,
-      );
-    }
+    const run = await startedBy(
+      answer,
+      {
+        changed: `${procedure} did not start: the digest is not the plan you reviewed for these inputs, this start and this failure choice, or the Fleet configuration changed since. Review a new plan with handspike-hub procedure plan ${procedure}.`,
+        procedure,
+        what: procedure,
+      },
+      out,
+    );
     await out.info(`Started ${procedure}.`);
-    const status = await followRun(database, answer.run, { out, signal });
+    const status = await followRun(database, run, { out, signal });
     const goesOn = status.state === 'running' || status.rollback?.state === 'running';
     await out.results({ outcome: goesOn ? 'running' : status.state, run: status });
     if (goesOn) {
@@ -287,6 +369,47 @@ export const runProcedure: ActionHandler<typeof procedureRunCommand> = async ({
       throw new ProcedureStoppedError(describeStop(status));
     }
     await out.info([`${procedure} completed.`, ...describeCatchUp(status)].join('\n'));
+  } finally {
+    database.close();
+  }
+};
+
+/** Has the serving Hub start the rollback the digest names, and follows it as `runProcedure` does. */
+export const rollBackProcedure: ActionHandler<typeof procedureRollbackCommand> = async ({
+  args: { procedure },
+  host,
+  options: { database: given, digest },
+  out,
+  signal,
+}) => {
+  const databasePath = databasePathFrom(host, given);
+  const database = openExistingDatabase(databasePath);
+  try {
+    const hub = localHub(databasePath, Package.version);
+    const rollback = await startedBy(
+      await hub.startRollback(procedure, { digest }),
+      {
+        changed: `The rollback of ${procedure} did not start: the digest is not the plan the Hub makes now. What is in place, or the Fleet configuration, may have changed since. Review a new plan with handspike-hub procedure plan ${procedure} --rollback.`,
+        procedure,
+        what: `The rollback of ${procedure}`,
+      },
+      out,
+    );
+    await out.info(`Started the rollback of ${procedure}.`);
+    const status = await followRollback(database, rollback, { out, signal });
+    await out.results({ outcome: status.state, procedure, rollback: status });
+    if (status.state === 'running') {
+      await out.info(
+        `Stopped following the rollback of ${procedure}; it goes on. Read it with handspike-hub procedure status ${procedure}.`,
+      );
+      return;
+    }
+    if (status.state === 'stopped') {
+      throw new ProcedureStoppedError(
+        `The rollback of ${procedure} stopped. ${status.reason ?? ''}`,
+      );
+    }
+    await out.info(`${procedure} was rolled back.`);
   } finally {
     database.close();
   }

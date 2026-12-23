@@ -3,7 +3,6 @@ import type { Database } from 'bun:sqlite';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { canonicalJson } from '@handspike/api/json.js';
-import { maxRunOperations } from '@handspike/api/run.js';
 import type { NetworkChecks } from '@handspike/api/run.js';
 import { redactText, redactValue } from '@handspike/engine/capture/redact.js';
 import {
@@ -46,7 +45,7 @@ import {
   sizeProblem,
   stageOperations,
 } from './operations.js';
-import { notReady, startProblems } from './readiness.js';
+import { notReady, startProblems, stillGoing } from './readiness.js';
 import { describeInputs } from './status.js';
 
 // The plan of a procedure run: the stages it covers, the Nodes each selects and each step as its
@@ -102,7 +101,7 @@ export type ComposedProcedure = {
 
 const inputValues = z.record(z.string(), z.string());
 
-const sha256 = (value: unknown): string =>
+export const sha256 = (value: unknown): string =>
   new Bun.CryptoHasher('sha256').update(canonicalJson(value)).digest('hex');
 
 /** Identifies one step, or one down, as its Node receives it, to say later which one changed. */
@@ -286,11 +285,6 @@ function checkStage(
     if (problem !== undefined) {
       throw new ProcedureRefusedError(`${problem}.`);
     }
-    if (steps.length > maxRunOperations) {
-      throw new ProcedureRefusedError(
-        `stage ${name} has ${String(steps.length)} steps, and one run carries at most ${String(maxRunOperations)}.`,
-      );
-    }
     const large = sizeProblem(`stage ${name}`, node, stageOperations(database, node, steps));
     if (large !== undefined) {
       throw new ProcedureRefusedError(`${large}.`);
@@ -298,11 +292,12 @@ function checkStage(
   }
 }
 
-// What a step needs of the Node's sudo rules that the Hub does not know the Node to allow.
-function sudoProblems(
+/** What each step, or its down, needs of the Node's sudo rules that the Hub does not know it to allow. */
+export function sudoProblems(
   database: Database,
   node: NodeIdentity,
   steps: readonly ProcedureStepInputs[],
+  what: 'step' | 'down' = 'step',
 ): string[] {
   if (!steps.some((step) => step.elevation !== undefined || step.passwordlessSudo !== undefined)) {
     return [];
@@ -318,7 +313,7 @@ function sudoProblems(
     return missing === undefined
       ? []
       : [
-          `${node}: step ${step.name} of stage ${step.stage} needs ${missing}. A procedure carries no password, so the step fails if sudo asks for one.`,
+          `${node}: ${what === 'down' ? 'the down of ' : ''}step ${step.name} of stage ${step.stage} needs ${missing}. A procedure carries no password, so the ${what} fails if sudo asks for one.`,
         ];
   });
 }
@@ -433,7 +428,7 @@ export const showDowns = (
     })),
   }));
 
-type PlanSettings = {
+export type PlanSettings = {
   readonly checkout: string;
   readonly database: Database;
   readonly version: string;
@@ -538,6 +533,7 @@ async function viewProcedure(
       );
     }),
   );
+  const going = stillGoing(database, request.procedure);
   return {
     digest: composed.digest,
     from: composed.from,
@@ -559,6 +555,7 @@ async function viewProcedure(
       }),
     })),
     warnings: [
+      ...(going === undefined ? [] : [going]),
       ...startProblems({ database, version }, checked, absent),
       ...away,
       ...each.flatMap(({ node, steps }) => sudoProblems(database, node, steps)),
@@ -651,6 +648,11 @@ const describeInPlace = ({ left, stages }: NonNullable<ProcedurePlan['inPlace']>
       ]),
 ];
 
+export const describeWarnings = (warnings: readonly string[]): string[] =>
+  warnings.length === 0
+    ? []
+    : [`Warnings (${String(warnings.length)}):`, ...warnings.map((warning) => `  ${warning}`)];
+
 /** The plan as lines for a person, the digest last. */
 export function describeProcedurePlan(plan: ProcedurePlan): string[] {
   return [
@@ -666,12 +668,7 @@ export function describeProcedurePlan(plan: ProcedurePlan): string[] {
       ]),
     ]),
     ...(plan.inPlace === undefined ? [] : describeInPlace(plan.inPlace)),
-    ...(plan.warnings.length === 0
-      ? []
-      : [
-          `Warnings (${String(plan.warnings.length)}):`,
-          ...plan.warnings.map((warning) => `  ${warning}`),
-        ]),
+    ...describeWarnings(plan.warnings),
     `Digest: ${plan.digest}`,
   ];
 }

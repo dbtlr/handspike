@@ -8,7 +8,7 @@ import { runPushSchema } from '@handspike/api/run.js';
 import type { RunPush } from '@handspike/api/run.js';
 import { failureAdvice } from '@handspike/engine/formulas/scripts.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { EX_DATAERR, EX_TEMPFAIL, EX_UNAVAILABLE } from '@loomcli/core';
+import { EX_CONFIG, EX_DATAERR, EX_TEMPFAIL, EX_UNAVAILABLE } from '@loomcli/core';
 import { mockProcess } from '@loomcli/testing';
 import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
 
@@ -572,4 +572,141 @@ test('a run since the rollback is the latest thing the procedure did', async () 
   expect((await run(again)).code).toBe(0);
   expect(await listed()).toMatch(/^update-service: completed/u);
   expect((await run(['procedure', 'status', 'update-service'])).result().rollback).toBeUndefined();
+});
+
+/** Runs `update-service` until its step `migrate` stops it, with nothing rolled back. */
+async function interruptedService() {
+  const checkout = serviceCheckout();
+  endings = { migrate: 'interrupted' };
+  await runService(checkout);
+  endings = {};
+  return checkout;
+}
+const planBack = async (checkout: string) =>
+  run(['procedure', 'plan', 'update-service', '--rollback', '--fleet', checkout]);
+const rollBack = async (digest: string) =>
+  run(['procedure', 'rollback', 'update-service', '--digest', digest]);
+
+/** A rollback's plan without its time and digest, which differ each time. */
+const fixed = (text: string) =>
+  text
+    .replace(/stopped \S+Z\./u, 'stopped <time>.')
+    .replace(/Digest: [0-9a-f]+/u, 'Digest: <digest>')
+    .trimEnd();
+
+test('plan --rollback prints the plan as the guide does', async () => {
+  const { code, result, said } = await planBack(await interruptedService());
+  expect(code).toBe(0);
+  expect(fixed(plain(said))).toBe(fixed(guideBlock('update-service: rollback of the attempt')));
+  expect(said).toContain(`Digest: ${String(result().digest)}`);
+  expect(result()).toMatchObject({
+    inputs: { previous: '2.3.1', version: '2.4.0' },
+    latestRun: { state: 'stopped' },
+    procedure: 'update-service',
+  });
+  expect(procedureStore(database).latestRollback('update-service')).toBeUndefined();
+});
+
+test.each([
+  ['--with', 'version=2.4.0'],
+  ['--from', 'server'],
+  ['--on-failure', 'stop'],
+])('plan --rollback takes no %s', async (option, value) => {
+  const argv = ['procedure', 'plan', 'update', '--rollback', option, value];
+  const { code, said } = await run([...argv, '--fleet', procedureCheckout()]);
+  const unknown = await run(['procedure', 'plan', 'update', '--no-such-option']);
+  expect(code).toBe(unknown.code);
+  expect(said).toContain(`--rollback takes no ${option}`);
+});
+
+test('rollback starts the approved plan, prints each stage as it ends, and exits 0', async () => {
+  const checkout = await interruptedService();
+  const { digest } = (await planBack(checkout)).result();
+  const { code, result, said } = await rollBack(digest);
+  expect(code).toBe(0);
+  expect(plain(said).split('\n')).toEqual([
+    'Started the rollback of update-service.',
+    'Stage server: rolled back',
+    '  node-a: rolled back',
+    '    migrate (action): rolled back, down exited 0',
+    '    install: rolled back, down exited 0',
+    'Stage backup: left in place',
+    '  node-a: left in place',
+    '    snapshot (action): left in place, it declares no down',
+    'update-service was rolled back.',
+  ]);
+  expect(result()).toMatchObject({
+    outcome: 'completed',
+    procedure: 'update-service',
+    rollback: { digest, state: 'completed' },
+  });
+  expect(await listed()).toMatch(/^update-service: rolled back, /u);
+  const again = await planBack(checkout);
+  expect(again.code).toBe(EX_DATAERR);
+  expect(again.said).toContain('was rolled back already');
+});
+
+test('rollback exits 65 when it stops, and finishes under a new plan', async () => {
+  const checkout = await interruptedService();
+  endings = { 'down install': 'failed' };
+  const { digest } = (await planBack(checkout)).result();
+  const failed = await rollBack(digest);
+  expect(failed.code).toBe(EX_DATAERR);
+  expect(plain(failed.said)).toContain(
+    'The rollback of update-service stopped. Stage server was not rolled back: the down of install failed on node-a',
+  );
+  expect(failed.result()).toMatchObject({ outcome: 'stopped' });
+  endings = {};
+  const next = (await planBack(checkout)).result();
+  expect(next.stages[0].nodes[0].downs.map(({ name }: { name: string }) => name)).toEqual([
+    'install',
+  ]);
+  expect((await rollBack(next.digest)).code).toBe(0);
+});
+
+test('rollback exits 75 when nothing started, and 65 when there is nothing it can run', async () => {
+  const checkout = await interruptedService();
+  const { digest } = (await planBack(checkout)).result();
+  const before = pushes;
+  const changed = await rollBack('d'.repeat(64));
+  expect(changed.code).toBe(EX_TEMPFAIL);
+  expect(changed.said).toMatch(/did not start: the digest is not the plan.*--rollback/su);
+  expect(changed.result()).toEqual({ outcome: 'plan-changed', procedure: 'update-service' });
+  agents.get(nodeA)!.disconnect();
+  const refused = await rollBack(digest);
+  expect(refused.code).toBe(EX_TEMPFAIL);
+  expect(refused.result()).toMatchObject({
+    outcome: 'refused',
+    problems: [expect.stringContaining('node-a is not Ready')],
+  });
+  const never = await run(['procedure', 'rollback', 'update', '--digest', digest]);
+  expect(never.code).toBe(EX_DATAERR);
+  expect(never.said).toContain('update has not run on this Hub');
+  expect(pushes).toBe(before);
+});
+
+test('rollback needs a digest and a serving Hub with a Fleet configuration', async () => {
+  expect((await run(['procedure', 'rollback', 'update'])).said).toContain('--digest');
+  expect((await rollBack('d'.repeat(64))).code).toBe(EX_UNAVAILABLE);
+  serveLocallyForTest(path, { calls: calls() });
+  expect((await rollBack('d'.repeat(64))).code).toBe(EX_CONFIG);
+});
+
+test('interrupting rollback stops the following only', async () => {
+  const checkout = await interruptedService();
+  endings = { 'down install': 'unended' };
+  const { digest } = (await planBack(checkout)).result();
+  const mock = mockProcess({
+    argv: ['procedure', 'rollback', 'update-service', '--digest', digest],
+    env: { HANDSPIKE_HUB_DATABASE: path },
+  });
+  const ran = hub.run({ process: mock });
+  await expect.poll(() => mock.stderr.text).toContain('Started the rollback');
+  mock.signals.raise('SIGINT');
+  expect(await ran).toBe(130);
+  expect(mock.stderr.text).toContain(
+    'Stopped following the rollback of update-service; it goes on.',
+  );
+  expect(JSON.parse(mock.stdout.text).outcome).toBe('running');
+  expect(procedureStore(database).latestRollback('update-service')?.state).toBe('running');
 });

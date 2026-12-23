@@ -47,6 +47,18 @@ export function notReady(
 }
 
 /**
+ * Says that a run or a rollback of `procedure` is still going, which keeps another from starting, on
+ * whatever Nodes: both would work on the one attempt.
+ */
+export function stillGoing(database: Database, procedure: string): string | undefined {
+  const kind = procedureStore(database).going(procedure);
+  return (
+    kind &&
+    `A ${kind} of ${procedure} is still going. handspike-hub procedure status ${procedure} shows it.`
+  );
+}
+
+/**
  * What each of `nodes` would have a procedure's start refused for, one sentence for each problem. The
  * run can finish without the Nodes of `mayMiss`, so those need not be Ready.
  */
