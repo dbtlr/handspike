@@ -1,9 +1,21 @@
-import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
+import type { Executor } from '../../executor/executor.js';
+import { openRemoteExecutor } from '../../executor/remote/client.js';
+import { memoryChannel } from '../../executor/remote/memory.js';
+import { serveExecutor } from '../../executor/remote/server.js';
 import { operation } from '../../formula/formula.js';
 import { accessAuthorizedKey } from './authorized-key.js';
 import { fileTools, rootedExecutor, runWith } from './fixtures.js';
@@ -53,6 +65,30 @@ test("the account's own keys stay as they are: the key is added after them, with
   expect(result?.detail).toMatch(/backup in /u);
 });
 
+test('the key is added to an existing file over the remote executor, as adoption does it', async () => {
+  const { executor, file, op, root, ssh } = fixture();
+  mkdirSync(ssh, { mode: 0o700 });
+  writeFileSync(file, `${personKey}\n`, { mode: 0o600 });
+  const { channel, server } = memoryChannel();
+  const served = serveExecutor({
+    version: '1.0.0',
+    executor: () => executor,
+    input: server.input,
+    send: server.send,
+  });
+  const session = await openRemoteExecutor(channel, '1.0.0');
+  const [result] = await runWith(session.executor, [op], join(root, 'backups'));
+  const closed = session.close();
+  await served;
+  server.end();
+  await closed;
+  expect(result).toMatchObject({
+    detail: expect.stringContaining('backup in '),
+    status: 'completed',
+  });
+  expect(readFileSync(file, 'utf8')).toBe(`${personKey}\n${hubKey}\n`);
+});
+
 test('a file that already holds the key, among others, holds, and nothing runs or changes', async () => {
   const { executor, file, run, ssh } = fixture();
   mkdirSync(ssh, { mode: 0o755 });
@@ -61,6 +97,50 @@ test('a file that already holds the key, among others, holds, and nothing runs o
   expect(result).toMatchObject({ detail: 'already holds', status: 'completed' });
   expect(executor.calls).toEqual([]);
   expect(readFileSync(file, 'utf8')).toBe(`${personKey}\n  ${hubKey}  \n`);
+});
+
+/** Has a person add a key at the moment the formula hands its change over. */
+function addDuringChange(executor: Executor, file: string, line: string) {
+  const { guardedChange } = executor;
+  executor.guardedChange = async (...args) => {
+    appendFileSync(file, line);
+    await guardedChange(...args);
+  };
+}
+
+test('a key a person adds during the change survives, and the step fails and says so', async () => {
+  const { executor, file, run, ssh } = fixture();
+  mkdirSync(ssh, { mode: 0o700 });
+  writeFileSync(file, `${personKey}\n`, { mode: 0o600 });
+  addDuringChange(executor, file, 'ssh-ed25519 AAAA-phone phone\n');
+  const [result] = await run();
+  expect(result).toMatchObject({
+    detail: expect.stringContaining('authorized_keys changed since the plan'),
+    status: 'failed',
+  });
+  expect(readFileSync(file, 'utf8')).toBe(`${personKey}\nssh-ed25519 AAAA-phone phone\n`);
+});
+
+test('every other byte stays, a byte order mark and carriage returns included', async () => {
+  const { file, run, ssh } = fixture();
+  mkdirSync(ssh, { mode: 0o700 });
+  const before = Buffer.from(`\ufeff# jos\u00e9\r\n${personKey}\r\n`);
+  writeFileSync(file, before, { mode: 0o600 });
+  expect((await run())[0]?.status).toBe('completed');
+  expect(readFileSync(file)).toEqual(Buffer.concat([before, Buffer.from(`${hubKey}\n`)]));
+});
+
+test('a file that is not UTF-8 is an unknown shape, left untouched', async () => {
+  const { file, run, ssh } = fixture();
+  mkdirSync(ssh, { mode: 0o700 });
+  const before = Buffer.from('ssh-ed25519 AAAA jos\u00e9\n', 'latin1');
+  writeFileSync(file, before, { mode: 0o600 });
+  const [result] = await run();
+  expect(result).toMatchObject({
+    detail: expect.stringContaining('not valid UTF-8'),
+    status: 'failed',
+  });
+  expect(readFileSync(file)).toEqual(before);
 });
 
 test('a link or another type at ~/.ssh or the file is an unknown shape, left untouched', async () => {

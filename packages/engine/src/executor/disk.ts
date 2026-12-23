@@ -1,3 +1,4 @@
+import type { Stats } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 
 export const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
@@ -16,6 +17,9 @@ export async function orNull<T>(read: () => Promise<T>): Promise<T | null> {
     throw error;
   }
 }
+
+/** Whether both are one entry on disk, as two hard links to a file are. */
+export const sameEntry = (a: Stats, b: Stats): boolean => a.dev === b.dev && a.ino === b.ino;
 
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 

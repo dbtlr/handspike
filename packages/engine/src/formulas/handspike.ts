@@ -25,8 +25,9 @@ const holds = (inputs: BinaryInputs, found: BinaryFound): boolean =>
 /**
  * handspike's own compiled binary, copied from a build on the Node. A source that is missing or
  * is not the build the plan saw, and anything but a file at the target, is a shape it does not
- * know: it fails, untouched. The copy goes through `writeFile`, which stages beside the target
- * and renames it in, so a failure leaves the old binary whole.
+ * know: it fails, untouched. The copy is a guarded change of the binary the probe found, so a
+ * failure leaves the old binary or the new one whole, and a build put there meanwhile is never
+ * overwritten.
  */
 export const handspikeBinary: Formula<BinaryInputs, BinaryFound> = {
   name: 'handspike.binary',
@@ -83,15 +84,17 @@ export const handspikeBinary: Formula<BinaryInputs, BinaryFound> = {
     holds: (recorded, found) =>
       found.exists && found.sha256 === recorded.sha256 && found.mode === recorded.mode,
   } satisfies Drift<BinaryInputs, BinaryFound, z.infer<typeof binaryRecorded>>,
-  async apply(ctx, inputs) {
+  async apply(ctx, inputs, found) {
     const built = await ctx.executor.readFile(inputs.source);
     if (built === null || sha256(built) !== inputs.sha256) {
       return { ok: false, detail: 'the build changed while it was being installed' };
     }
     // The build that is there is kept: it is what a bad new build is rolled back to.
-    const path = resolvePath(ctx.executor, inputs.path);
-    const backup = await ctx.backup(path);
-    await ctx.executor.writeFile(path, built, inputs.mode);
+    const backup = await ctx.changeWithBackup(
+      inputs.path,
+      found.exists ? { sha256: found.sha256, mode: found.mode } : null,
+      { content: built, mode: inputs.mode },
+    );
     return {
       ok: true,
       detail: `copied ${built.length} bytes${backup === null ? '' : `; backup in ${backup}`}`,

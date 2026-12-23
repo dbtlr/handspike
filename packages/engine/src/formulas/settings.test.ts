@@ -7,12 +7,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import fs from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 
+import { names } from '../executor/exchange.js';
 import type { Executor } from '../executor/executor.js';
 import { scriptedExecutor } from '../executor/scripted.js';
 import { recheckOf, recordOf } from '../formula/drift-testing.js';
@@ -252,15 +252,15 @@ test('a matching concurrent save fails just the keys in the refused write and ke
   const original = '{"theme":"light"}';
   const concurrent = '{"theme":"dark","other":1,"size":4}';
   seed(dir, original);
-  const rename = fs.rename;
-  const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-    if (from === file) {
-      writeFileSync(file, '{"other":2}');
+  // One save lands just before the exchange, and the next just before it is taken back.
+  const saves = ['{"other":2}', concurrent];
+  const { exchange } = names;
+  const spy = vi.spyOn(names, 'exchange').mockImplementation((staged, path) => {
+    const save = path === file ? saves.shift() : undefined;
+    if (save !== undefined) {
+      writeFileSync(file, save);
     }
-    await rename(from, to);
-    if (from === file) {
-      writeFileSync(file, concurrent);
-    }
+    exchange(staged, path);
   });
   onTestFinished(() => spy.mockRestore());
   const theme = set(['theme'], 'dark');

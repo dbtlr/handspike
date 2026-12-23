@@ -267,10 +267,20 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {
-        // The store flushes its key file and trust file as the machine the Hub runs on needs, which
-        // on darwin is a call into libSystem. A host a test stands in must never choose that, so
-        // this one module reads the platform from the process.
-        files: ['apps/hub/src/store/platform.ts'],
+        // The store flushes its key file and trust file, and the executor the files it replaces, as
+        // the machine the process runs on needs, which on darwin is a call into libSystem. A host a
+        // test stands in must never choose that, so these modules read the platform from the process.
+        // The exchange of two names calls the C library of that machine as well.
+        files: [
+          'apps/hub/src/store/platform.ts',
+          'packages/engine/src/executor/exchange.ts',
+          'packages/engine/src/executor/flush.ts',
+        ],
+        rules: { '@loomcli/host-bypass': 'off' },
+      },
+      {
+        // A test program that kills itself in the middle of a guarded change. No Loom host runs it.
+        files: ['packages/engine/src/executor/guarded-kill.ts'],
         rules: { '@loomcli/host-bypass': 'off' },
       },
       {
@@ -313,7 +323,8 @@ export default defineConfig({
         // checks which files stood in the home when the schedule was installed. The recipe moves
         // round trip writes the fleet's extracted recipe and changes files in the home by hand. The
         // recipe removal round trip writes Node-scope uses and reads what the downs left.
-        // Their shared fixture makes the home.
+        // Their shared fixture makes the home. The test of the Agent's start leaves files in a home
+        // as a crash does.
         files: [
           'apps/agent/src/actions/serve.test.ts',
           'apps/agent/src/actions/expect-attempt.test.ts',
@@ -322,6 +333,7 @@ export default defineConfig({
           'apps/agent/src/report/capture.test.ts',
           'apps/agent/src/report/report-round-trip.test.ts',
           'apps/agent/src/report/fleet-answer-round-trip.test.ts',
+          'apps/agent/src/runs/at-start.test.ts',
           'apps/agent/src/runs/run-round-trip.test.ts',
           'apps/agent/src/runs/apply-round-trip.test.ts',
           'apps/agent/src/runs/drift-round-trip.test.ts',

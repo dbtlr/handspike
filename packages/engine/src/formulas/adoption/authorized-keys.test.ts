@@ -1,9 +1,18 @@
-import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
+import type { Executor } from '../../executor/executor.js';
 import { operation } from '../../formula/formula.js';
 import { accessAuthorizedKeys } from './authorized-keys.js';
 import { fileTools, rootedExecutor, runWith } from './fixtures.js';
@@ -65,6 +74,28 @@ test('other keys are replaced whole, backed up first, and loose modes are tighte
   expect(readFileSync(saved.replace('~', join(file, '../..')), 'utf8')).toBe(
     'ssh-rsa AAAA-old old\n',
   );
+});
+
+/** Has a person add a key at the moment the formula hands its change over. */
+function addDuringChange(executor: Executor, file: string, line: string) {
+  const { guardedChange } = executor;
+  executor.guardedChange = async (...args) => {
+    appendFileSync(file, line);
+    await guardedChange(...args);
+  };
+}
+
+test('a key added during the change survives, and the step fails and says so', async () => {
+  const { executor, file, run, ssh } = fixture();
+  mkdirSync(ssh, { mode: 0o700 });
+  writeFileSync(file, 'ssh-rsa AAAA-old old\n', { mode: 0o600 });
+  addDuringChange(executor, file, 'ssh-ed25519 AAAA-phone phone\n');
+  const [result] = await run();
+  expect(result).toMatchObject({
+    detail: expect.stringContaining('authorized_keys changed since the plan'),
+    status: 'failed',
+  });
+  expect(readFileSync(file, 'utf8')).toBe('ssh-rsa AAAA-old old\nssh-ed25519 AAAA-phone phone\n');
 });
 
 test('a link or another type at ~/.ssh or the file is an unknown shape, left untouched', async () => {

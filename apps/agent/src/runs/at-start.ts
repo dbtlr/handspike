@@ -1,5 +1,10 @@
 import type { RunIdentity } from '@handspike/api/identity.js';
+import type { CaptureScope } from '@handspike/api/report.js';
 import { operationPayload, operationPayloadSchema, runPayloadSchema } from '@handspike/api/run.js';
+import { resolvePath } from '@handspike/engine/executor/executor.js';
+import { settleInterruptedChange } from '@handspike/engine/executor/guarded.js';
+import type { KeptThing } from '@handspike/engine/formula/drift.js';
+import { previousKey } from '@handspike/engine/settings/hold.js';
 
 import type { LocalLog } from '../state/log.js';
 import { agentActivity } from './activity.js';
@@ -78,4 +83,41 @@ export function settleRunsAtStart(log: LocalLog, occurredAt: string): readonly R
     runs.push(run);
   }
   return runs;
+}
+
+/**
+ * Puts back each file that a crash left aside in the middle of its removal, before the first
+ * capture reports it missing. It looks at the files and shared settings files in the capture
+ * scope, and at the settings files the Agent still monitors, since a withdrawal edits a file the
+ * scope no longer names. Each one put back is a warning, and so is one it cannot settle, which stays
+ * as it is: the next change at that path refuses for the same reason.
+ */
+export async function restoreInterruptedFiles({
+  home,
+  kept,
+  scope,
+  warn,
+}: {
+  readonly home: string;
+  readonly kept: readonly KeptThing[];
+  readonly scope: CaptureScope | undefined;
+  readonly warn: (message: string) => void;
+}): Promise<void> {
+  const paths = new Set([
+    ...(scope?.files ?? []),
+    ...(scope?.keys ?? []).map((key) => key.path),
+    ...kept.flatMap((row) => previousKey(row)?.path ?? []),
+  ]);
+  for (const path of paths) {
+    try {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- two paths can reach one file through a link.
+      if (await settleInterruptedChange(resolvePath({ home }, path))) {
+        warn(`The Agent put back ${path}, which an interrupted change had moved aside.`);
+      }
+    } catch (error) {
+      warn(
+        `The Agent could not check ${path} for an interrupted change: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
 }

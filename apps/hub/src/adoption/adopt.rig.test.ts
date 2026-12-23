@@ -36,7 +36,7 @@ import type { AdoptionContext } from './adopt.js';
 import type { Declaration } from './declaration.js';
 import { hubAccount } from './declaration.js';
 import { adoptionFormulas } from './formulas.js';
-import { hubKey } from './hub-key.js';
+import { hubKey, hubKeyComment } from './hub-key.js';
 
 // Adoption on each machine of the test rig (ssh/rig.ts), which must run, with HANDSPIKE_RIG=1, in
 // both arrangements: first as the one account the rig's `user` is, with no pattern, then under the
@@ -162,6 +162,10 @@ async function eventually(condition: () => Promise<boolean>, ms: number): Promis
   return false;
 }
 
+/** A key the account's owner authorized before adoption, which adoption must keep. */
+const personKey =
+  'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC person@example.com';
+
 /** A sudoers file that lets the managed account run one command without a password. */
 const passwordlessRule = '/etc/sudoers.d/zz-handspike-test';
 
@@ -218,8 +222,22 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
 
   describe('as one account, with no pattern', () => {
     const { hub, scratch } = arrangement(rig, 'account');
+    const withoutPersonKey = `keys="$HOME/.ssh/authorized_keys"
+if [ -f "$keys" ]; then
+  grep -vxF '${personKey}' "$keys" >"$keys.kept"
+  cat "$keys.kept" >"$keys"
+  rm "$keys.kept"
+fi`;
+    const authorizedKeys = async () => {
+      const read = await asAccount(rig, scratch, 'cat "$HOME/.ssh/authorized_keys"');
+      expect(read.code, read.stderr).toBe(0);
+      return read.stdout.split('\n');
+    };
+    afterAll(async () => {
+      await asAccount(rig, scratch, withoutPersonKey);
+    });
 
-    test('a first adoption cleans the machine of earlier runs', async () => {
+    test('a first adoption cleans the machine of earlier runs, and the account has a key of its own', async () => {
       const cleaned = await onMachine(
         rig,
         scratch,
@@ -227,6 +245,15 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
         `${rigCleanupScript(rig)}\nrm -rf /usr/local/libexec/handspike`,
       );
       expect(cleaned.code, cleaned.stderr).toBe(0);
+      const seeded = await asAccount(
+        rig,
+        scratch,
+        `${withoutPersonKey}
+umask 077
+mkdir -p "$HOME/.ssh" && echo '${personKey}' >>"$HOME/.ssh/authorized_keys"`,
+      );
+      expect(seeded.code, seeded.stderr).toBe(0);
+      expect(await authorizedKeys()).toContain(personKey);
     });
 
     test('the Hub logs in as the account alone, makes no other account, takes no root, and pairs the Agent', async () => {
@@ -240,6 +267,10 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       );
       expect(new Set(record.operations.map((each) => each.account))).toEqual(new Set([rig.user]));
       expect(nodeCredentials(hub.database).pairingHashes(record.node)).toBeDefined();
+      // The Hub's key joined the one the account already had.
+      const keys = await authorizedKeys();
+      expect(keys).toContain(personKey);
+      expect(keys.some((line) => line.endsWith(` ${hubKeyComment}`))).toBe(true);
       // No account of the Hub's, no copy of root's, and the account's sudo is as it was, seen
       // through the account's own copy, which installs nothing of root's.
       expect((await asAccount(rig, scratch, `id ${hubAccount}`)).code).not.toBe(0);

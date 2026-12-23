@@ -37,6 +37,9 @@ export type Hello = z.infer<typeof helloSchema>;
 /** Bytes, as base64 of the standard alphabet with padding. */
 export const bytesSchema = z.strictObject({ base64: z.base64() });
 
+/** Text is sent as a string and written as UTF-8; bytes are sent as base64. */
+const contentSchema = z.union([z.string(), bytesSchema]);
+
 const id = z.number().int().nonnegative();
 const followSchema = z.strictObject({ follow: z.boolean().optional() }).optional();
 
@@ -91,8 +94,7 @@ export const callSchema = z.discriminatedUnion('method', [
     id,
     method: z.literal('writeFile'),
     path: z.string(),
-    /** Text is sent as a string and written as UTF-8; bytes are sent as base64. */
-    content: z.union([z.string(), bytesSchema]),
+    content: contentSchema,
     /** Passed to the local executor as given, as a local caller's mode is. */
     mode: z.number().int().nonnegative(),
   }),
@@ -108,7 +110,7 @@ export const callSchema = z.discriminatedUnion('method', [
       .nullable(),
     next: z
       .union([
-        z.strictObject({ content: z.string(), mode: z.number().int().nonnegative() }),
+        z.strictObject({ content: contentSchema, mode: z.number().int().nonnegative() }),
         z.strictObject({ target: z.string() }),
       ])
       .nullable(),

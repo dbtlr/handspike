@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { sha256 } from '@handspike/engine/capture/files.js';
 import { expect, test } from 'vite-plus/test';
 
 import { hubKey } from '../adoption/hub-key.js';
@@ -108,6 +109,33 @@ test('a newly discovered last-key removal needs a fresh plan, separate approval 
   const result = (await run(approved, true)).servers[0];
   expect(result).toMatchObject({ revoked: [node], status: 'confirmed' });
   expect(readFileSync(file, 'utf8')).toBe('');
+});
+
+const entry = (text: string) => ({ mode: 0o600, sha256: sha256(text) });
+
+test('a key change refused over what a crash left behind names it, and changes nothing', async () => {
+  const { home, run, device } = await scenario();
+  const folder = join(home('extra'), '.ssh');
+  const file = join(folder, 'authorized_keys');
+  const left = join(folder, `.handspike-${sha256('authorized_keys').slice(0, 16)}-abc123`, 'new');
+  mkdirSync(dirname(left), { mode: 0o700, recursive: true });
+  writeFileSync(file, '# current\n', { mode: 0o600 });
+  // A save that a replacement displaced just before it was killed, unlike either entry it knew.
+  writeFileSync(left, '# a save\n', { mode: 0o600 });
+  writeFileSync(
+    join(dirname(left), 'record'),
+    JSON.stringify({ expected: entry('# before\n'), next: entry('# current\n') }),
+  );
+  const planned = (await run()).servers[0]!;
+  expect(planned.status).toBe('planned');
+  const refused = (await run([planned.plan!.digest])).servers[0]!;
+  expect(refused).toMatchObject({
+    detail: expect.stringContaining(left),
+    status: 'unconfirmed',
+  });
+  expect(refused.detail).not.toContain(device);
+  expect(readFileSync(file, 'utf8')).toBe('# current\n');
+  expect(readFileSync(left, 'utf8')).toBe('# a save\n');
 });
 
 test('a device that reappears during the post-change login is not reported as revoked', async () => {

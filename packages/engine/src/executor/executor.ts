@@ -124,11 +124,23 @@ export type Executor = {
    */
   physicalPath(path: string, options?: { follow?: boolean }): Promise<string>;
   /**
-   * Changes only the expected file, link or absence. Never follows the final link. A replacement
-   * can briefly leave the path empty. Creates parents for a new entry. A backup, when requested,
-   * is created from the verified original before displacement. A conflict rejects with ECHANGED
-   * and the recovery path if the displaced entry could not be restored. Both destinations reject
-   * the root, and a new link target must be absolute. Null as the new entry requests removal.
+   * Changes only the expected file, link or absence. Never follows the final link. Creates parents
+   * for a new entry. A backup, when requested, is created from the verified original before
+   * displacement. A conflict rejects with ECHANGED and the recovery path if the displaced entry
+   * could not be restored. Both destinations reject the root, and a new link target must be
+   * absolute. Null as the new entry requests removal.
+   *
+   * A replacement exchanges the new entry with the one at the path in one step, then checks what it
+   * displaced. A volume or system that cannot do that rejects with ENOTSUP, EINVAL or ENOSYS, and
+   * the path keeps its entry.
+   *
+   * Each file it installs, the backup included, is flushed before it gets its name, and each folder
+   * it changes after. So a crash or a power loss during a replacement leaves the old entry or the
+   * new one at the path. Only a removal can leave the path empty with the original aside. The next
+   * change at the path puts that original back, and a creation then rejects with ECHANGED. When a
+   * crash left an entry that is neither the expected nor the new one, or that cannot go back because
+   * something else is at the path, the next change does nothing and rejects with ECHANGED, naming
+   * what was left.
    */
   guardedChange(
     path: string,
@@ -180,7 +192,7 @@ export type Executor = {
 
 /** A link is identified by the hash of its raw target, including any relative parts. */
 export type ExpectedEntry = { sha256: string; mode: number } | { targetHash: string } | null;
-export type NewEntry = { content: string; mode: number } | { target: string } | null;
+export type NewEntry = { content: string | Uint8Array; mode: number } | { target: string } | null;
 
 /** The code survives remote transport so a formula can identify a refused write. */
 export function destinationChanged(path: string, detail = ''): Error {

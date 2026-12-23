@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { sha256 } from '../../capture/files.js';
 import { resolvePath } from '../../executor/executor.js';
 import type { FileInfo } from '../../executor/executor.js';
 import type { Formula, Probed } from '../../formula/formula.js';
@@ -21,7 +22,7 @@ export type AuthorizedKeyInputs = z.infer<typeof keyInputs>;
  */
 export type AuthorizedKeyFound = {
   folder: boolean;
-  file: { text: string; mode: number; holds: boolean } | null;
+  file: { text: string; sha256: string; mode: number; holds: boolean } | null;
 };
 
 const folderPath = '~/.ssh';
@@ -40,9 +41,10 @@ function notA(type: FileInfo['type'], path: string, info: FileInfo): Probed<neve
  * One key among the authorized keys of the account the executor acts as: the line
  * the Hub logs in with on a Node that is one account, whose own keys the file also holds. It holds
  * when a line of `~/.ssh/authorized_keys`, trimmed, is the key. Apply backs the file up and adds the
- * key as a line of its own after the others, keeping every other line and the file's mode; a
- * missing `~/.ssh` is made at mode 0700 and a missing file at mode 0600. A link, or anything but a
- * folder and a file, at either path is a shape it does not know.
+ * key as a line of its own after the others, keeping every other byte and the file's mode; a
+ * missing `~/.ssh` is made at mode 0700 and a missing file at mode 0600. A file that changed since
+ * the probe, as when a person adds a key, fails the step and stays. A link, anything but a folder
+ * and a file at either path, or a file that is not UTF-8 is a shape it does not know.
  *
  * The Hub's own account under the server pattern holds its keys whole instead, with
  * `access.authorized-keys`.
@@ -70,10 +72,25 @@ export const accessAuthorizedKey: Formula<AuthorizedKeyInputs, AuthorizedKeyFoun
     if (file.type !== 'file') {
       return notA('file', filePath, file);
     }
-    const bytes = (await ctx.executor.readFile(path)) ?? new Uint8Array();
-    const text = new TextDecoder().decode(bytes);
+    const bytes = await ctx.executor.readFile(path);
+    if (bytes === null) {
+      return { known: true, found: { folder: true, file: null } };
+    }
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      return {
+        known: false,
+        reason: `${filePath} is not valid UTF-8, so adding a key could change its other lines`,
+        findings: { path: filePath },
+      };
+    }
     const holds = text.split('\n').some((line) => line.trim() === inputs.key.trim());
-    return { known: true, found: { folder: true, file: { text, mode: file.mode & 0o777, holds } } };
+    return {
+      known: true,
+      found: { folder: true, file: { text, sha256: sha256(bytes), mode: file.mode, holds } },
+    };
   },
   check: (_inputs, found) => found.file?.holds === true,
   async apply(ctx, inputs, found) {
@@ -82,13 +99,16 @@ export const accessAuthorizedKey: Formula<AuthorizedKeyInputs, AuthorizedKeyFoun
     if (!found.folder) {
       await mustRun(ctx.executor, 'mkdir', ['-m', '700', folder]);
     }
-    const backup = await ctx.backup(path);
-    const before = found.file?.text ?? '';
+    const { file } = found;
+    const before = file?.text ?? '';
     const separator = before === '' || before.endsWith('\n') ? '' : '\n';
-    await ctx.executor.writeFile(
+    const backup = await ctx.changeWithBackup(
       path,
-      `${before}${separator}${inputs.key}\n`,
-      found.file?.mode ?? 0o600,
+      file && { sha256: file.sha256, mode: file.mode },
+      {
+        content: `${before}${separator}${inputs.key}\n`,
+        mode: file?.mode ?? 0o600,
+      },
     );
     return {
       ok: true,

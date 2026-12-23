@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
+import { sha256 } from '../capture/files.js';
 import { backupDirFor, createBackup } from './backup.js';
 import { scriptedExecutor } from './scripted.js';
 
@@ -107,6 +108,20 @@ test('a folder backed up later skips what the run created in it after finding it
   writeFileSync(join(home, 's/new'), 'new');
   expect(await backup.backup('~/s')).toBe('~/backups/home/s');
   expect(readdirSync(join(home, 'backups/home/s'))).toEqual(['old']);
+});
+
+test('a creation refused because an entry is there leaves the entry to be saved by the next change', async () => {
+  const { home, backup } = setup();
+  const path = join(home, 'settings');
+  writeFileSync(path, 'theirs', { mode: 0o600 });
+  await expect(
+    backup.changeWithBackup(path, null, { content: 'ours', mode: 0o600 }),
+  ).rejects.toMatchObject({ code: 'ECHANGED' });
+  const expected = { sha256: sha256('theirs'), mode: 0o600 };
+  expect(await backup.changeWithBackup(path, expected, { content: 'ours', mode: 0o600 })).toBe(
+    '~/backups/home/settings',
+  );
+  expect(readFileSync(join(home, 'backups/home/settings'), 'utf8')).toBe('theirs');
 });
 
 test('a path under a folder that was absent resolves null', async () => {
