@@ -40,7 +40,8 @@ completes without running its check, and the reason names that producer
 ([Pass a result to another step](fleet-configuration.md#pass-a-result-to-another-step)).
 `failed` means the operation did not complete. A failure may follow a partial
 change. `interrupted` means an outcome was missing when the Agent restarted or
-the Hub learned the log had changed. The reason says when the Hub knows the
+the Hub learned the log had changed, or that a program may still run
+[past its time limit](fleet-configuration.md#what-happens-at-the-limit). The reason says when the Hub knows the
 operation never started. Otherwise check the Node before assuming what changed.
 `skipped` means the operation was never tried. A start with no outcome yet may
 still be waiting for the next report.

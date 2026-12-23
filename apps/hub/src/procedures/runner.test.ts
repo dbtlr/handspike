@@ -463,7 +463,7 @@ test('an Agent that restarted during an action leaves its outcome unknown, and n
   await reached(1);
   finish(nodeA, ['completed', 'interrupted']);
   expect((await ended(run)).reason).toMatch(
-    /node-a.*restarted.*action migrate.*unknown.*Check node-a/u,
+    /outcome of action migrate on node-a is unknown: stopped\. Nothing runs it again\. Check node-a/u,
   );
   expect(pushes).toHaveLength(1);
 });
@@ -476,7 +476,65 @@ test('an Agent that restarted during a checked step says that its check tells on
   const run = started(await start(checkout));
   await reached(1);
   finish(nodeA, ['interrupted']);
-  expect((await ended(run)).reason).toMatch(/node-a.*restarted.*step install.*its check/u);
+  expect((await ended(run)).reason).toMatch(
+    /outcome of step install on node-a is unknown: stopped\. Check node-a.*its check/u,
+  );
+});
+
+test('a stage does not start over an outcome that another run left unknown since the approval', async () => {
+  addNode(nodeA);
+  addNode(nodeB);
+  const checkout = procedureCheckout();
+  serve(checkout);
+  const run = started(await start(checkout));
+  await reached(1);
+  // An ordinary run of a Node of the next stage, which its Agent cannot tell the end of.
+  const other = newRunIdentity();
+  const operation = 'scripts.step:tool';
+  const { log, report } = agents.get(nodeB)!;
+  runStore(database).recordPending(
+    nodeB,
+    other,
+    log,
+    [
+      {
+        attended: false,
+        barrier: false,
+        formula: 'scripts.step',
+        formulaVersion: 2,
+        id: operation,
+        inputs: {},
+        requires: [],
+      },
+    ],
+    now(),
+  );
+  report({
+    extra: [
+      { kind: 'run', payload: { event: 'accepted', operations: [operation], run: other } },
+      entry({ operation, run: other, status: 'working' }),
+    ],
+  });
+  report({
+    extra: [
+      entry({
+        detail: 'it may still run',
+        interrupted: true,
+        operation,
+        run: other,
+        status: 'failed',
+      }),
+      { kind: 'run', payload: { event: 'ended', run: other } },
+    ],
+  });
+  finish(nodeA);
+  expect((await ended(run)).reason).toBe(
+    `Stage clients did not start. node-b has an unknown outcome, of ${operation} in run ${other}. Check node-b before you start again.`,
+  );
+  expect(pushes).toHaveLength(1);
+  // The operator who starts it again knows.
+  started(await start(checkout, { from: 'clients' }));
+  await reached(2);
 });
 
 test('a folder that no longer matches the approval stops the procedure before the stage, and says what changed', async () => {

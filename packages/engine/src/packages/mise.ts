@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { homeRelative } from '../capture/home.js';
+import { unknownAtLimit } from '../executor/bounded.js';
 import type { Executor } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
 import type { MiseItem, MiseObservation, PackageUpdate } from './schema.js';
@@ -258,7 +259,7 @@ const outdatedList = z.record(z.string(), z.object({ current: z.string().nullabl
 
 async function change(executor: Executor, install: MiseInstall, mode: Mode, args: string[]) {
   const command = `mise ${args.join(' ')}`;
-  const ran = await run(executor, install, mode, args);
+  const ran = await unknownAtLimit(run(executor, install, mode, args));
   if (ran === undefined) {
     return { ok: false, detail: `${command} could not start` };
   }

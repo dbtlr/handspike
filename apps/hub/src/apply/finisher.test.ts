@@ -15,8 +15,10 @@ import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
+import { recordMissed } from '../rollouts/missed.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
+import { applyPlan } from './apply.js';
 import { applyFinisher } from './finisher.js';
 import { at, nodeACheckout, nodeReporter } from './fixture.js';
 import { planNode } from './plan.js';
@@ -32,6 +34,8 @@ let database: Database;
 let locks = '';
 let pushes = 0;
 let withdrawals = 0;
+// Whether the fake Agent answers at all.
+let answers = true;
 // What the fake Agent answers a push with; a withdrawal waits for `gate`, then answers `withdrawal`.
 let pushAnswer: 'accept' | 'refuse' = 'accept';
 let withdrawal: 'accepted' | 'withdrawn' = 'withdrawn';
@@ -48,6 +52,7 @@ beforeEach(() => {
   locks = join(directory, 'push');
   pushes = 0;
   withdrawals = 0;
+  answers = true;
   pushAnswer = 'accept';
   withdrawal = 'withdrawn';
   gate = Promise.resolve();
@@ -69,6 +74,9 @@ afterEach(() => {
 const connections = () =>
   scriptedCalls({
     answer: async ({ body, name }) => {
+      if (!answers) {
+        return { kind: 'no-answer', reason: 'timeout' };
+      }
       const { run } = body as { run: string };
       if (name === 'withdraw') {
         withdrawals += 1;
@@ -101,6 +109,33 @@ const connections = () =>
     version,
   });
 
+const pusher = () =>
+  runPusher({
+    calls: connections(),
+    database,
+    now: () => clock,
+    sleep: async () => {},
+    version,
+  });
+
+/** An operator plans and applies, and the push does not reach the Agent. Gives why. */
+async function operatorApplies(checkout: string) {
+  const context = {
+    checkout,
+    database,
+    now: () => clock,
+    pushLocks: locks,
+    pusher: pusher(),
+    version,
+  };
+  const planned = await planNode(context, nodeA, 'operator');
+  if (planned.kind === 'refused') {
+    throw new Error(planned.refusal.kind);
+  }
+  const result = await applyPlan(context, planned.plan);
+  return result.kind === 'not-pushed' ? result.refusal.kind : result.kind;
+}
+
 const finisher = (
   checkout: string,
   formulas?: ReadonlyMap<string, Formula>,
@@ -111,13 +146,7 @@ const finisher = (
     database,
     now: () => clock,
     pushLocks: locks,
-    pusher: runPusher({
-      calls: connections(),
-      database,
-      now: () => clock,
-      sleep: async () => {},
-      version,
-    }),
+    pusher: pusher(),
     version,
     warn: (message) => warnings.push(message),
     ...(formulas === undefined ? {} : { formulas }),
@@ -149,12 +178,19 @@ const operation: RunOperation = {
   requires: [],
 };
 
+const script = { ...operation, formula: 'scripts.step', id: 'scripts.step:setup' };
+
 // A run of the Node that the Agent accepted, and whose end the Hub recorded at `endedAt`, with its
 // one operation in `status`.
-function endedRun(status: 'completed' | 'failed' | 'skipped', endedAt = at(4)): RunIdentity {
+function endedRun(
+  status: 'completed' | 'failed' | 'skipped',
+  endedAt = at(4),
+  unknown = false,
+  sent = operation,
+): RunIdentity {
   const run = newRunIdentity();
   const runs = runStore(database);
-  runs.recordPending(nodeA, run, reporter.log, [operation], at(2));
+  runs.recordPending(nodeA, run, reporter.log, [sent], at(2));
   runs.recordAccepted(
     nodeA,
     run,
@@ -163,8 +199,10 @@ function endedRun(status: 'completed' | 'failed' | 'skipped', endedAt = at(4)): 
     at(3),
   );
   database
-    .query("UPDATE run_operation SET status = ?, detail = 'done', status_at = ? WHERE run = ?")
-    .run(status, endedAt, run);
+    .query(
+      "UPDATE run_operation SET status = ?, detail = 'done', outcome_unknown = ?, status_at = ? WHERE run = ?",
+    )
+    .run(status, unknown ? 1 : 0, endedAt, run);
   database.query('UPDATE run SET ended_at = ? WHERE identity = ?').run(endedAt, run);
   return run;
 }
@@ -380,6 +418,71 @@ test('the end of a run the Hub carries out itself starts the wait too', async ()
   database.query('UPDATE hub_run SET ended_at = ? WHERE identity = ?').run(at(5), run);
   await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
   expect(pushes).toBe(0);
+});
+
+test('after a script that may still go on, no report pushes until an operator applies again', async () => {
+  markBehind();
+  const run = endedRun('failed', at(4), true, script);
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
+  clock = at(4 + 10 * halfInterval);
+  await f.afterReport(nodeA, reportOf());
+  await f.afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  expect(behind()).toMatchObject({
+    detail: `The outcome of scripts.step:setup in run ${run} is unknown, so the Hub pushes nothing by itself. Check the Node, then apply again.`,
+    reason: 'incomplete',
+    run,
+  });
+  // A rollout stage that the Node missed is no operator's apply.
+  const stage = { procedure: 'update', stage: 'clients' };
+  recordMissed(database, nodeA, stage, 'unreached', clock);
+  await f.afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  // The operator applied since, and only that push never reached the Agent.
+  const unanswered = newRunIdentity();
+  behindStore(database).mark(nodeA, 'unreached', 'The Agent did not answer.', unanswered, clock);
+  await f.afterReport(nodeA, reportOf());
+  expect(pushes).toBe(1);
+});
+
+test('an apply after an unknown outcome that waited for the Agent’s update is delivered at a later report', async () => {
+  endedRun('failed', at(4), true, script);
+  reporter.report({ version: '0.3.9' });
+  clock = at(5 + halfInterval);
+  const checkout = nodeACheckout({ '.zshrc': 'a\n' });
+  expect(await operatorApplies(checkout)).toBe('not-at-hub-version');
+  await finisher(checkout).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(1);
+});
+
+test('an apply after an unknown outcome that waited for an unanswered push is delivered at a later report', async () => {
+  endedRun('failed', at(4), true, script);
+  clock = at(5 + halfInterval);
+  const checkout = nodeACheckout({ '.zshrc': 'a\n' });
+  answers = false;
+  expect(await operatorApplies(checkout)).toBe('no-answer');
+  expect(await operatorApplies(checkout)).toBe('unanswered-run');
+  answers = true;
+  pushes = 0;
+  await finisher(checkout).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(1);
+});
+
+test('an apply refused before an unknown outcome does not release what the outcome holds', async () => {
+  behindStore(database).mark(nodeA, 'not-at-hub-version', 'Behind.', undefined, at(3));
+  endedRun('failed', at(4), true, script);
+  clock = at(5 + halfInterval);
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  expect(behind()?.detail).toContain('Check the Node, then apply again.');
+});
+
+test('a file that an Agent restart cut off is finished at a later report', async () => {
+  markBehind();
+  endedRun('failed', at(4), true);
+  clock = at(4 + 10 * halfInterval);
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(1);
 });
 
 test('the report that loses a run pushes nothing, and the wait applies', async () => {

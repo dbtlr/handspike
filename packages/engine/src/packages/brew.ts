@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { unknownAtLimit } from '../executor/bounded.js';
 import type { Executor, RunOptions } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
 import { packageKey } from './schema.js';
@@ -266,7 +267,9 @@ const verbs = {
 
 async function change(executor: Executor, install: BrewInstall, args: string[]): Promise<Changed> {
   const command = `brew ${args.join(' ')}`;
-  const ran = await executor.run(install.launcher, args, { env: exact, timeoutMs: changeTimeout });
+  const ran = await unknownAtLimit(
+    executor.run(install.launcher, args, { env: exact, timeoutMs: changeTimeout }),
+  );
   if (ran === undefined) {
     return { ok: false, detail: `${command} could not start` };
   }

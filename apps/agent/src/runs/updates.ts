@@ -10,6 +10,9 @@ import type { LocalLog } from '../state/log.js';
 import { agentActivity } from './activity.js';
 import type { RunQueueOptions } from './queue.js';
 
+const unsettledHold =
+  'The outcome of the last change of this package is unknown. Check the Node, then apply again.';
+
 type Options = Pick<RunQueueOptions, 'clock' | 'formulas' | 'backupDir' | 'executor'> & {
   kept: Pick<KeptStore, 'all' | 'apply' | 'checked' | 'checkedAt' | 'packageNeeds' | 'packageSudo'>;
   log: LocalLog;
@@ -76,8 +79,12 @@ export async function checkPackages({
     if (offer.status === 'unknown') {
       continue;
     }
-    activity.observeHold(subject, offer.status === 'held' ? offer : null, now());
-    if (offer.status !== 'eligible') {
+    // The last attempt may still be at work, so no other starts beside it. An operator's apply settles
+    // it, and an item that is no longer eligible needs no attempt.
+    const unsettled = offer.status === 'eligible' && activity.outcomeUnknown(subject);
+    const held = offer.status === 'held' ? offer : null;
+    activity.observeHold(subject, unsettled ? { ...offer, reason: unsettledHold } : held, now());
+    if (offer.status !== 'eligible' || unsettled) {
       continue;
     }
     const attempt = activity.begin(
@@ -95,6 +102,10 @@ export async function checkPackages({
         { event: 'completed', reason: 'verified package upgrade', ...(to && { to }) },
         now(),
       );
+    } else if ('outcomeUnknown' in result) {
+      activity.finish(attempt, { event: 'interrupted', reason: result.reason }, now());
+      // The upgrade may still run, so no other starts beside it.
+      return;
     } else {
       activity.finish(attempt, { event: 'failed', reason: result.reason }, now());
       if (result.reason === authorizationHold) {

@@ -42,6 +42,13 @@ the immediate push. If the Node is away during an apply, the Hub remembers
 that it is behind.
 Both the Node and the folder can change while it sleeps.
 
+A run can leave work that may still go on, such as a script that outlived the
+Agent. Its outcome is unknown, and the Hub starts no catch-up for the Node until
+an operator applies again. A stage that the Node missed is no such apply. A cut-off
+file, link, setting or step move holds nothing, so catch-up looks at it and
+finishes it.
+[Unknown outcomes](../apps/hub/src/apply/finisher.test.ts)
+
 On a later report the Hub plans again from the current folder and fresh
 observations. **Later edits to routine work can reach a behind Node without
 another apply.** An edit to a declaration that a procedure lists is the
@@ -144,8 +151,14 @@ When trust records disagree, wait for operator confirmation.
 
 An observation can be stale. Check the real target before changing it and
 verify the result, with the same meaning for paths and operations locally
-and over SSH. A check that cannot run leaves the outcome unknown.
-[Formula checks](../packages/engine/src/formula/run.test.ts) · [Shared executor checks](../packages/engine/src/executor/contract-suite.ts)
+and over SSH. A check that cannot run leaves the outcome unknown. So does a
+program that may still run past its time limit. After one in a pushed run, the
+rest of that run is skipped, and the Hub starts no catch-up until an operator
+applies again. The Agent's own work goes on under its own permission: scheduled
+upgrades, installed jobs and drift checks, which change nothing. An upgrade whose
+own outcome is unknown waits for an operator's apply. It does not hold the Hub's
+catch-up.
+[Formula checks](../packages/engine/src/formula/run.test.ts) · [Time limits](../packages/engine/src/formulas/launcher.test.ts) · [Package time limits](../packages/engine/src/packages/time-limit.test.ts) · [Upgrades on hold](../apps/agent/src/runs/updates.test.ts) · [Shared executor checks](../packages/engine/src/executor/contract-suite.ts)
 
 A lost reply can mean the work already ran. Resolve the original push
 before sending a new run. On reconnect, replay reports without repeating

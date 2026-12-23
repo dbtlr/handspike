@@ -263,7 +263,8 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
           ? `The Agent and the CLI report the Hub's version, ${version}.`
           : notAtVersionDetail(versions?.agent, update);
       if (detail !== held.detail) {
-        behind.mark(node, 'not-at-hub-version', detail, undefined, now());
+        // The time stays that of the apply that made the mark: no operator applied since.
+        behind.mark(node, 'not-at-hub-version', detail, undefined, held.recordedAt);
       }
     } finally {
       lock.release();

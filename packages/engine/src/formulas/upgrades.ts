@@ -1,3 +1,4 @@
+import { OutcomeUnknownError } from '../executor/bounded.js';
 import { NeedsSudoError } from '../executor/sudo.js';
 import { keep } from '../formula/drift.js';
 import type { FormulaContext } from '../formula/formula.js';
@@ -232,6 +233,9 @@ export async function upgrade(
     }
     return { ok: false, reason: 'could not verify and keep the upgrade' } as const;
   } catch (error) {
+    if (error instanceof OutcomeUnknownError) {
+      return { ok: false, outcomeUnknown: true, reason: error.message } as const;
+    }
     return {
       ok: false,
       reason: error instanceof NeedsSudoError ? authorizationHold : 'package upgrade failed',

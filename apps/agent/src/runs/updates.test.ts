@@ -1,3 +1,6 @@
+import { newRunIdentity } from '@handspike/api/identity.js';
+import type { JsonValue } from '@handspike/api/json.js';
+import { OutcomeUnknownError } from '@handspike/engine/executor/bounded.js';
 import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
@@ -14,6 +17,8 @@ import { expect, test, onTestFinished } from 'vite-plus/test';
 import { openKeptStore } from '../state/kept.js';
 import { openLocalLog } from '../state/log.js';
 import { makeScratchState } from '../state/scratch-state.js';
+import { agentActivity } from './activity.js';
+import { settleRunsAtStart } from './at-start.js';
 import { checkPackages } from './updates.js';
 
 const platform = process.platform;
@@ -66,11 +71,19 @@ function fixture(apt?: ReturnType<typeof scriptedApt>, formulas = builtInFormula
   };
   onTestFinished(close);
   return {
+    /** Logs a status of the operation on `example` in a run the Hub pushed. */
+    append: (payload: Record<string, JsonValue>) =>
+      log.append({
+        kind: 'operation',
+        occurredAt: now,
+        payload: { operation: 'packages.item:apt:example', run: newRunIdentity(), ...payload },
+      }),
     approve,
     check,
     entries: () => log.readSince(0, 100),
     executor,
     kept: () => kept,
+    log: () => log,
     mise,
     restart: () => {
       close();
@@ -212,6 +225,98 @@ test('full passwordless sudo upgrades apt on schedule, and stops as soon as the 
   apt.state.passwordless = true;
   await check(180);
   expect(apt.state.packages.get('example')?.version).toBe('18.3');
+});
+
+test('a scheduled upgrade that may still run is recorded as interrupted, and no other starts beside it', async () => {
+  const apt = scriptedApt();
+  const { approve, check, entries } = fixture(apt);
+  for (const name of ['example', 'other']) {
+    apt.install(name, '18.1');
+    apt.state.index.set(name, '18.2');
+  }
+  apt.state.passwordless = true;
+  const sudo = apt.programs['/usr/bin/sudo']!;
+  apt.programs['/usr/bin/sudo'] = (args, options) => {
+    if (args.includes('--only-upgrade')) {
+      throw new OutcomeUnknownError();
+    }
+    return sudo(args, options);
+  };
+  approve([aptItem, { ...aptItem, name: 'other' }], 60);
+  await check(60);
+  expect(entries().map(({ payload }) => payload)).toMatchObject([
+    { event: 'started' },
+    { event: 'interrupted', reason: expect.stringContaining('may still run') },
+  ]);
+});
+
+const example = 'packages.item:apt:example';
+
+/** Two packages with an upgrade ready, and an entry for the first that leaves its outcome unknown. */
+function unsettled() {
+  const apt = scriptedApt();
+  const f = fixture(apt);
+  for (const name of ['example', 'other']) {
+    apt.install(name, '18.1');
+    apt.state.index.set(name, '18.2');
+  }
+  apt.state.passwordless = true;
+  f.approve([aptItem, { ...aptItem, name: 'other' }], 60);
+  return {
+    ...f,
+    apt,
+    ofExample: () =>
+      f
+        .entries()
+        .map(({ payload }) => payload as Record<string, unknown>)
+        .filter(({ operation, subject }) => (subject ?? operation) === example),
+    version: (name: string) => apt.state.packages.get(name)?.version,
+  };
+}
+
+test('an upgrade whose outcome is unknown is held across intervals and restarts, and others go on', async () => {
+  const { check, log, ofExample, restart, version } = unsettled();
+  // The Agent stopped during the upgrade.
+  agentActivity(log()).begin(example, { reason: 'scheduled package upgrade' }, now);
+  restart();
+  settleRunsAtStart(log(), now);
+  await check(60);
+  restart();
+  await check(120);
+  expect(version('example')).toBe('18.1');
+  expect(version('other')).toBe('18.2');
+  expect(ofExample()).toMatchObject([
+    { event: 'started' },
+    { event: 'interrupted' },
+    { candidate: '18.2', event: 'held', reason: expect.stringMatching(/unknown.*Check.*apply/u) },
+  ]);
+});
+
+test('a pushed change of unknown outcome holds the upgrade of its package, until one with a known outcome', async () => {
+  const { append, check, ofExample, version } = unsettled();
+  append({ detail: 'It may still run.', interrupted: true, status: 'failed' });
+  append({ detail: 'The run stopped.', status: 'skipped' });
+  await check(60);
+  expect(version('example')).toBe('18.1');
+  expect(ofExample().at(-1)).toMatchObject({ event: 'held' });
+  // The operator applied again, and that change did not take.
+  append({ detail: 'It failed.', status: 'failed' });
+  await check(120);
+  expect(version('example')).toBe('18.2');
+  expect(ofExample().slice(-3)).toMatchObject([
+    { event: 'cleared' },
+    { event: 'started' },
+    { event: 'completed' },
+  ]);
+});
+
+test('an upgrade that landed after its outcome was unknown is no longer held', async () => {
+  const { append, apt, check, ofExample } = unsettled();
+  append({ detail: 'It may still run.', interrupted: true, status: 'failed' });
+  await check(60);
+  apt.install('example', '18.2');
+  await check(120);
+  expect(ofExample().slice(-2)).toMatchObject([{ event: 'held' }, { event: 'cleared' }]);
 });
 
 test('an unavailable candidate, failed refresh or missing item grants nothing, and a failed write keeps the old check', async () => {

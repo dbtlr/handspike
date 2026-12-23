@@ -128,7 +128,7 @@ export function describeDownChange(
 /** Why the work of a stage on one Node, which ended, did not complete. */
 export function describeNodeFailure(
   steps: readonly RecordedStep[],
-  { node, operations, outcome }: Pick<RunRecord, 'node' | 'operations' | 'outcome'>,
+  { node, operations }: Pick<RunRecord, 'node' | 'operations'>,
   hold: NetworkHold | null,
   /**
    * Names the operation at a position, a step by default, and says what follows from an unknown
@@ -149,11 +149,10 @@ export function describeNodeFailure(
     const advice =
       next ??
       (step?.action === true
-        ? `Its outcome is unknown, and nothing runs it again. Check ${node} before you start again`
-        : 'On the next run its check tells whether its work was done');
-    const cause =
-      outcome === 'lost' ? `the Hub lost the log of ${node}` : `the Agent of ${node} restarted`;
-    return `${cause} during ${what}. ${advice}${recovery}`;
+        ? `Nothing runs it again. Check ${node} before you start again`
+        : `Check ${node} before you start again. On the next run its check tells whether its work was done`);
+    const detail = failed.detail?.replace(/\.+$/u, '') ?? 'no detail';
+    return `the outcome of ${what} on ${node} is unknown: ${detail}. ${advice}${recovery}`;
   }
   if (failed?.status === 'failed' && !failed.neverRan) {
     return `${what} failed on ${node}: ${failed.detail ?? 'no detail'}${recovery}`;
@@ -167,17 +166,18 @@ export function listedName(listed: readonly RecordedListed[], id: string): strin
   return listed.find(({ thing }) => things.includes(thing))?.name ?? id;
 }
 
+const rank = ({ outcomeUnknown, status }: RunRecord['operations'][number]) =>
+  outcomeUnknown ? 2 : Number(status === 'failed');
+
 /** Why a rollout stage's part for one Node, which ended, did not complete. */
 export function describePartFailure(
   listed: readonly RecordedListed[],
-  run: Pick<RunRecord, 'node' | 'operations' | 'outcome'>,
+  run: Pick<RunRecord, 'node' | 'operations'>,
   hold: NetworkHold | null,
 ): string {
   // Independent operations go on past a failure, so the first one short of its end may only have
-  // waited for the one that failed.
-  const operations = run.operations.toSorted(
-    (a, b) => Number(b.status === 'failed') - Number(a.status === 'failed'),
-  );
+  // waited for the one that failed. An unknown outcome comes first: the operator must check it.
+  const operations = run.operations.toSorted((a, b) => rank(b) - rank(a));
   return describeNodeFailure([], { ...run, operations }, hold, {
     nameOf: (position) => listedName(listed, operations[position]?.id ?? ''),
   });
@@ -186,10 +186,10 @@ export function describePartFailure(
 /** Why the downs of a stage on one Node, which ended, did not all complete. */
 export const describeDownFailure = (
   downs: readonly RecordedDown[],
-  run: Pick<RunRecord, 'node' | 'operations' | 'outcome'>,
+  run: Pick<RunRecord, 'node' | 'operations'>,
   hold: NetworkHold | null,
 ): string =>
   describeNodeFailure([], run, hold, {
     nameOf: (position) => `the down of ${downs[position]?.name ?? String(position + 1)}`,
-    next: `Its outcome is unknown, and nothing runs it again without a new approval. Check ${run.node} before you roll back again`,
+    next: `Nothing runs it again without a new approval. Check ${run.node} before you roll back again`,
   });

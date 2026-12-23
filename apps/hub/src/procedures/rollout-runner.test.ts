@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
 import { runPushSchema } from '@handspike/api/run.js';
@@ -23,6 +23,7 @@ import { procedureStore, runsToEnd } from '../database/procedures.js';
 import type { ProcedureRunIdentity } from '../database/procedures.js';
 import { releaseStore } from '../database/releases.js';
 import { runStore } from '../database/runs.js';
+import type { RecordedOperation } from '../database/runs.js';
 import { composeNode } from '../fleet-node.js';
 import { failedNetworkChange } from '../network/fixture.js';
 import {
@@ -40,6 +41,7 @@ import {
 } from '../rollouts/fixture.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
+import { describePartFailure } from './describe.js';
 import { connect } from './fixture.js';
 import { composeProcedure, planProcedure } from './plan.js';
 import { procedureRunner } from './runner.js';
@@ -436,6 +438,92 @@ test('the start of a stage that is not the last refuses a Node that is not Ready
   const checkout = clientCheckout({ [update]: notLast });
   serve(checkout);
   await expect(start(checkout)).rejects.toThrow(/node-b is not Ready/u);
+});
+
+const setup = 'scripts.step:setup';
+
+/** A run of `node` with the step `setup`, which works now. Gives what reports its end as unknown. */
+function workingScript(node: NodeIdentity) {
+  const run = newRunIdentity();
+  const script = { formula: 'scripts.step', formulaVersion: 2, id: setup, inputs: {} };
+  const operations = [{ ...script, attended: false, barrier: false, requires: [] }];
+  const { log, report } = agents.get(node)!;
+  runStore(database).recordPending(node, run, log, operations, now());
+  const entry = (payload: Record<string, JsonValue>) => ({
+    kind: 'operation' as const,
+    payload: { ...payload, operation: setup, run },
+  });
+  report(undefined, [
+    { kind: 'run', payload: { event: 'accepted', operations: [setup], run } },
+    entry({ status: 'working' }),
+  ]);
+  return () =>
+    report(undefined, [
+      entry({ detail: 'may still run', interrupted: true, status: 'failed' }),
+      { kind: 'run', payload: { event: 'ended', run } },
+    ]);
+}
+
+const withSetup = () =>
+  clientCheckout({
+    'layers/base/scripts.yaml': 'setup: {check: test -e done, apply: touch done}\n',
+  });
+
+test('a Node that missed the last stage over an unknown outcome is not caught up until an operator applies', async () => {
+  addNodes(nodeA, nodeB);
+  const checkout = withSetup();
+  serve(checkout);
+  workingScript(nodeB)();
+  goAway(nodeB);
+  const run = await start(checkout);
+  await reached(1);
+  finish(nodeA, { '~/tool': 'v1' });
+  expect((await ended(run)).state).toBe('completed');
+  expect(behindStore(database).get(nodeB)?.reason).toBe('unreached');
+  comeBack(nodeB);
+  await checkIn(checkout, nodeB, {});
+  expect(sent(nodeB)).toEqual([]);
+  expect(behindStore(database).get(nodeB)?.detail).toContain(`The outcome of ${setup}`);
+});
+
+test('an outcome that becomes unknown after the approval is not released by the stage that leaves its Node out', async () => {
+  addNodes(nodeA, nodeB);
+  const checkout = withSetup();
+  serve(checkout);
+  refuses.add(nodeB);
+  const run = await start(checkout);
+  await reached(1);
+  await settled();
+  workingScript(nodeB)();
+  await settled();
+  finish(nodeA, { '~/tool': 'v1' });
+  expect((await ended(run)).reason).toContain(`an unknown outcome, of ${setup}`);
+  expect(behindStore(database).get(nodeB)?.reason).toBe('unreached');
+  refuses.clear();
+  await checkIn(checkout, nodeB, {});
+  expect(sent(nodeB)).toEqual([]);
+});
+
+const failed = (id: string, outcomeUnknown: boolean): RecordedOperation => ({
+  attended: false,
+  barrier: false,
+  detail: outcomeUnknown ? 'it may still run' : 'exit 1',
+  formula: id.split(':')[0]!,
+  formulaVersion: 1,
+  id,
+  neverRan: false,
+  outcomeUnknown,
+  requires: [],
+  status: 'failed',
+  statusAt: at(0),
+  statusOccurredAt: undefined,
+});
+
+test('the reason of a stopped stage names an unknown outcome before another failure', () => {
+  const operations = [failed('files.file:~/a', false), failed(setup, true)];
+  expect(describePartFailure([], { node: nodeB, operations }, null)).toMatch(
+    /^the outcome of scripts.step:setup on node-b is unknown: it may still run. Check node-b/u,
+  );
 });
 
 test('the last stage finishes without a Node that is not Ready, which catches up with no other command', async () => {

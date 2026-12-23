@@ -5,6 +5,7 @@ import { reportEntrySchema } from './report.js';
 import {
   maxOperationPayloadBytes,
   maxRunOperations,
+  mayStillRun,
   operationPayload,
   runPushAnswerSchema,
   runPushSchema,
@@ -32,6 +33,15 @@ function operation(id: string, overrides: Record<string, unknown> = {}): Record<
 function push(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return { log, operations: [operation('files.file:~/a')], run, ...overrides };
 }
+
+test.each([
+  ['scripts.step', true],
+  ['packages.item', true],
+  ['files.file', false],
+  ['packages.updates', false],
+])('an operation of %s whose outcome is unknown may still run: %s', (formula, expected) => {
+  expect(mayStillRun({ formula, outcomeUnknown: true })).toBe(expected);
+});
 
 describe('a push', () => {
   test('names the run, the log the Hub holds as current, and its operations', () => {

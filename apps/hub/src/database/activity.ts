@@ -196,7 +196,7 @@ function operationReason(status: OperationPayload, neverRan: boolean) {
         return 'The operation never started before the Agent stopped.';
       }
       if (status.interrupted) {
-        return 'The Agent stopped. The outcome is unknown.';
+        return activityReason(`The outcome is unknown. ${status.detail}`);
       }
       return status.reason ?? activityReason(status.detail);
     }

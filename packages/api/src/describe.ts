@@ -9,6 +9,7 @@ import type {
   RecordedOperation,
   RunRecord,
 } from './requests.js';
+import { mayStillRun } from './run.js';
 
 // The sentences that show a plan, an apply, and a run to a person. The Hub's `node plan` and
 // `node apply` and the CLI's `plan` and `apply` print the same values the same way, so
@@ -393,6 +394,12 @@ export function describeRunEnding(
   if (staged > 0) {
     lines.push(`${String(staged)} operation(s) wait for a stage of a procedure.`);
   }
+  const unknown = record.operations.filter(mayStillRun).map(({ id }) => id);
+  if (unknown.length > 0) {
+    lines.push(
+      `The outcome of ${unknown.join(', ')} is unknown, so the Hub sends no more by itself. Check ${node}, then apply again.`,
+    );
+  }
   if (record.outcome === 'lost') {
     // The operations the loss decided carry its reason, and took their status when the run ended.
     const lost = record.operations.find(
@@ -411,11 +418,13 @@ export function describeRunEnding(
     return { failure: { kind: 'not-completed', message }, lines };
   }
   if (failed > 0 || skipped > 0) {
-    lines.push(
-      record.operations.some((op) => op.attended && op.status !== 'completed')
-        ? `${node} is behind. Attended operations need another operator apply. A later report can resume routine work.`
-        : `${node} is behind. A Hub serving with its Fleet configuration checkout pushes these again at a later report; without one, apply again.`,
-    );
+    if (unknown.length === 0) {
+      lines.push(
+        record.operations.some((op) => op.attended && op.status !== 'completed')
+          ? `${node} is behind. Attended operations need another operator apply. A later report can resume routine work.`
+          : `${node} is behind. A Hub serving with its Fleet configuration checkout pushes these again at a later report; without one, apply again.`,
+      );
+    }
     return {
       failure: {
         kind: 'not-completed',

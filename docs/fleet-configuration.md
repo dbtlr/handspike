@@ -277,7 +277,7 @@ either declaration without running its apply or down.
 | Other | Check failed | Fail | Fail |
 
 Translate command errors explicitly so they cannot be mistaken for 1 or 2.
-A failed launch, signal or timeout fails the step. After a successful apply
+A failed launch, signal or [timeout](#what-happens-at-the-limit) fails the step. After a successful apply
 the check must return 0. After a successful down it must return 1. Absence
 requires a `down` body. As long as the absence declaration remains, each operator
 plan shows the check that the next apply will perform.
@@ -290,6 +290,52 @@ Set `checkTimeoutSeconds` (default 30) and `changeTimeoutSeconds` (default 600)
 to positive whole seconds to change the limits. The change limit applies to
 each apply or down. A check during a drift pass also respects the remaining
 time in the pass. A stalled check must leave later check-ins able to run.
+
+#### What happens at the limit
+
+At the limit, Handspike stops the script and every program it started, and
+the step fails. This holds for a step with `elevation: root` too, also under
+a one-run sudo password: a launcher that runs as root enforces the limit. The
+detail reads `apply timed out at its limit of 600 s, and was stopped`.
+
+Handspike stops the programs it finds in the script's process group or below
+the script in the process tree. It cannot find a program that detached itself
+as a daemon, or one that a service manager started. Such a program goes on.
+
+A step's outcome is **unknown** when Handspike cannot tell that everything it
+found has ended. That happens in these cases:
+
+- **The script runs sudo itself**, as a step with `elevation: sudo` does. The
+  managed account cannot stop a command that runs as root, so a command that
+  is still running at the limit goes on. To have the limit stop it, use
+  `elevation: root`.
+- **Something ended sudo or the launcher early**, such as a signal. To tell
+  this apart, Handspike shows a script's own exit of 128 or more as 125, which
+  is a plain failure.
+- **The Agent stopped during the step.** A script can outlive the Agent. A
+  root script then still ends at its own limit.
+- **The Node has no `/bin/ps`**, or hides other accounts' processes from the
+  managed account.
+
+A package change that reaches its time limit also has an unknown outcome,
+because Homebrew, mise or apt can leave a program running.
+
+After an unknown outcome in a pushed run, the rest of that run is skipped, and
+the Hub starts no catch-up for the Node until an operator applies again. The same
+holds for a package or a schedule change that was cut off. A cut-off file, link,
+setting or step move holds nothing, and a later report finishes it.
+Check the Node first. When nothing of the step still runs, apply again. That
+apply can run the step again.
+
+The Agent's own work goes on:
+
+- **Scheduled upgrades and installed jobs** run under their own permission. An
+  upgrade whose own outcome is unknown [waits for an
+  apply](packages.md#when-an-upgrade-has-an-unknown-outcome). It does not hold the
+  Hub's catch-up.
+- **Drift checks** change nothing and run again at each pass. A check that hangs
+  in sudo can therefore start again beside itself. Use `elevation: root` so that
+  its limit stops it.
 
 ### Choose the account for a step
 

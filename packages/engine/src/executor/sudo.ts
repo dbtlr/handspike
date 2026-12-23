@@ -3,7 +3,8 @@ import { writeFile } from 'node:fs/promises';
 
 import { checkFullPasswordlessSudo } from '../inventory/permissions.js';
 import { askpass, superviseSudo } from './askpass.js';
-import type { Executor } from './executor.js';
+import { OutcomeUnknownError, ProgramTimedOutError } from './bounded.js';
+import type { Executor, RunResult } from './executor.js';
 import { childPath } from './path.js';
 
 /**
@@ -16,9 +17,17 @@ const unconfirmed =
   'needs sudo, and the supplied password could not be confirmed because sudo never asked for it. Check the verifypw option in the sudo rules of the managed account';
 
 export class NeedsSudoError extends Error {
-  constructor(executor?: Pick<Executor, 'sudoUnconfirmed'>) {
-    super(executor?.sudoUnconfirmed ? unconfirmed : 'needs sudo');
+  /** How the program that asked for the password ended, when it did. */
+  readonly result: RunResult | undefined;
+
+  constructor(
+    executor?: Pick<Executor, 'sudoUnconfirmed'>,
+    result?: RunResult,
+    options?: ErrorOptions,
+  ) {
+    super(executor?.sudoUnconfirmed ? unconfirmed : 'needs sudo', options);
     this.name = 'NeedsSudoError';
+    this.result = result;
   }
 }
 
@@ -52,13 +61,13 @@ export function discoveryExecutor(base: Executor): Executor {
             env: { ...options?.env, SUDO_ASKPASS: helper },
           });
         } catch (error) {
-          if (await base.stat(`${helper}.requested`)) {
-            throw new NeedsSudoError(base);
+          if (!(error instanceof OutcomeUnknownError) && (await base.stat(`${helper}.requested`))) {
+            throw new NeedsSudoError(base, undefined, { cause: error });
           }
           throw error;
         }
         if (await base.stat(`${helper}.requested`)) {
-          throw new NeedsSudoError(base);
+          throw new NeedsSudoError(base, result);
         }
         return result;
       } finally {
@@ -138,13 +147,20 @@ export function withSudo(base: Executor, password: string, signal?: AbortSignal)
         if (!result) {
           return undefined;
         }
+        // The supervisor lets go of its program, with this exit, once the authorization ends.
+        if (signal?.aborted && result.code === 125) {
+          throw new OutcomeUnknownError();
+        }
         return {
           ...result,
           stdout: result.stdout.replaceAll(secret, '…'),
           stderr: result.stderr.replaceAll(secret, '…'),
         };
-      } catch {
-        throw new Error('could not run the authorized program');
+      } catch (error) {
+        if (error instanceof OutcomeUnknownError || error instanceof ProgramTimedOutError) {
+          throw error;
+        }
+        throw new Error('could not run the authorized program', { cause: error });
       }
     },
   };

@@ -5,6 +5,7 @@ import type { Report, ReportEntry } from '@handspike/api/report.js';
 import { maxHeldRuns, runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { redactString } from '@handspike/engine/capture/redact.js';
+import { OutcomeUnknownError } from '@handspike/engine/executor/bounded.js';
 import { createLocalExecutor } from '@handspike/engine/executor/local.js';
 import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
 import { withSudo } from '@handspike/engine/executor/sudo.js';
@@ -472,6 +473,38 @@ test('an ended operation says whether its apply started, which a check that hold
     ['test.checked:broken', 'failed', undefined],
     ['test.checked:still-fails', 'failed', true],
   ]);
+});
+
+test('an operation that a program may still carry out is reported as interrupted, and nothing starts after it', async () => {
+  const { formula } = stepFormula(fakeHub());
+  const escaped: Formula<{ name: string }, boolean> = {
+    ...formula,
+    apply: async () => {
+      throw new OutcomeUnknownError('it may still run');
+    },
+    name: 'test.escaped',
+  };
+  const { loop: running, queue: runs, steps } = start({ formulas: [escaped] });
+  const run = newRunIdentity();
+  push(running, runs, run, [
+    { ...step('x'), formula: 'test.escaped', id: 'test.escaped:x' },
+    step('after'),
+  ]);
+  await runs.idle();
+  expect(
+    running
+      .log()
+      .runEntries(run)
+      .map(({ payload }) => payload),
+  ).toContainEqual({
+    applyStarted: true,
+    detail: 'it may still run',
+    interrupted: true,
+    operation: 'test.escaped:x',
+    run,
+    status: 'failed',
+  });
+  expect(steps.applied).toEqual([]);
 });
 
 test('a run the Hub ended before the Agent began it starts nothing', async () => {

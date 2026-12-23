@@ -120,6 +120,8 @@ type SentNode = Pick<RecordedNodes[number], 'listed' | 'missed' | 'node' | 'part
 type Stage = {
   readonly identity: ProcedureRunIdentity;
   readonly procedure: string;
+  /** When the operator gave the approval it is sent under. */
+  readonly approvedAt: string;
   readonly index: number;
   readonly name: string;
   /** Whether it is a rollout stage with none after it, which goes on without a Node that is away. */
@@ -332,10 +334,11 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
   }
 
   const stageOfRun = (record: ProcedureRunRecord, index: number): Stage => {
-    const { identity, procedure, stages } = record;
+    const { identity, procedure, stages, startedAt } = record;
     const { name, nodes, rollout = false } = stages[index]!;
     const recorded = new Map(nodes.map((each) => [each.node, each]));
     return {
+      approvedAt: startedAt,
       describeFailure: (node, run) => {
         const { listed, steps } = recorded.get(node)!;
         const hold = networkHold(database, node);
@@ -360,6 +363,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     const { name, nodes } = stages[index]!;
     const downs = new Map(nodes.map((each) => [each.node, each.downs]));
     return {
+      approvedAt: (store.approvedBy(identity) ?? record).startedAt,
       describeFailure: (node, run) =>
         describeDownFailure(downs.get(node)!, run, networkHold(database, node)),
       failed: `Stage ${name} was not rolled back`,
@@ -380,11 +384,16 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
   };
 
   // Why `node` can never be sent the stage, so that waiting for it would serve nothing.
-  function cannotSend({ listed, node, steps }: NodeWork, stage: string) {
+  function cannotSend({ listed, node, steps }: NodeWork, { approvedAt, name: stage }: Stage) {
     const hold = networkHold(database, node);
     // The hold of a change still at work ends with its run, which the stage waits for.
     if (hold !== null && hold.run !== runs.inProgress(node)?.run) {
       return `${node} has a network recovery hold. ${networkDetail(hold)}`;
+    }
+    // The operator who approved the stage could not have known of it.
+    const unknown = runs.unknownOutcome(node);
+    if (unknown !== undefined && Date.parse(unknown.endedAt) >= Date.parse(approvedAt)) {
+      return `${node} has an unknown outcome, of ${unknown.operation} in run ${unknown.run}. Check ${node} before you start again`;
     }
     return (
       networkProblem(database, node, steps) ?? listedNetworkProblem(database, node, stage, listed)
@@ -540,7 +549,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
   // Opens a stage: compares, waits, and sends it to all of its Nodes. Until the stage is recorded as
   // running, none of it has reached any Node.
   async function open(stage: Stage): Promise<Move> {
-    const { identity, index, last, name } = stage;
+    const { identity, index, last } = stage;
     store.advance(identity, index, 'waiting');
     const notStarted = (reason: string) => stopFor(`${stage.notStarted}. ${sentence(reason)}`);
     const read = await stage.read();
@@ -557,7 +566,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     };
     while (!isStopped()) {
       const time = elapsed();
-      const [never] = read.nodes.flatMap((each) => cannotSend(each, name) ?? []);
+      const [never] = read.nodes.flatMap((each) => cannotSend(each, stage) ?? []);
       if (never !== undefined) {
         return notStarted(never);
       }
@@ -649,7 +658,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       }
       const read = reading;
       const planned = { ...read, nodes: read.nodes.filter((each) => each.node === node) };
-      const never = planned.nodes.flatMap((each) => cannotSend(each, name) ?? [])[0];
+      const never = planned.nodes.flatMap((each) => cannotSend(each, stage) ?? [])[0];
       if (never !== undefined) {
         unsendable.set(node, never);
         return;

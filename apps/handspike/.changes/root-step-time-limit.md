@@ -1,0 +1,5 @@
+- Fix a script or procedure step with `elevation: root` that ran on past its time limit. The limit now stops it with every program it started, also under a one-run sudo password.
+- Change what follows a step that may still run, such as a command that a step started through sudo and that outlives the limit, or a step whose launcher was killed: its outcome is unknown, the rest of the run is skipped, no rollback starts, and `handspike apply` says to check the Node and apply again. The Hub starts no catch-up for the Node until then, also after an Agent's restart cut a script, a package or a scheduled job short. A file, a link, a setting or a step move that was cut short is still finished at a later report.
+- Change a Homebrew, mise or apt change that reaches its time limit: its outcome is unknown, because a program it started may still run.
+- Change a scheduled package upgrade whose outcome is unknown: the Agent holds it and says why in the activity log, and does not start it again until an operator applies.
+- Change a script's own exit of 128 or more to show as 125, so that it is never taken for a launcher that a signal ended.

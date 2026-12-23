@@ -8,6 +8,7 @@ import type { ActivityPayload } from '@handspike/api/activity.js';
 import type { LogIdentity } from '@handspike/api/identity.js';
 import type { JsonValue } from '@handspike/api/json.js';
 import { canonicalJson } from '@handspike/api/json.js';
+import { operationPayloadSchema } from '@handspike/api/run.js';
 import { redactText } from '@handspike/engine/capture/redact.js';
 
 import type { LocalLog } from '../state/log.js';
@@ -77,6 +78,16 @@ export function agentActivity(log: LocalLog) {
     );
   }
 
+  /** Whether the last attempt at `item`, here or in a pushed run, ended with its outcome unknown. */
+  function outcomeUnknown(item: string): boolean {
+    const last = log.lastOutcome(redactText(item));
+    if (last?.kind === 'operation') {
+      const payload = operationPayloadSchema.safeParse(last.payload).data;
+      return payload?.status === 'failed' && payload.interrupted === true;
+    }
+    return activityPayloadSchema.safeParse(last?.payload).data?.event === 'interrupted';
+  }
+
   /** A caller resolving a specific hold cannot clear a different, still active reason. */
   function observeHold(
     item: string,
@@ -103,5 +114,5 @@ export function agentActivity(log: LocalLog) {
     }
   }
 
-  return { begin, finish, observeHold };
+  return { begin, finish, observeHold, outcomeUnknown };
 }

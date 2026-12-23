@@ -40,6 +40,18 @@ const dynamic = (file: string) => ({
   check: `test -f ${file}`,
 });
 
+// Each part of it leaves a file, `mark` and its own name, once it has run for longer than the limit.
+const slow = (mark: string) => ({
+  apply: `(sleep 6; touch ${mark}-group) &
+    /usr/bin/perl -e 'use POSIX; fork and wait and exit; setsid(); sleep 6; open F, ">", "${mark}-session"' &
+    touch ${mark}-started
+    sleep 6
+    touch ${mark}-end`,
+  changeTimeoutSeconds: 2,
+  check: `test -f ${mark}-end`,
+  elevation: 'root',
+});
+
 function success(result: CommandResult) {
   expect(result.code, result.stderr).toBe(0);
   return result.stdout;
@@ -93,18 +105,20 @@ for (const kind of ['linux', 'macos'] as const) {
       const linux = kind === 'linux';
       const home = linux ? '/home/hspermission' : '/Users/hspermission';
       const policy = async (
-        allowed: boolean | 'everything',
+        allowed: boolean | 'everything' | 'with-password',
         defaults = 'listpw=never, verifypw=always',
       ) => {
-        const rules =
-          allowed === 'everything'
-            ? // The defaults and the order an operator gets by adding one line for the account.
-              [`${name} ALL=(ALL) ALL`, `${name} ALL=(ALL) NOPASSWD: ALL`]
-            : [
-                `Defaults:${name} ${defaults}`,
-                `${name} ALL=(root) PASSWD: /usr/bin/id -u`,
-                ...(allowed ? [`${name} ALL=(root) NOPASSWD: ${touch} ${marker}`] : []),
-              ];
+        const everything = `${name} ALL=(ALL) ALL`;
+        const rules = {
+          // The defaults and the order an operator gets by adding one line for the account.
+          everything: [everything, `${name} ALL=(ALL) NOPASSWD: ALL`],
+          listed: [
+            `Defaults:${name} ${defaults}`,
+            `${name} ALL=(root) PASSWD: /usr/bin/id -u`,
+            ...(allowed === true ? [`${name} ALL=(root) NOPASSWD: ${touch} ${marker}`] : []),
+          ],
+          'with-password': [everything],
+        }[typeof allowed === 'string' ? allowed : 'listed'];
         await root(`umask 077
           printf '%s\\n' ${rules.map(shellWord).join(' ')} > /etc/sudoers.d/handspike-permissions.tmp
           chmod 440 /etc/sudoers.d/handspike-permissions.tmp
@@ -379,6 +393,63 @@ for (const kind of ['linux', 'macos'] as const) {
         declare({ ...elevated, second });
         expect((await apply(true)).code).toBe(0);
         success(await guest.run(`test -f ${placed}2`));
+
+        // A root step past its limit is stopped with everything it started, whatever its session.
+        const later = '/var/handspike-permissions/later';
+        const stoppedAtLimit = [
+          {
+            detail: expect.stringMatching(/apply timed out at its limit of 2 s, and was stopped/u),
+            outcomeUnknown: false,
+            status: 'failed',
+          },
+        ];
+        const onlyStarted = async (mark: string) => {
+          // Longer than anything the step started would take.
+          await Bun.sleep(8000);
+          success(
+            await guest.run(
+              `test -f ${mark}-started && test ! -e ${mark}-group && test ! -e ${mark}-session && test ! -e ${mark}-end`,
+            ),
+          );
+        };
+        declare({ ...elevated, second, slow: slow(later) });
+        expect((await apply()).operations).toMatchObject(stoppedAtLimit);
+        await onlyStarted(later);
+        await policy('with-password');
+        await refresh();
+        declare({ ...elevated, second, slow: slow(`${later}-asked`) });
+        // An authorized run checks the earlier root steps again, so it holds more than the slow one.
+        const authorized = (await apply(true)).operations;
+        expect(authorized.filter(({ id }) => id === 'scripts.step:slow')).toMatchObject(
+          stoppedAtLimit,
+        );
+        await onlyStarted(`${later}-asked`);
+
+        // The managed account cannot stop what its own script runs through sudo, so nobody knows how
+        // that step ends, and nothing follows it.
+        await policy('everything');
+        await expect.poll(released, wait).toBe(true);
+        const escaped = {
+          apply: `/usr/bin/sudo -k -A -u root -- /bin/sh -c 'sleep 15; touch ${later}-escaped'`,
+          changeTimeoutSeconds: 2,
+          check: `test -f ${later}-escaped`,
+          elevation: 'sudo',
+        };
+        declare({ ...elevated, escaped, following: dynamic('following'), second });
+        expect((await apply()).operations).toMatchObject([
+          {
+            detail: expect.stringMatching(/limit of 2 s.*may still run/u),
+            id: 'scripts.step:escaped',
+            outcomeUnknown: true,
+            status: 'failed',
+          },
+          { id: 'scripts.step:following', status: 'skipped' },
+        ]);
+        success(await guest.run(`test ! -e ${later}-escaped && test ! -e "$HOME/following"`));
+        await expect
+          .poll(async () => (await guest.run(`test -f ${later}-escaped`)).code, wait)
+          .toBe(0);
+        declare({ ...elevated, second });
 
         // Later proofs wait for scheduled check-ins, which report the scheduler and run root checks.
         writeFileSync(

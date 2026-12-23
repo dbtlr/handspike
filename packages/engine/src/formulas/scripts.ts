@@ -1,7 +1,8 @@
 import { sha256 } from '../capture/files.js';
 import { redactText } from '../capture/redact.js';
-import type { Executor } from '../executor/executor.js';
-import { asRoot, requireSudo } from '../executor/sudo.js';
+import { OutcomeUnknownError } from '../executor/bounded.js';
+import type { Executor, RunOptions } from '../executor/executor.js';
+import { asRoot, NeedsSudoError, requireSudo } from '../executor/sudo.js';
 import type { Drift, Formula, FormulaContext, Probed } from '../formula/formula.js';
 import { checkPermission, permissionIssue } from '../inventory/permissions.js';
 import {
@@ -19,13 +20,86 @@ import type {
 } from '../layers/scripts.js';
 import { environment, readOutputs } from './script-outputs.js';
 
-// Bash 3.2 has no wait -n. Job control gives the script its own process group,
-// so cancellation reaches the programs it is waiting on as well as Bash.
-const supervise = `
+// The launcher's own exits. A script's own exit of 128 or more reads as 125, so none is one of them.
+const stopped = 193;
+const mayStillRun = 194;
+
+// Runs Bash with the arguments after the first, for at most the seconds the first one gives. The
+// limit is enforced here because only a program that runs as root can stop one that does. At the
+// limit, or when told to stop, it stops every program the script started: those in its process
+// group, and those below it in the process tree, which can be in sessions of their own. It suspends
+// them before it kills any, so that none starts another unseen. A program the launcher may not
+// stop, as one that a user's script started through sudo, is still listed afterwards. So is one in
+// an uninterruptible wait. A listing without process 1 hides programs, so it shows nothing.
+//
+// Bash 3.2 has no wait -n, so a timer signals the launcher. `wait` also returns for a script that
+// is suspended, which has not ended. An input can have any name below, so nothing is assigned
+// before the script has its environment.
+const launch = `
+set -f
 set -m || exit 125
-trap 'kill -KILL -- "-$!" 2>/dev/null; exit 143' TERM
-/bin/bash --noprofile --norc -c "$1" </dev/null &
-wait "$!"
+look() {
+  rows=($(/usr/bin/env -i /bin/ps -A -o pid= -o ppid= -o pgid= -o stat= 2>/dev/null))
+  more=1
+  while [ -n "$more" ]; do
+    more=
+    for ((i = 0; i < \${#rows[@]}; i += 4)); do
+      case $found in *" \${rows[i]} "*) continue;; esac
+      if [ "\${rows[i + 2]}" != "$body" ]; then
+        case $found in *" \${rows[i + 1]} "*) ;; *) continue;; esac
+      fi
+      found="$found\${rows[i]} "
+      more=1
+    done
+  done
+  live= listed=
+  for ((i = 0; i < \${#rows[@]}; i += 4)); do
+    [ "\${rows[i]}" != 1 ] || listed=1
+    case \${rows[i + 3]} in Z*) continue;; esac
+    case $found in *" \${rows[i]} "*) live="$live \${rows[i]}";; esac
+  done
+}
+stop() {
+  trap '' USR1 TERM HUP INT
+  [ -z "$timer" ] || kill -KILL -- "-$timer" 2>/dev/null
+  found=" $body "
+  for round in 1 2 3 4 5 6 7 8 9 10; do
+    before=$found
+    look
+    [ -z "$live" ] || kill -STOP $live 2>/dev/null
+    [ "$round" = 1 ] || [ "$found" != "$before" ] || break
+  done
+  for ((round = 0; round < 30; round += 1)); do
+    kill -KILL -- "-$body" $live 2>/dev/null
+    /bin/sleep 0.1
+    look
+    [ -n "$live" ] || break
+  done
+  [ -n "$listed" ] && [ -z "$live" ]
+}
+trap 'kill -KILL -- "-$!" 2>/dev/null; exit 143' TERM HUP INT
+/bin/bash --noprofile --norc "\${@:2}" </dev/null &
+body=$!
+timer=
+trap 'stop; exit 143' TERM HUP INT
+trap 'stop && exit ${stopped}; exit ${mayStillRun}' USR1
+(/bin/sleep "$1" && kill -USR1 $$) &
+timer=$!
+while :; do
+  wait "$body"
+  code=$?
+  kill -0 "$body" 2>/dev/null || break
+  /bin/sleep 1
+done
+trap '' USR1
+kill -KILL -- "-$timer" 2>/dev/null
+`;
+
+// A shell gives 128 or more for a program that a signal ended. The launcher never exits so for the
+// script, so such an exit says that the launcher itself died and stopped nothing.
+const asUser = `${launch}
+[ "$code" -lt 128 ] || exit 125
+exit "$code"
 `;
 
 // sudo filters the environment. Deliver declared inputs over the empty stdin
@@ -35,14 +109,18 @@ const elevated = `
 while IFS= read -r -d '' HANDSPIKE_ENV; do
   export "$HANDSPIKE_ENV" || exit 125
 done
-/bin/bash --noprofile --norc "$@" </dev/null
-case $? in
+${launch}
+case $code in
   0) exit 90;;
   1) exit 91;;
   2) exit 92;;
   *) exit 125;;
 esac
 `;
+
+// How long the launcher has past the limit to stop a script and say whether it did. Only a launcher
+// that cannot work, or that a sudo in front of it outlives, takes longer.
+const stopMs = 15_000;
 
 export const failureAdvice =
   'Check the script in scripts.yaml, package setup or the procedure, its inputs and the managed account’s local sudo policy.';
@@ -79,45 +157,62 @@ export async function parseBash(
     await requireSudo(executor);
   }
   const deadline = performance.now() + seconds * 1000;
+  const root = account === 'root';
+  const launchWith = async (args: string[], options: RunOptions) => {
+    const [program, before] = root
+      ? ['/usr/bin/sudo', [...asRoot, '--', '/bin/bash']]
+      : ['/bin/bash', []];
+    try {
+      return await executor.run(
+        program,
+        [...before, '--noprofile', '--norc', '-c', root ? elevated : asUser, 'handspike', ...args],
+        { ...options, cwd: executor.home, isolated: true },
+      );
+    } catch (error) {
+      // A program that asked for a password can have left another running.
+      const ended = error instanceof NeedsSudoError ? error.result : undefined;
+      if (ended && ended.code >= 128 && ended.code !== stopped) {
+        return ended;
+      }
+      throw error;
+    }
+  };
   const invoke = async (args: string[]) => {
-    const timeoutMs = deadline - performance.now();
-    if (timeoutMs <= 0) {
+    const remainingMs = deadline - performance.now();
+    if (remainingMs <= 0) {
       throw new Error(`${action} timed out`);
     }
-    if (account === 'root') {
-      const result = await executor.run(
-        '/usr/bin/sudo',
-        [
-          ...asRoot,
-          '--',
-          '/bin/bash',
-          '--noprofile',
-          '--norc',
-          '-c',
-          elevated,
-          'handspike',
-          ...args,
-        ],
-        {
-          cwd: executor.home,
-          isolated: true,
-          timeoutMs,
-          input: Object.entries(env)
-            .map(([key, value]) => `${key}=${value}\0`)
-            .join(''),
-        },
+    const limit = (remainingMs / 1000).toFixed(3);
+    const result = await launchWith([limit, ...args], {
+      timeoutMs: remainingMs + stopMs,
+      ...(root
+        ? {
+            input: Object.entries(env)
+              .map(([key, value]) => `${key}=${value}\0`)
+              .join(''),
+          }
+        : { env }),
+    });
+    if (result?.code === stopped) {
+      throw new Error(`${action} timed out at its limit of ${seconds} s, and was stopped`);
+    }
+    if (result?.code === mayStillRun) {
+      throw new OutcomeUnknownError(
+        `${action} reached its limit of ${seconds} s, and a program it started may still run`,
       );
+    }
+    // A signal ended sudo or the launcher, which then stopped nothing.
+    if (result && result.code >= 128) {
+      throw new OutcomeUnknownError(
+        `${root ? 'root ' : ''}${action} was cut off, and may still run`,
+      );
+    }
+    if (root) {
       if (!result || result.code < 90 || result.code > 92) {
         throw new Error(`root ${action} failed. ${failureAdvice}`);
       }
       return result.code - 90;
     }
-    const result = await executor.run('/bin/bash', ['--noprofile', '--norc', ...args], {
-      cwd: executor.home,
-      env,
-      isolated: true,
-      timeoutMs,
-    });
     if (!result) {
       throw new Error(`could not start Bash for ${action}`);
     }
@@ -127,7 +222,7 @@ export async function parseBash(
   if ((await invoke(['-n', '-c', source])) !== 0) {
     throw new Error(`invalid Bash syntax in ${action}`);
   }
-  return async () => invoke(['-c', supervise, 'handspike', source]);
+  return async () => invoke(['-c', source]);
 }
 
 export async function bash(...script: Parameters<typeof parseBash>): Promise<number> {

@@ -61,6 +61,16 @@ tool:
 | `checkTimeoutSeconds` | The limit on each check, in whole seconds. | 30 |
 | `changeTimeoutSeconds` | The limit on each apply or down. | 600 |
 
+## Set time limits
+
+At its limit a body is stopped with the programs it started, and the step fails. This includes a body that runs as root. Give a slow body a limit that it cannot reach by accident.
+
+A command that a body runs through `sudo` is the exception: the managed account cannot stop it. When it is still running at the limit, the step's outcome is unknown, the rest of the run is skipped, and the Hub starts no catch-up for the Node until an operator checks it and applies again. Files, links, settings and step moves that were cut off hold nothing. The Agent's scheduled upgrades and installed jobs go on, and an upgrade whose own outcome is unknown waits for an apply without holding catch-up. Use `elevation: root` for slow root work.
+
+Drift checks run again at each pass, so a check that hangs in sudo can start again beside itself. Give such a check `elevation: root`, without `checkAs: user`, so that its limit stops it.
+
+A body's own exit of 128 or more shows as 125.
+
 ## Write the check
 
 The check is the drift test. It runs again at later check-ins, so it must change nothing.

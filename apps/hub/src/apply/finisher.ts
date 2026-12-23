@@ -1,8 +1,9 @@
 import { describePlanRefusal } from '@handspike/api/describe.js';
-import type { NodeIdentity } from '@handspike/api/identity.js';
+import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import type { Report } from '@handspike/api/report.js';
 
 import { behindStore } from '../database/behind.js';
+import type { BehindReason } from '../database/behind.js';
 import { networkHold } from '../database/network-hold.js';
 import { runStore } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
@@ -17,7 +18,16 @@ import { takePushLock } from './push-lock.js';
 // records, never from the report. After any run of the Node ends, it pushes nothing until half the
 // Node's check-in interval has passed since the Hub recorded that end, counted to the time it heard
 // the report. An apply whose push never reached the Agent after that end is not held by the wait:
-// none of it was carried out, so the Hub finishes it at the Node's next report.
+// none of it was carried out, so the Hub finishes it at the Node's next report. After a run that left
+// work whose outcome is unknown and that may still go on, the finisher pushes nothing until an operator
+// applies again. A file or a setting that was cut off holds nothing: the next run looks at it first.
+
+// Why a Node is behind when the Agent was sent nothing, or did not take it.
+const unsent: ReadonlySet<BehindReason> = new Set([
+  'not-at-hub-version',
+  'unanswered-run',
+  'unreached',
+]);
 
 /** How long the finisher waits for a plan before it lets go of the Node's lock. */
 export const defaultPlanBoundMs = 30_000;
@@ -80,23 +90,35 @@ export function applyFinisher(c: FinisherContext): Finisher {
     }
   }
 
+  // The mark of work that came up since `last` ended and never reached the Agent: the Node is behind
+  // for that work, not for the run. A mark for the run that ended is none: the Agent had taken it.
+  function unsentSince(node: NodeIdentity, last: { run: RunIdentity; endedAt: string }) {
+    const held = behind.get(node);
+    return held !== undefined &&
+      unsent.has(held.reason) &&
+      held.run !== last.run &&
+      Date.parse(held.recordedAt) >= Date.parse(last.endedAt)
+      ? held
+      : undefined;
+  }
+
+  // Whether an operator applied since `last` left an outcome unknown. A stage that the Node missed is
+  // no apply: its mark is `unreached` too, but names no run, as the mark of an unreached push does.
+  function appliedSince(node: NodeIdentity, last: { run: RunIdentity; endedAt: string }): boolean {
+    const held = unsentSince(node, last);
+    return held !== undefined && (held.reason !== 'unreached' || held.run !== undefined);
+  }
+
   // Whether the latest end of a run of `node` was recorded less than half of `report`'s check-in
   // interval before `heardAt`, when the Hub heard the report, and the run, when it was. The wait
-  // does not hold a Node marked `unreached` since that end: a push made after it never reached the
-  // Agent, so the run that ended is not what the Node is behind for. A mark for the run that ended
-  // is no such push: the Agent had taken it.
+  // does not hold a Node whose work since that end never reached the Agent.
   function inWait(node: NodeIdentity, report: Report, heardAt: number) {
     const last = runs.lastEnded(node);
     const waitMs = report.intervalSeconds * 500;
     if (last === undefined || heardAt - Date.parse(last.endedAt) >= waitMs) {
       return undefined;
     }
-    const held = behind.get(node);
-    const unreachedSince =
-      held?.reason === 'unreached' &&
-      held.run !== last.run &&
-      Date.parse(held.recordedAt) >= Date.parse(last.endedAt);
-    return unreachedSince ? undefined : last;
+    return unsentSince(node, last) === undefined ? last : undefined;
   }
 
   // The plan for `node`, or `undefined` when it does not return in time: the caller then lets go
@@ -142,6 +164,15 @@ export function applyFinisher(c: FinisherContext): Finisher {
     }
     if (nothingOwed(plan)) {
       await applyLocked(c, plan);
+      return;
+    }
+    const unknown = runs.unknownOutcome(node);
+    if (unknown !== undefined && !appliedSince(node, unknown)) {
+      const detail = `The outcome of ${unknown.operation} in run ${unknown.run} is unknown, so the Hub pushes nothing by itself. Check the Node, then apply again.`;
+      const needsSudo = plan.held.some((entry) => entry.needsSudo);
+      markPlan(c, plan, () => {
+        behind.mark(node, 'incomplete', detail, unknown.run, c.now(), needsSudo, workOf(plan));
+      });
       return;
     }
     const ended = inWait(node, report, heardAt);

@@ -1,4 +1,4 @@
-import { cpSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { writeCheckout } from '@handspike/hub/src/apply/fixture.js';
@@ -15,13 +15,13 @@ import { startRoundTrip, stopRoundTrip, until } from './round-trip-fixture.js';
 // A rollback between the real Hub and the real Agent: docs/procedures.md, "When a failed step rolls
 // back", on one Node with real Bash in a scratch home.
 
-async function fixture(text: string) {
+async function fixture(text: string, sudo?: string) {
   const checkout = writeCheckout({
     'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
     'fleet/procedures/update.yaml': text,
   });
   const scratch = makeScratchDirectory('agent-rollback');
-  const trip = await startRoundTrip(scratch, { fleet: checkout });
+  const trip = await startRoundTrip(scratch, { fleet: checkout, sudo });
   onTestFinished(async () => stopRoundTrip(trip));
   const { hub } = trip;
   const { database } = hub;
@@ -136,7 +136,7 @@ stages:
   const status = await rolledBack(run);
   expect(status.state).toBe('stopped');
   expect(status.reason).toMatch(
-    /restarted during the down of second\. Its outcome is unknown.*Check node-a/u,
+    /outcome of the down of second on node-a is unknown: The Agent stopped.*Check node-a/u,
   );
   expect(status.stages[0]?.nodes[0]?.outcome).toBe('unknown');
   expect(downsOf(status)).toEqual([
@@ -156,6 +156,87 @@ stages:
     ['broken', undefined],
   ]);
   expect(attemptToContinue(database, 'update')).toBe(run);
+}, 30_000);
+
+// Stands for sudo on a Node with full passwordless sudo. It runs what it is given as the account of
+// the test. With `escapes`, a script it starts goes on after the launcher says it may still run.
+function scriptedSudo(escapes: boolean): string {
+  const path = join(makeScratchDirectory('scripted-sudo'), 'sudo');
+  writeFileSync(
+    path,
+    `#!/bin/bash
+case " $* " in *' -ll '*)
+  printf '\\nSudoers entry:\\n    RunAsUsers: ALL\\n    Options: !authenticate\\n    Commands:\\n\\tALL\\n'
+  exit 0;;
+esac
+while [ "$1" != -- ]; do shift; done
+shift
+case " $* " in *' -n -c '*) exec "$@";; esac
+${
+  escapes
+    ? `input=$(/usr/bin/tr '\\0' '\\n')
+(cd "$HOME"; sleep 1; echo new > data) </dev/null >/dev/null 2>&1 &
+exit 194`
+    : 'exec "$@"'
+}
+`,
+  );
+  chmodSync(path, 0o700);
+  return path;
+}
+
+const slowRoot = `inputs: [version]
+stages:
+  - name: server
+    on: {node: node-a}
+    steps:
+      - name: migrate
+        elevation: root
+        changeTimeoutSeconds: 1
+        apply: echo half > data; sleep 3; echo new > data
+        down: echo old > data; echo down >> downs
+`;
+
+test('a root step past its limit has stopped before its rollback runs', async () => {
+  const { exists, file, rolledBack, start } = await fixture(slowRoot, scriptedSudo(false));
+  const status = await rolledBack(await start());
+  expect(downsOf(status)).toEqual(['server migrate rolled-back']);
+  expect(exists('downs')).toBe(true);
+  await Bun.sleep(3000);
+  expect(readFileSync(file('data'), 'utf8')).toBe('old\n');
+}, 30_000);
+
+test('a root step that may still run past its limit starts no rollback', async () => {
+  const { database, exists, start } = await fixture(slowRoot, scriptedSudo(true));
+  const run = await start();
+  const store = procedureStore(database);
+  await until(() => store.get(run)?.state === 'stopped', 'the procedure stops');
+  expect(store.get(run)?.reason).toMatch(
+    /outcome of action migrate on node-a is unknown: apply reached its limit of 1 s.*may still run.*Check node-a/u,
+  );
+  expect(store.rollbackUnder(run)).toBeUndefined();
+  expect(exists('downs')).toBe(false);
+  expect(stepsInPlace(database, run)).toMatchObject([{ step: 'migrate', unknown: 'apply' }]);
+}, 30_000);
+
+test('a user step whose launcher was killed starts no rollback', async () => {
+  const { database, exists, start } = await fixture(`inputs: [version]
+stages:
+  - name: server
+    on: {node: node-a}
+    steps:
+      - name: migrate
+        apply: echo half > data; kill -9 $PPID; sleep 1; echo new > data
+        down: echo old > data; echo down >> downs
+`);
+  const run = await start();
+  const store = procedureStore(database);
+  await until(() => store.get(run)?.state === 'stopped', 'the procedure stops');
+  expect(store.get(run)?.reason).toMatch(
+    /outcome of action migrate on node-a is unknown: apply was cut off.*may still run.*Check node-a/u,
+  );
+  expect(store.rollbackUnder(run)).toBeUndefined();
+  expect(exists('downs')).toBe(false);
 }, 30_000);
 
 test('a step whose apply does not parse is not in place, and its down does not run', async () => {

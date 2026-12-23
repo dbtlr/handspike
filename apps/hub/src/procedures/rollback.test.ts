@@ -698,7 +698,7 @@ test('a down whose outcome is unknown stops the rollback, and no Hub sends it ag
   finish(nodeA);
   finish(nodeB, { update: 'interrupted' });
   expect((await rolledBack()).reason).toBe(
-    'Stage clients was not rolled back: the Agent of node-b restarted during the down of update. Its outcome is unknown, and nothing runs it again without a new approval. Check node-b before you roll back again.',
+    'Stage clients was not rolled back: the outcome of the down of update on node-b is unknown: the Agent stopped. Nothing runs it again without a new approval. Check node-b before you roll back again.',
   );
   await restart(checkout);
   expect(store().running()).toEqual([]);
@@ -1321,7 +1321,7 @@ stages: [{name: server, on: {node: node-a}, steps: [{name: window, apply: open, 
     expect((await runner.startRollback(request)).outcome).toBe('started');
     await reached(count);
     finish(nodeA, { window: 'interrupted' });
-    expect((await rolledBack()).reason).toContain('nothing runs it again without a new approval');
+    expect((await rolledBack()).reason).toContain('Nothing runs it again without a new approval');
     expect(await runner.startRollback(request)).toEqual(changed);
   };
   await interrupt(2);
