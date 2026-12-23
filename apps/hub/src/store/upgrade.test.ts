@@ -129,6 +129,7 @@ test('node list and serve each name the Nodes that must be paired again', async 
     node: 'node-a',
     pendingRequest: false,
     state: 'pair-again',
+    update: null,
   });
 
   const serve = mockProcess({

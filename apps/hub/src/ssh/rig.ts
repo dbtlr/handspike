@@ -144,6 +144,10 @@ function packageAt(root: string, program: RigProgram, version: string): string {
   const to = join(root, programPackages[program]);
   mkdirSync(to, { recursive: true });
   cpSync(join(from, 'src'), join(to, 'src'), { recursive: true });
+  // The CLI carries the skills it installs, and its build reads them from the package.
+  if (existsSync(join(from, 'skills'))) {
+    cpSync(join(from, 'skills'), join(to, 'skills'), { recursive: true });
+  }
   cpSync(join(from, 'tsconfig.json'), join(to, 'tsconfig.json'));
   cpSync(join(workspace, 'tsconfig.base.json'), join(root, 'tsconfig.base.json'));
   const text = readFileSync(join(from, 'package.json'), 'utf8');

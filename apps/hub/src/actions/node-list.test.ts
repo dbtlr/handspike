@@ -1,5 +1,9 @@
 import { credentialHash, newCredential } from '@handspike/api/credential.js';
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import {
+  newAttemptIdentity,
+  newInstanceIdentity,
+  nodeIdentitySchema,
+} from '@handspike/api/identity.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { beforeEach, expect, test } from 'vite-plus/test';
@@ -13,6 +17,7 @@ import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { pairingRequests } from '../database/pairing-requests.js';
+import { updateStore } from '../database/updates.js';
 
 let database = '';
 
@@ -24,6 +29,7 @@ const unpaired = {
   lastReportAt: null,
   pendingRequest: false,
   state: 'unpaired',
+  update: null,
 } as const;
 
 beforeEach(() => {
@@ -181,4 +187,33 @@ test('a report heard before the Node was paired again leaves it paired, not repo
   expect(nodes).toEqual([
     { ...unpaired, declared: true, lastReportAt: at(1), node: 'node-a', state: 'paired' },
   ]);
+});
+
+test('node list marks a Node whose Agent never came back from an update, and tells it from one that is away', async () => {
+  const opened = openDatabase(database);
+  const updates = updateStore(opened);
+  for (const name of ['node-a', 'node-b', 'node-c']) {
+    pairForTest(opened, identity(name), at(0));
+    const attempt = newAttemptIdentity();
+    updates.startStep(identity(name), '0.5.2', 1, attempt, 'schedule', at(1));
+    if (name === 'node-a') {
+      updates.recordAccepted(attempt, newInstanceIdentity(), at(2));
+      updates.endStep(identity(name), 'failed', 'No report came.', 'operator', at(3));
+    } else {
+      updates.endStep(identity(name), 'unreached', 'No connection.', 'offline', at(3));
+    }
+  }
+  nodeCredentials(opened).revoke(identity('node-c'), at(4));
+  opened.close();
+
+  const { lines, nodes } = await list(nodeACheckout());
+  expect(nodes).toMatchObject([
+    { node: 'node-a', update: { state: 'operator' } },
+    { node: 'node-b', update: { state: 'offline' } },
+    { node: 'node-c', update: null },
+  ]);
+  const [nodeA, nodeB] = lines.split('\n');
+  expect(nodeA).toMatch(/Needs the operator\..*asleep.*keep the Agent's state folder/u);
+  expect(nodeB).toMatch(/The Agent is offline.*will retry/u);
+  expect(nodeB).not.toContain('Needs the operator');
 });

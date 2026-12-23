@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { newAttemptIdentity } from '@handspike/api/identity.js';
 import type { AttemptIdentity, InstanceIdentity, NodeIdentity } from '@handspike/api/identity.js';
 import type { UpdateManifest } from '@handspike/api/update.js';
+import { hubWindow, isAccepted } from '@handspike/api/version.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 import type { AgentCalls } from '@handspike/service/hub-connections.js';
 
@@ -14,6 +15,7 @@ import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { advanceBarrier, networkBlock, networkHold } from '../database/network-hold.js';
+import { runStore } from '../database/runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { lastReports } from '../database/stores.js';
 import { updateStore } from '../database/updates.js';
@@ -21,7 +23,7 @@ import type { AttemptOutcome, UpdateCause, UpdateStep } from '../database/update
 import { agentCallTimeoutMs, statusOfAgent } from '../runs/agent-client.js';
 import type { Builds } from './builds.js';
 import { callUpdate } from './client.js';
-import { describeUpdate, notAtVersionDetail } from './describe.js';
+import { describeUpdate, notAtVersionDetail, notBackAdvice } from './describe.js';
 
 // The Hub brings a Node's Agent and CLI to its own version: step 1,
 // the update call over the Node's Agent connection, then step 2, the reinstall over SSH for a Node
@@ -34,6 +36,15 @@ import { describeUpdate, notAtVersionDetail } from './describe.js';
 //
 // A Node is not at the Hub's version when its last report does not name that version for both
 // programs, or when its Agent connection names another version, whatever its last report named.
+// An Agent that accepted the update call restarts into the new build. When the Hub hears no report
+// from that restart, step 1 failed, whatever the Agent connection says: the build may not start. An
+// Agent that accepted nothing was only away, and the schedule tries it again. One that accepted an
+// earlier version and has not come back waits for the operator too, but was never sent the Hub's
+// version: once it reports, it gets the steps.
+//
+// No step starts while the Node's Agent works on a run, since its restart would end the run part way.
+// An operator can still start one for a Node with no connection: an Agent that died never ends its run.
+//
 // A revoked Node, and a Node to pair again, the Hub holding no Hub credential for it, get no step.
 
 /** Step 1's bound when `--update-call-bound` names none: 15 minutes. */
@@ -110,6 +121,8 @@ export type SkipReason =
   /** Network recovery permits only an explicit forward repair. */
   | 'network-held'
   | 'network-downgrade'
+  /** The Node's Agent works on a run, which a restart would end part way. */
+  | 'run-under-way'
   /** Both steps failed at this version: step 3 waits for the operator. */
   | 'held'
   /** Another runner holds the Node's update lock. */
@@ -187,6 +200,7 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
   const reports = lastReports(database);
   const updates = updateStore(database);
   const behind = behindStore(database);
+  const runs = runStore(database);
   const stopping = new AbortController();
 
   const checkStopped = (): void => {
@@ -244,15 +258,13 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       }
       const versions = reports.get(node)?.versions;
       const update = describeUpdate(updates.get(node), version);
-      behind.mark(
-        node,
-        'not-at-hub-version',
+      const detail =
         update === undefined && bothAt(versions, version)
           ? `The Agent and the CLI report the Hub's version, ${version}.`
-          : notAtVersionDetail(versions?.agent, update),
-        undefined,
-        now(),
-      );
+          : notAtVersionDetail(versions?.agent, update);
+      if (detail !== held.detail) {
+        behind.mark(node, 'not-at-hub-version', detail, undefined, now());
+      }
     } finally {
       lock.release();
     }
@@ -277,20 +289,39 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     return undefined;
   }
 
+  // Whether the Node's Agent works on a run, or may: a run it accepted and has not ended, or one whose
+  // push got no answer, until the next report, which names the run if the Agent took it. The Hub takes
+  // no report from an Agent below its window, so it would never hear that run end, and does not wait.
+  const worksOnRun = (node: NodeIdentity): boolean => {
+    const report = reports.get(node);
+    const agent = calls.agentVersion(node) ?? report?.versions.agent;
+    const found = runs.inProgress(node);
+    const run = found?.carriedBy === 'agent' ? runs.get(found.run) : undefined;
+    if (run === undefined || (agent !== undefined && !isAccepted(hubWindow(version), agent))) {
+      return false;
+    }
+    const asked = run.settledAt ?? run.recordedAt;
+    return run.outcome === 'accepted' || report === undefined || report.heardAt <= asked;
+  };
+
   // Records step 1 as under way under the Node's push lock, so no push is under way as it starts
-  // and none starts after it: a push checks the record under the same lock.
+  // and none starts after it: a push checks the record under the same lock. Says why it could not.
   const startFirstStep = async (
     node: NodeIdentity,
     attempt: AttemptIdentity,
     cause: UpdateCause,
-  ): Promise<boolean> => {
+  ): Promise<SkipReason | undefined> => {
     const deadline = clock() + pushWaitMs;
     for (;;) {
       const lock = takePushLock(settings.pushLocks, node);
       if (lock !== undefined) {
         try {
-          if (networkRestriction(node, cause)) {
-            return false;
+          const restriction = networkRestriction(node, cause);
+          if (restriction !== undefined) {
+            return restriction;
+          }
+          if (worksOnRun(node) && (cause !== 'operator' || calls.openForCalls(node))) {
+            return 'run-under-way';
           }
           const hold = networkHold(database, node);
           if (hold?.phase === 'verified') {
@@ -303,13 +334,13 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
             );
           }
           updates.startStep(node, version, 1, attempt, cause, now());
-          return true;
+          return undefined;
         } finally {
           lock.release();
         }
       }
       if (clock() >= deadline) {
-        return false;
+        return 'push-under-way';
       }
       // oxlint-disable-next-line eslint/no-await-in-loop -- waiting for the push to end.
       await pause(Math.min(pollMs, 1000));
@@ -374,6 +405,30 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     outcome: 'failed',
   };
 
+  // How long step 1 waits for a connection. An Agent that accepted an earlier attempt has the rest of
+  // that attempt's bound to come back, as when the Hub restarted meanwhile.
+  const connectionWait = (node: NodeIdentity): number => {
+    const accepted = updates.get(node)?.notBack;
+    const left =
+      accepted === undefined
+        ? 0
+        : updateCallBoundMs - (Date.parse(now()) - Date.parse(accepted.at));
+    return Math.min(Math.max(waitForConnectionMs, left), updateCallBoundMs);
+  };
+
+  // How step 1 ended once an Agent that accepted an update and has not come back is told apart from
+  // one the step did not reach. An Agent that accepted another version was not reached at this one.
+  const firstStep = async (node: NodeIdentity, attempt: AttemptIdentity): Promise<StepResult> => {
+    const result = await updateCallStep(node, attempt);
+    const accepted = updates.get(node)?.notBack;
+    return result.outcome === 'unreached' && accepted !== undefined
+      ? {
+          detail: `The Agent accepted the update to ${accepted.version} at ${accepted.at}. By ${now()} the Hub had heard no report from the new build.`,
+          outcome: accepted.version === version ? 'failed' : 'unreached',
+        }
+      : result;
+  };
+
   // Step 1: the update call over the Node's Agent connection, made again within the bound,
   // then the wait for the report naming the attempt. It is not reached
   // when the Hub knows no build target for the Node, when the Node has no connection open for calls
@@ -394,7 +449,8 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
         outcome: 'unreached',
       };
     }
-    const openBy = started + Math.min(waitForConnectionMs, updateCallBoundMs);
+    const waitMs = connectionWait(node);
+    const openBy = started + waitMs;
     while (!calls.openForCalls(node)) {
       if (calls.refusedHello(node)) {
         return helloRefused;
@@ -402,12 +458,18 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
       const left = openBy - clock();
       if (left <= 0) {
         return {
-          detail: `${node} had no Agent connection open for calls within ${seconds(waitForConnectionMs)} of the step's start.`,
+          detail: `${node} had no Agent connection open for calls within ${seconds(waitMs)} of the step's start.`,
           outcome: 'unreached',
         };
       }
       // oxlint-disable-next-line eslint/no-await-in-loop -- waiting for the connection.
       await waitForConnection(node, Math.min(pollMs, left));
+    }
+    if (worksOnRun(node)) {
+      return {
+        detail: `The Agent came back while it still worked on a run, so the Hub sent no update call.`,
+        outcome: 'unreached',
+      };
     }
     let answered = false;
     let every = false;
@@ -437,6 +499,7 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
             if (outcome.staged.includes('agent')) {
               // The Agent restarts, so only a report from another instance counts.
               oldInstance = outcome.instance;
+              updates.recordAccepted(attempt, outcome.instance, now());
             }
             break;
           }
@@ -557,17 +620,51 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     };
   };
 
+  // Where a Node that no step reached stands: offline, which the schedule tries again, unless its Agent
+  // accepted an update and has not come back.
+  const unreachedState = (node: NodeIdentity): 'offline' | 'operator' =>
+    updates.get(node)?.notBack === undefined ? 'offline' : 'operator';
+
+  // Whether a Node held for the operator at the version was only away: its Agent has come back from an
+  // update to another version, the last it accepted, and no step at this version reached it and failed.
+  const wasOnlyAway = (node: NodeIdentity): boolean => {
+    const attempts = updates.attempts(node);
+    const accepted = attempts.findLast((each) => each.acceptedAt !== undefined);
+    return (
+      updates.get(node)?.notBack === undefined &&
+      accepted !== undefined &&
+      accepted.version !== version &&
+      !attempts.some((each) => each.version === version && each.ended?.outcome === 'failed')
+    );
+  };
+
+  // The way back for an Agent that accepted an update and has not come back.
+  const recovery = (node: NodeIdentity): readonly string[] =>
+    updates.get(node)?.notBack === undefined ? [] : [notBackAdvice(node)];
+
+  // Whether a Node whose steps ended without success is at the version after all, as when its Agent
+  // came back late or an operator placed the build by hand, and its Agent accepts the Hub's credential.
+  const cameBack = async (node: NodeIdentity): Promise<boolean> => {
+    const state = updates.get(node)?.state;
+    if (
+      (state !== 'operator' && state !== 'offline') ||
+      !knownAtVersion(reports.get(node)?.versions, calls.agentVersion(node), version)
+    ) {
+      return false;
+    }
+    const status = await statusOfAgent({ calls, node, timeoutMs: agentCallTimeoutMs });
+    return status?.node === node && status.version === version;
+  };
+
   const runSteps = async (node: NodeIdentity, cause: UpdateCause): Promise<BringOutcome> => {
     const first = newAttemptIdentity();
-    if (!(await startFirstStep(node, first, cause))) {
-      return {
-        kind: 'skipped',
-        reason: networkRestriction(node, cause) ?? 'push-under-way',
-      };
+    const reason = await startFirstStep(node, first, cause);
+    if (reason !== undefined) {
+      return { kind: 'skipped', reason };
     }
     refreshBehind(node);
     const onlyCall = Boolean(networkBlock(database, node));
-    const one = await updateCallStep(node, first);
+    const one = await firstStep(node, first);
     if (one.outcome === 'succeeded') {
       updates.endStep(node, 'succeeded', one.detail, 'current', now());
       refreshBehind(node);
@@ -580,6 +677,12 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     if (out !== undefined) {
       updates.endStep(node, one.outcome, one.detail, onlyCall ? 'operator' : undefined, now());
       return { kind: 'skipped', reason: out };
+    }
+    // The next report after the run ends starts the steps over, or the next sweep does for a Node
+    // already at the version.
+    if (one.outcome === 'unreached' && calls.openForCalls(node) && worksOnRun(node)) {
+      updates.endStep(node, one.outcome, one.detail, onlyCall ? 'operator' : undefined, now());
+      return { kind: 'skipped', reason: 'run-under-way' };
     }
     if (onlyCall || networkBlock(database, node)) {
       updates.endStep(node, one.outcome, one.detail, 'operator', now());
@@ -595,13 +698,14 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     // Node, which is no failure: a Node step 1 did not reach is offline, and one whose step 1 failed
     // is held for an operator.
     if (reinstall === undefined || routes.get(node) === undefined) {
-      const state = one.outcome === 'unreached' ? 'offline' : 'operator';
+      const state = one.outcome === 'unreached' ? unreachedState(node) : 'operator';
       updates.endStep(node, one.outcome, one.detail, state, now());
       refreshBehind(node);
       return {
         failures: [
           one.detail,
           `The Hub holds no SSH route to the machine of ${node}, so step 2, the reinstall over SSH, did not run.`,
+          ...recovery(node),
         ],
         kind: state,
       };
@@ -618,10 +722,12 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
     }
     // Neither step reached a running Agent. The schedule retries even if SSH placed the binaries.
     const state =
-      one.outcome === 'unreached' && two.outcome === 'unreached' ? 'offline' : 'operator';
+      one.outcome === 'unreached' && two.outcome === 'unreached'
+        ? unreachedState(node)
+        : 'operator';
     updates.endStep(node, two.outcome, two.detail, state, now());
     refreshBehind(node);
-    return { failures: [one.detail, two.detail], kind: state };
+    return { failures: [one.detail, two.detail, ...recovery(node)], kind: state };
   };
 
   return {
@@ -651,12 +757,19 @@ export function updateRunner(settings: UpdateRunnerSettings): UpdateRunner {
             now(),
           );
         }
+        if (cause !== 'operator' && (await cameBack(node))) {
+          updates.settle(node, version, now());
+          refreshBehind(node);
+          return { kind: 'skipped', reason: 'at-version' };
+        }
         const reason = networkRestriction(node, cause);
         if (reason) {
           return { kind: 'skipped', reason };
         }
         if (cause !== 'operator' && !left) {
-          if (held?.version === version && held.state === 'operator') {
+          if (held?.version === version && held.state === 'operator' && !wasOnlyAway(node)) {
+            // Its Agent may have come back at another version since.
+            refreshBehind(node);
             return { kind: 'skipped', reason: 'held' };
           }
           if (knownAtVersion(reports.get(node)?.versions, calls.agentVersion(node), version)) {

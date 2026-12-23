@@ -1,6 +1,10 @@
 import { join } from 'node:path';
 
-import { newAttemptIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
+import {
+  newAttemptIdentity,
+  newInstanceIdentity,
+  nodeIdentitySchema,
+} from '@handspike/api/identity.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
@@ -69,4 +73,29 @@ test('the target is the last one learned, from SSH or a report', () => {
     source: 'report',
     target: 'linux-x64-musl',
   });
+});
+
+test('an accepted update is not back until a report from another instance, whatever attempt follows', () => {
+  const database = openDatabase(join(makeScratchDirectory('updates-'), 'hub.db'));
+  const updates = updateStore(database);
+  const old = newInstanceIdentity();
+  const heard = (instance: string, at: string) => {
+    database.run(
+      `INSERT OR REPLACE INTO node_report (node, heard_at, instance, agent_version, interval_seconds, formulas, completed_attempts)
+       VALUES (?, ?, ?, '0.5.1', 900, '[]', '[]')`,
+      [nodeA, at, instance],
+    );
+  };
+  // The last report before the update came from an earlier start of the Agent.
+  heard(newInstanceIdentity(), t(0));
+  const first = newAttemptIdentity();
+  updates.startStep(nodeA, '0.5.2', 1, first, 'report', t(1));
+  updates.recordAccepted(first, old, t(2));
+  expect(updates.get(nodeA)?.notBack).toEqual({ at: t(2), version: '0.5.2' });
+  updates.endStep(nodeA, 'failed', 'x', 'operator', t(3));
+  updates.startStep(nodeA, '0.5.3', 1, newAttemptIdentity(), 'schedule', t(4));
+  heard(old, t(5));
+  expect(updates.get(nodeA)?.notBack).toEqual({ at: t(2), version: '0.5.2' });
+  heard(newInstanceIdentity(), t(6));
+  expect(updates.get(nodeA)?.notBack).toBeUndefined();
 });

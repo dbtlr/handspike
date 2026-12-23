@@ -33,7 +33,9 @@ import { planNode, planView } from '../apply/plan.js';
 import { behindStore } from '../database/behind.js';
 import { runStore } from '../database/runs.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
+import { updateStore } from '../database/updates.js';
 import type { RunPusher } from '../runs/push.js';
+import { updateStanding } from '../update/describe.js';
 
 // The CLI's requests to the Hub: plan, apply, the run read, and state, each for the
 // caller's own Node. The HTTP application routes them here after the version check and the
@@ -392,10 +394,12 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       const stored = nodeStateStore(database).get(node);
       const drift = driftStore(database).get(node);
       const packages = capturedPackages.safeParse(stored?.state.packages);
+      const update = updateStanding(updateStore(database).get(node));
       return Response.json({
         ...(packages.success ? { packages: packages.data.data } : {}),
         behind: behindOf(node),
         ...(drift === undefined ? {} : { drift }),
+        ...(update === undefined ? {} : { update }),
         lastReport:
           report === undefined
             ? null

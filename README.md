@@ -69,7 +69,8 @@ Follow the [operator skill](.agents/skills/handspike-operator/SKILL.md)
 to install and pair an Agent, check its first report, apply a recipe and
 restore a lost connection. To use it in a harness outside this checkout,
 copy the `handspike-operator` folder into the harness’s skills directory.
-The [pairing guide](docs/pairing.md) explains each refusal.
+The [pairing guide](docs/pairing.md) explains each refusal. If an Agent does
+not come back from an update, [put a working one back](docs/agent-updates.md).
 
 ## Try it on a disposable Node
 

@@ -8,6 +8,7 @@ import {
   instanceIdentitySchema,
   logIdentitySchema,
   newInstanceIdentity,
+  newRunIdentity,
   nodeIdentitySchema,
 } from '@handspike/api/identity.js';
 import type { AttemptIdentity, InstanceIdentity } from '@handspike/api/identity.js';
@@ -24,6 +25,7 @@ import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { reportRecorder } from '../database/reports.js';
+import { runStore } from '../database/runs.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
 import { failedNetworkChange } from '../network/fixture.js';
@@ -31,8 +33,10 @@ import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
 import type { ScriptedCalls } from '../runs/scripted-calls.js';
 import { hubBuilds } from './builds.js';
+import { describeUpdate } from './describe.js';
 import { updateRunner } from './runner.js';
 import type { Reinstall, UpdateRunnerSettings } from './runner.js';
+import { updateScheduler } from './schedule.js';
 
 // The Hub's update steps against a stand-in Agent on a scripted
 // Agent connection, on a hand-driven clock: every wait moves the clock and lets the stand-in act.
@@ -784,4 +788,253 @@ test('a Hub restart settles an interrupted version repair without retrying it or
   expect(attemptsOf()[0]?.ended?.outcome).toBe('stopped');
   expect(updates.get(nodeA)?.state).not.toBe('step-1');
   expect(calls).toHaveLength(0);
+});
+
+// An Agent that accepts the update call and goes away, as one whose new build cannot start does.
+const acceptsAndGoes = (call: Call): Exchange => {
+  open = false;
+  return accepted(call, ['agent', 'cli']);
+};
+
+test('an Agent that accepted the update and never came back waits for the operator, with the way back', async () => {
+  report({ agent: oldVersion, cli: oldVersion }, [], agentInstance);
+  behindStore(database).mark(nodeA, 'not-at-hub-version', 'Behind.', undefined, at(0));
+  replyTo = acceptsAndGoes;
+  const outcome = await runner().bring(nodeA, 'schedule');
+  expect(outcome).toMatchObject({ kind: 'operator' });
+  expect(clock).toBe(minutes(15));
+  expect(outcome.kind === 'operator' && outcome.failures.join(' ')).toMatch(
+    /accepted the update.*asleep.*state folder/su,
+  );
+  expect(attemptsOf()[0]?.ended?.outcome).toBe('failed');
+  expect(updateStore(database).get(nodeA)?.state).toBe('operator');
+  expect(behindStore(database).get(nodeA)?.detail).toMatch(/accepted the update.*state folder/su);
+  expect(await runner().bring(nodeA, 'schedule')).toEqual({ kind: 'skipped', reason: 'held' });
+});
+
+test('an Agent that staged the CLI alone does not restart, so it is offline when it goes away', async () => {
+  report({ agent: hubVersion, cli: oldVersion }, [], agentInstance);
+  replyTo = (call) => {
+    open = false;
+    return accepted(call, ['cli']);
+  };
+  expect(await runner().bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
+});
+
+// Gives node-a a run that its Agent accepted and has not ended, or whose push got no answer.
+function runUnderWay(answered = true): void {
+  const runs = runStore(database);
+  const run = newRunIdentity();
+  runs.recordPending(
+    nodeA,
+    run,
+    log,
+    [
+      {
+        attended: false,
+        barrier: false,
+        formula: 'procedures.step',
+        formulaVersion: 1,
+        id: 'procedures.step:one',
+        inputs: {},
+        requires: [],
+      },
+    ],
+    at(clock),
+  );
+  if (!answered) {
+    runs.recordUnanswered(run, at(clock));
+    return;
+  }
+  runs.recordAccepted(nodeA, run, { digest: 'a'.repeat(64), log, sequence: 1 }, 'push', at(clock));
+}
+
+// Ends node-a's run, as its Agent's report does.
+const endRun = (): void => {
+  database.run('UPDATE run SET ended_at = ? WHERE node = ?', [at(clock), nodeA]);
+};
+
+test('no step starts while the Agent works on a run, and the next ask after its end does', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  connectionVersion = oldVersion;
+  runUnderWay();
+  replyTo = () => refused('wrong_platform');
+  const underWay = { kind: 'skipped', reason: 'run-under-way' };
+  expect(await runner().bring(nodeA, 'schedule')).toEqual(underWay);
+  expect(await runner().bring(nodeA, 'operator')).toEqual(underWay);
+  expect(updateCalls()).toEqual([]);
+  expect(attemptsOf()).toEqual([]);
+  endRun();
+  await runner().bring(nodeA, 'report');
+  expect(updateCalls()).toHaveLength(1);
+});
+
+test('an operator can update a Node whose Agent died part way through a run, and never one that came back to it', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  route();
+  connectionVersion = oldVersion;
+  open = false;
+  runUnderWay();
+  const reinstalled: string[] = [];
+  const run = runner({
+    reinstall: async (node) => {
+      reinstalled.push(node);
+      return { detail: 'ssh: connect timed out', kind: 'unreached' };
+    },
+  });
+  expect(await run.bring(nodeA, 'schedule')).toEqual({ kind: 'skipped', reason: 'run-under-way' });
+  expect(await run.bring(nodeA, 'operator')).toMatchObject({ kind: 'offline' });
+  expect(reinstalled).toEqual([nodeA]);
+  duringWait = () => {
+    open = true;
+  };
+  expect(await run.bring(nodeA, 'operator')).toEqual({ kind: 'skipped', reason: 'run-under-way' });
+  expect(reinstalled).toEqual([nodeA]);
+  expect(updateCalls()).toEqual([]);
+});
+
+test('a run the Hub can never hear end does not hold back the update of an Agent below the window', async () => {
+  report({ agent: '0.2.0', cli: '0.2.0' });
+  connectionVersion = '0.2.0';
+  runUnderWay();
+  replyTo = () => refused('wrong_platform');
+  await runner().bring(nodeA, 'schedule');
+  expect(updateCalls()).toHaveLength(1);
+});
+
+test('a push with no answer holds the update back only until the Agent reports again', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  connectionVersion = oldVersion;
+  clock = minutes(1);
+  runUnderWay(false);
+  replyTo = () => refused('wrong_platform');
+  expect(await runner().bring(nodeA, 'schedule')).toEqual({
+    kind: 'skipped',
+    reason: 'run-under-way',
+  });
+  clock = minutes(2);
+  report({ agent: oldVersion, cli: oldVersion });
+  await runner().bring(nodeA, 'report');
+  expect(updateCalls()).toHaveLength(1);
+});
+
+test('a Hub that restarts after the Agent accepted gives it the rest of the bound, then asks for the operator', async () => {
+  report({ agent: oldVersion, cli: oldVersion }, [], agentInstance);
+  replyTo = acceptsAndGoes;
+  const first = runner();
+  duringWait = () => {
+    if (clock >= minutes(5)) {
+      first.stop();
+    }
+  };
+  expect(await first.bring(nodeA, 'schedule')).toEqual({ kind: 'stopped' });
+  const stoppedAt = clock;
+  expect(stoppedAt).toBeLessThan(minutes(6));
+  duringWait = undefined;
+  expect(await runner().bring(nodeA, 'schedule')).toMatchObject({ kind: 'operator' });
+  expect(clock).toBe(minutes(15));
+  expect(attemptsOf().map((each) => each.ended?.outcome)).toEqual(['stopped', 'failed']);
+});
+
+test('the late report of the new build clears the state by itself, once its Agent answers', async () => {
+  report({ agent: oldVersion, cli: oldVersion }, [], agentInstance);
+  behindStore(database).mark(nodeA, 'not-at-hub-version', 'Behind.', undefined, at(0));
+  replyTo = acceptsAndGoes;
+  const run = runner();
+  expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'operator' });
+  clock += minutes(600);
+  report({ agent: hubVersion, cli: hubVersion }, [attemptsOf()[0]!.attempt]);
+  // Its connection is not open yet, so nothing shows that it accepts the Hub's credential.
+  await run.bring(nodeA, 'report');
+  expect(updateStore(database).get(nodeA)?.state).toBe('operator');
+  open = true;
+  replyTo = () => statusOk;
+  expect(await run.bring(nodeA, 'schedule')).toEqual({ kind: 'skipped', reason: 'at-version' });
+  expect(updateStore(database).get(nodeA)?.state).toBe('current');
+  expect(behindStore(database).get(nodeA)?.detail).toBe(
+    `The Agent and the CLI report the Hub's version, ${hubVersion}.`,
+  );
+  expect(attemptsOf()).toHaveLength(1);
+});
+
+test('an older Agent put back by hand is not sent the same build again until the operator asks', async () => {
+  report({ agent: oldVersion, cli: oldVersion }, [], agentInstance);
+  behindStore(database).mark(nodeA, 'not-at-hub-version', 'Behind.', undefined, at(0));
+  replyTo = acceptsAndGoes;
+  const run = runner();
+  await run.bring(nodeA, 'schedule');
+  clock += minutes(1);
+  open = true;
+  connectionVersion = oldVersion;
+  report({ agent: oldVersion, cli: oldVersion });
+  expect(await run.bring(nodeA, 'report')).toEqual({ kind: 'skipped', reason: 'held' });
+  expect(updateCalls()).toHaveLength(1);
+  const detail = behindStore(database).get(nodeA)?.detail;
+  expect(detail).not.toContain('asleep');
+  expect(detail).toContain('handspike-hub node update node-a');
+});
+
+// The schedule of a Hub at `version`, over the same database.
+function hubAt(version: string, warnings: string[] = [], reinstall?: Reinstall) {
+  mkdirSync(join(buildsFolder, version), { recursive: true });
+  for (const name of ['handspike-agent-linux-x64', 'handspike-linux-x64']) {
+    writeFileSync(join(buildsFolder, version, name), `${name} ${version}`);
+  }
+  return updateScheduler({
+    calls: connections,
+    database,
+    runner: runner({
+      builds: hubBuilds(buildsFolder, version),
+      version,
+      ...(reinstall === undefined ? {} : { reinstall }),
+    }),
+    version,
+    warn: (text) => void warnings.push(text),
+  });
+}
+
+const versionsSent = () => updateCalls().map((call) => call.manifest?.version);
+
+test.each([
+  ['no SSH route', false],
+  ['an SSH route that does not reach it', true],
+])(
+  'an Agent away since it accepted an earlier version waits for the operator, and gets the Hub’s version once it reports, with %s',
+  async (_why, routed) => {
+    report({ agent: oldVersion, cli: oldVersion }, [], agentInstance);
+    replyTo = acceptsAndGoes;
+    await hubAt('0.5.2').sweep();
+    if (routed) {
+      route();
+    }
+    const warnings: string[] = [];
+    const next = hubAt('0.5.3', warnings, unreachedMachine);
+    await next.sweep();
+    await next.sweep();
+    const away = updateStore(database).get(nodeA);
+    expect(away?.state).toBe('operator');
+    expect(describeUpdate(away, '0.5.3')).toMatch(/accepted the update to 0\.5\.2.*asleep/su);
+    expect(warnings).toHaveLength(1);
+    expect(versionsSent()).toEqual(['0.5.2']);
+    open = true;
+    connectionVersion = '0.5.2';
+    report({ agent: '0.5.2', cli: '0.5.2' });
+    await next.sweep();
+    expect(versionsSent()).toEqual(['0.5.2', '0.5.3']);
+  },
+);
+
+test('an Agent back from an earlier version stays held when a step at the Hub’s version reached the machine and failed', async () => {
+  report({ agent: oldVersion, cli: oldVersion }, [], agentInstance);
+  replyTo = acceptsAndGoes;
+  await hubAt('0.5.2').sweep();
+  route();
+  const next = hubAt('0.5.3', [], async () => ({ detail: 'The disk is full.', kind: 'failed' }));
+  await next.sweep();
+  open = true;
+  connectionVersion = '0.5.2';
+  report({ agent: '0.5.2', cli: '0.5.2' });
+  await next.sweep();
+  expect(updateStore(database).get(nodeA)?.state).toBe('operator');
+  expect(versionsSent()).toEqual(['0.5.2']);
 });

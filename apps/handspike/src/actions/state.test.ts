@@ -311,3 +311,18 @@ test('state distinguishes an outdated candidate, the permitted target, a range h
   );
   expect(lines).toContain('  mise third 18.1 (declared, direct, update unknown, lookup failed)');
 });
+
+test('an update that needs the operator is shown, and only once for a Node behind for its version', () => {
+  const update = { detail: 'The steps to bring it to 0.5.2 stopped.', state: 'operator' };
+  const shown = (state: StateAnswer) =>
+    describeState(state).filter((line) => line.includes(update.detail));
+  expect(shown({ ...answer(), update })).toEqual([`Update: ${update.detail}`]);
+  const behind = {
+    detail: `The Agent reports version 0.5.1. ${update.detail}`,
+    node: nodeIdentitySchema.parse('node-a'),
+    reason: 'not-at-hub-version',
+    recordedAt: heardAt,
+    since: heardAt,
+  } as const;
+  expect(shown({ ...answer(), behind, update })).toHaveLength(1);
+});

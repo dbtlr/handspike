@@ -496,6 +496,11 @@ export const stateAnswerSchema = z.object({
   providers: z.array(providerStateSchema),
   /** The Node's latest runs, newest first, at most `stateRunsLimit`. */
   runs: z.array(runSummarySchema),
+  /**
+   * Where bringing the Node to the Hub's version stands, such as `operator` when it needs one, with
+   * what to do. Absent when there is nothing to say, and from a Hub before this field.
+   */
+  update: z.object({ detail: z.string(), state: z.string() }).optional(),
 });
 
 export type StateAnswer = WireOf<typeof stateAnswerSchema>;
