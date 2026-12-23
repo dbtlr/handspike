@@ -1303,3 +1303,66 @@ test('a Node that a run still going would roll back is in that run for another s
     problems: [expect.stringContaining('node-a is in a run of update that is still going')],
   });
 });
+
+const changed = { outcome: 'plan-changed' };
+
+test('a down whose outcome is unknown needs a new approval, each time a rollback is interrupted', async () => {
+  const checkout = checkoutOf(`inputs: [version]
+stages: [{name: server, on: {node: node-a}, steps: [{name: window, apply: open, down: close}]}]
+`);
+  serve(checkout);
+  const run = await start(checkout, { onFailure: 'stop' });
+  await reached(1);
+  finish(nodeA, { window: 'failed' });
+  await noRollback(run);
+  const interrupt = async (count: number) => {
+    const { digest } = await planBack(checkout);
+    const request = { digest, procedure: 'update' };
+    expect((await runner.startRollback(request)).outcome).toBe('started');
+    await reached(count);
+    finish(nodeA, { window: 'interrupted' });
+    expect((await rolledBack()).reason).toContain('nothing runs it again without a new approval');
+    expect(await runner.startRollback(request)).toEqual(changed);
+  };
+  await interrupt(2);
+  await interrupt(3);
+});
+
+test('the approval of a run does not start it again after its rollback was interrupted', async () => {
+  const checkout = checkoutOf(checkedClients);
+  await stopInClients(checkout);
+  const over = { from: 'clients', onFailure: 'rollback' as const };
+  const second = await start(checkout, over);
+  const { digest } = store().get(second)!;
+  await reached(3);
+  finish(nodeB, { update: 'check-failed' });
+  await reached(4);
+  finish(nodeA, { install: 'interrupted' });
+  await rolledBack();
+  const inputs = new Map([['version', '2.4.0']]);
+  expect(await runner.start({ ...over, digest, inputs, procedure: 'update' })).toEqual(changed);
+  // A new plan shows the unknown outcome, and the run it approves reads that plan again as it goes.
+  const third = await start(checkout, over);
+  expect(store().get(third)!.earlier).toMatchObject([{ step: 'install', unknown: 'down' }]);
+  await reached(5);
+});
+
+test('a rollback planned for a stopped attempt starts neither once it completed nor for the next attempt', async () => {
+  const checkout = checkoutOf(checkedClients);
+  await stopInClients(checkout);
+  const { digest } = await planBack(checkout);
+  const request = { digest, procedure: 'update' };
+  const second = await start(checkout, { from: 'clients', onFailure: 'stop' });
+  await reached(3);
+  finish(nodeB);
+  await poll(() => store().get(second)!.state).toBe('completed');
+  expect(await runner.startRollback(request)).toEqual(changed);
+  const next = await start(checkout, { onFailure: 'stop' });
+  await reached(4);
+  finish(nodeA);
+  await reached(5);
+  finish(nodeB, { update: 'check-failed' });
+  await noRollback(next);
+  expect(store().get(next)!.attempt).toBe(next);
+  expect(await runner.startRollback(request)).toEqual(changed);
+});

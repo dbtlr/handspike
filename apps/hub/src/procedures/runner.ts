@@ -10,7 +10,7 @@ import { settleRuns } from '../apply/apply.js';
 import { defaultStopBoundMs, within } from '../apply/finisher.js';
 import { takePushLock } from '../apply/push-lock.js';
 import { agentConnections } from '../database/agent-connections.js';
-import { stepsInPlace } from '../database/attempts.js';
+import { latestRecorded, stepsInPlace } from '../database/attempts.js';
 import { networkDetail, networkHold } from '../database/network-hold.js';
 import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
 import type {
@@ -273,7 +273,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
           procedure: record.procedure,
         },
         // The run's own work is in place by now too, which its approval binds as its steps.
-        record.earlier,
+        record,
       );
     } catch (error) {
       return unplannable(error);
@@ -904,6 +904,10 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       if (since !== undefined) {
         return since;
       }
+      // Another run can come and go while the folder is read.
+      if (latestRecorded(database, request.procedure) !== composed.after) {
+        return { outcome: 'plan-changed' };
+      }
       const { mayMiss, nodes: checked } = startChecks(composed);
       const problems = startProblems(context, checked, mayMiss);
       if (problems.length > 0) {
@@ -965,10 +969,10 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
       if (since !== undefined) {
         return since;
       }
-      // A report can settle a down, or a run can come and go, while the folder is read.
-      const { attempt, inPlace, latest, stages } = composed;
+      // A report can settle a down, or a run or rollback can come and go, while the folder is read.
+      const { after, attempt, inPlace, stages } = composed;
       if (
-        store.latest(procedure)?.identity !== latest.identity ||
+        latestRecorded(database, procedure) !== after ||
         canonicalJson(stepsInPlace(database, attempt)) !== canonicalJson(inPlace)
       ) {
         return { outcome: 'plan-changed' };

@@ -17,6 +17,7 @@ import {
   rollbackSizeProblem,
 } from './operations.js';
 import {
+  boundDowns,
   describeDowns,
   describeLeft,
   describeWarnings,
@@ -32,13 +33,16 @@ import { describeInputs } from './status.js';
 
 // The plan of a rollback that an operator starts: the downs of what the procedure's latest attempt has
 // in place, from the procedure's file as it stands and the input values the Hub kept. Its digest binds
-// those values and those downs, and nothing the Hub observes of a Node.
+// those values, those downs and the run or rollback recorded last, so an approval is good for one
+// start. It binds nothing else the Hub observes of a Node.
 
 /** The rollback of a procedure's latest attempt, as the record and the folder have it now. */
 export type ComposedRollback = {
   readonly attempt: ProcedureRunIdentity;
   /** The attempt's latest run, which has ended. */
   readonly latest: ProcedureRunRecord;
+  /** The run or rollback of the procedure recorded last, which the digest binds. */
+  readonly after: ProcedureRunIdentity;
   readonly digest: string;
   readonly inputs: ReadonlyMap<string, string>;
   readonly downs: ComposedDowns;
@@ -119,18 +123,15 @@ export async function composeRollback(
       `The latest attempt of ${procedure} has no step in place that declares a down, so there is nothing to roll back.`,
     );
   }
+  const after = before?.identity ?? latest.identity;
   return {
+    after,
     attempt,
     digest: sha256({
+      after,
       inputs: Object.fromEntries(inputs),
       procedure,
-      rollback: downs.stages.map(({ name, nodes }) => ({
-        name,
-        nodes: nodes.map((each) => ({
-          downs: each.downs.map((down) => down.inputs),
-          node: each.node,
-        })),
-      })),
+      rollback: boundDowns(downs.stages),
     }),
     downs,
     inPlace,

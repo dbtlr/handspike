@@ -27,10 +27,10 @@ import { escapeControlCharacters } from '@loomcli/core';
 import { z } from 'zod';
 
 import { networkChecksFor } from '../apply/plan.js';
-import { attemptToContinue, stepsInPlace } from '../database/attempts.js';
-import type { ProcedureRunIdentity, StepInPlace } from '../database/attempts.js';
+import { attemptToContinue, latestRecorded, stepsInPlace } from '../database/attempts.js';
+import type { ProcedureRunIdentity } from '../database/attempts.js';
 import { procedureStore } from '../database/procedures.js';
-import type { RecordedEarlier } from '../database/procedures.js';
+import type { ProcedureRunRecord, RecordedEarlier } from '../database/procedures.js';
 import { releaseStore } from '../database/releases.js';
 import { listedThings, sameStage } from '../rollouts/gate.js';
 import type { ListedThing } from '../rollouts/gate.js';
@@ -49,9 +49,10 @@ import { notReady, startProblems, stillGoing } from './readiness.js';
 import { describeInputs } from './status.js';
 
 // The plan of a procedure run: the stages it covers, the Nodes each selects and each step as its
-// Node receives it. The digest binds only what the folder and the operator say, and what a rollout
-// stage released last, and what earlier runs of the attempt left in place, so nothing the Hub observes
-// of a Node changes it.
+// Node receives it. The digest binds only what the folder and the operator say, what a rollout stage
+// released last, what earlier runs of the attempt left in place, and the run or rollback of the
+// procedure recorded last, so an approval is good for one start. Nothing else the Hub observes of a
+// Node changes it.
 
 export type ProcedureRequest = {
   readonly procedure: string;
@@ -91,6 +92,8 @@ export type ComposedProcedure = {
   readonly onFailure: FailureChoice;
   /** The attempt that the run continues, or `undefined` when it starts a new one. */
   readonly continues: ProcedureRunIdentity | undefined;
+  /** The run or rollback of the procedure recorded last before this run, which the digest binds. */
+  readonly after: ProcedureRunIdentity | undefined;
   /** What a rollback would do with the steps that earlier runs of the attempt left in place. */
   readonly earlier: ComposedDowns;
   /** The steps with a down that a rollback could run, in a stage before a rollout stage. */
@@ -111,7 +114,8 @@ export const stepDigest = (step: ProcedureStepInputs | ProcedureDownInputs): str
 export const earlierSteps = ({ left, stages }: ComposedDowns): RecordedEarlier[] => [
   ...stages.flatMap(({ name: stage, nodes }) =>
     nodes.flatMap(({ downs, node }) =>
-      downs.map(({ inputs }) => ({
+      downs.map(({ inputs, unknown }) => ({
+        ...(unknown !== undefined && { unknown }),
         action: inputs.check === undefined,
         down: stepDigest(inputs),
         node,
@@ -122,6 +126,16 @@ export const earlierSteps = ({ left, stages }: ComposedDowns): RecordedEarlier[]
   ),
   ...left.map((each) => ({ ...each, down: null })),
 ];
+
+/** The downs as a digest binds them: each as its Node receives it, with the mark the plan shows. */
+export const boundDowns = (stages: ComposedDowns['stages']) =>
+  stages.map(({ name, nodes }) => ({
+    name,
+    nodes: nodes.map(({ downs, node }) => ({
+      downs: downs.map(({ inputs, unknown = null }) => ({ inputs, unknown })),
+      node,
+    })),
+  }));
 
 // A rollback leaves what a rollout stage released, whatever it takes back in the stages before it.
 function downsBeforeRollout(
@@ -181,18 +195,20 @@ function composeRollout(
 /**
  * Reads the procedure from the folder and fills in the stages the run covers for each Node they
  * select. Checks the whole file, but selects Nodes and fills in steps only from the stage the run
- * starts at. Composes the downs of `earlier`, the steps that earlier runs of the attempt left in
- * place: by default those of the attempt that a run started now would continue. Throws for whatever
- * makes the procedure impossible to run as written.
+ * starts at. Composes the downs of the steps that earlier runs of the attempt left in place, for a
+ * run started now, or for `recorded` as its approval had them. Throws for whatever makes the
+ * procedure impossible to run as written.
  */
 export async function composeProcedure(
   { checkout, database }: Pick<PlanSettings, 'checkout' | 'database'>,
   request: ProcedureRequest,
-  earlier?: readonly StepInPlace[],
+  recorded?: Pick<ProcedureRunRecord, 'earlier' | 'identity'>,
 ): Promise<ComposedProcedure> {
   const { from, inputs, procedure: name } = request;
   const continues = attemptToContinue(database, name);
-  const inPlace = earlier ?? (continues === undefined ? [] : stepsInPlace(database, continues));
+  const after = latestRecorded(database, name, recorded?.identity);
+  const inPlace =
+    recorded?.earlier ?? (continues === undefined ? [] : stepsInPlace(database, continues));
   const procedure = await loadProcedure(checkout, name);
   checkInputs(procedure.inputs, request);
   const names = procedure.stages.map((stage) => stage.name);
@@ -239,14 +255,10 @@ export async function composeProcedure(
   const onFailure = failureChoice(procedure, request.onFailure);
   const downs = await composeDowns({ checkout, fleet, inputs, procedure }, inPlace);
   const digest = sha256({
+    // Absent when nothing of the procedure is recorded.
+    ...(after !== undefined && { after }),
     earlier: {
-      downs: downs.stages.map((stage) => ({
-        name: stage.name,
-        nodes: stage.nodes.map((each) => ({
-          downs: each.downs.map((down) => down.inputs),
-          node: each.node,
-        })),
-      })),
+      downs: boundDowns(downs.stages),
       left: downs.left.map(({ node, stage, step }) => ({ node, stage, step })),
     },
     from: first.name,
@@ -263,6 +275,7 @@ export async function composeProcedure(
     })),
   });
   return {
+    after,
     beforeRollout: downsBeforeRollout(procedure, start, downs),
     continues,
     digest,

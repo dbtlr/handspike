@@ -9,9 +9,11 @@ import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
 import { accessFixture } from '../access/fixture.js';
 import { at } from '../apply/fixture.js';
 import { recordAccessRoute } from '../database/access-routes.js';
+import { attemptInputsEntry, latestAttempt } from '../database/attempts.js';
 import { openDatabase } from '../database/open.js';
 import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
 import { failedNetworkChange } from '../network/fixture.js';
+import { hubStore } from '../store/store.js';
 import { procedureCheckout, readyNode, stoppedRun } from './fixture.js';
 import { describeRollbackPlan, planRollback } from './rollback-plan.js';
 
@@ -172,8 +174,8 @@ test('the digest binds each down, the checks that run for it, its variables and 
   const plain = oneStage('{name: go, apply: x, down: y}');
   stoppedRun(database, nodeA, agent, { applied: ['go'], stage: 'server' });
   const kept = await digest(plain);
-  const inputs = { version: '2.5.0' };
-  stoppedRun(database, nodeA, agent, { applied: ['go'], inputs, stage: 'server' });
+  const entry = attemptInputsEntry(latestAttempt(database, 'update')!);
+  hubStore(database).put(entry, '{"version":"2.5.0"}');
   expect(await digest(plain)).not.toBe(kept);
 });
 

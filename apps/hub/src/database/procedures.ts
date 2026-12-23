@@ -56,7 +56,7 @@ const recordedLeft = z.array(z.union([leftStep, leftRelease]));
 export type RecordedLeft = z.infer<typeof recordedLeft>[number];
 
 // A step that earlier runs left in place, as the approval of a run has it: the digest of its down, or
-// null for one that a rollback would leave, with why.
+// null for one that a rollback would leave, with why. `unknown` is what the plan marked on the down.
 const recordedEarlier = z.array(
   z.object({
     action: z.boolean().exactOptional(),
@@ -64,6 +64,7 @@ const recordedEarlier = z.array(
     node: nodeIdentitySchema,
     stage: z.string(),
     step: z.string(),
+    unknown: unknownOutcome,
     why: whyLeft.exactOptional(),
   }),
 );

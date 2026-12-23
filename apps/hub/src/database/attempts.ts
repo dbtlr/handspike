@@ -53,6 +53,25 @@ const latestOf = (database: Database, procedure: string): LatestRow | null =>
     )
     .get(procedure);
 
+/**
+ * The latest run or rollback of `procedure`, or the latest before the run `start`; `undefined` for
+ * none. An approval binds it, so that it is good for one start.
+ */
+export function latestRecorded(
+  database: Database,
+  procedure: string,
+  start?: ProcedureRunIdentity,
+): ProcedureRunIdentity | undefined {
+  const row = database
+    .query<{ identity: string }, [string, string | null]>(
+      `SELECT identity FROM procedure_run WHERE procedure = ?1 AND (?2 IS NULL
+         OR recorded < (SELECT recorded FROM procedure_run WHERE identity = ?2))
+       ORDER BY recorded DESC LIMIT 1`,
+    )
+    .get(procedure, start ?? null);
+  return row === null ? undefined : procedureRunIdentitySchema.parse(row.identity);
+}
+
 /** The attempt of the latest run of `procedure`, whether or not it is over. */
 export function latestAttempt(
   database: Database,

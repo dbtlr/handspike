@@ -703,14 +703,19 @@ test('a part the stage removes is in the digest, and in the status and the reaso
   const neverHadIt = await digestOf(checkout);
   edit(checkout, recipes, withJob);
   serve(checkout);
-  expect((await ended(await start(checkout))).state).toBe('completed');
+  const first = await start(checkout);
+  expect((await ended(first)).state).toBe('completed');
   edit(checkout, recipes, toolRecipe('v1'));
+  /** The digest as the comparison with the folder makes it for a run already recorded. */
+  const digestFor = async (identity: typeof first) =>
+    (await composeProcedure({ checkout, database }, request, { earlier: [], identity })).digest;
+  // Nothing was recorded before either, so only what the stage released sets them apart.
+  expect(await digestFor(first)).not.toBe(neverHadIt);
   const approved = await digestOf(checkout);
-  expect(approved).not.toBe(neverHadIt);
   const run = await start(checkout);
   await reached(1);
   // The stage's own release leaves the approval as it is.
-  expect(await digestOf(checkout)).toBe(approved);
+  expect(await digestFor(run)).toBe(approved);
   finish(nodeA, { '~/tool': 'v1' }, 'failed');
   expect((await ended(run)).reason).toContain('job old-report failed on node-a');
   expect(shown(run)).toMatch(
