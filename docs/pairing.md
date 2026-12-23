@@ -135,7 +135,28 @@ handspike-hub node revoke node-a
 
 The Hub refuses the Node's Agent and CLI at once, closes its Agent connection by the next check, and leaves it out of its work. It keeps the Node's recorded state and history, and the Hub's SSH access to it. To bring the Node back, pair it again.
 
-**Revocation does not reach the machine.** The Agent there goes on with the automatic package upgrades it was given, and installed jobs go on running, but the Hub no longer hears of them. The same holds for a machine whose name a new pairing gave to another one. To retire a machine that you can reach, first withdraw its automatic upgrades and [its jobs](scheduled-jobs.md#withdraw-a-job), apply, and then revoke it. When you must revoke at once, run `handspike-agent service stop` on the machine and remove its jobs there.
+**Revocation does not reach the machine.** The Agent there goes on with the automatic package upgrades it was given, and installed jobs go on running, but the Hub no longer hears of them. The same holds for a machine whose name a new pairing gave to another one. To retire a machine that you can reach, first withdraw its automatic upgrades and [its jobs](scheduled-jobs.md#withdraw-a-job), apply, and then revoke it. When you must revoke at once, also do this on the machine:
+
+1. Remove the Agent's service. As the managed account, run `handspike-agent service uninstall`. For a LaunchDaemon on macOS, run it as root with the full path of the binary. `service stop` is not enough: the Agent starts again at the next boot or login.
+2. Stop the jobs. Delete the file `enabled` of each one, as the managed account:
+
+   ```sh
+   rm ~/.local/state/handspike/jobs/*/enabled
+   ```
+
+   System schedules need sudo. On Linux:
+
+   ```sh
+   sudo sh -c 'rm /var/lib/handspike-jobs/*/enabled'
+   ```
+
+   On macOS:
+
+   ```sh
+   sudo sh -c 'rm /var/db/handspike-jobs/*/enabled'
+   ```
+
+   An error that no file matches means that there are no such jobs. The scheduler entries stay, but they start no command. A command that is already running finishes.
 
 ## What a new pairing or a revocation sets aside
 

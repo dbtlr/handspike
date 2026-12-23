@@ -157,7 +157,7 @@ A running Hub needs no restart. A recovery key exported before the rotation no l
 
 Rotation changes the store key only. A Hub credential that may have leaked is replaced by [pairing its Node again with `--replace`](pairing.md#replace-a-pairing).
 
-Neither replaces the private key of the trust anchor, which is also in the store. Whoever had a store key and a copy of the database that it opens can go on posing as the Hub, and an Agent that reaches them sends its credential. When that may have happened, make a new trust anchor: stop the Hub, move `hub.db.store-key` away, and follow [Recover without a recovery key](#recover-without-a-recovery-key). Revoke every Node at once, then pair each one again.
+Neither replaces the private key of the trust anchor, which is also in the store. Whoever had a store key and a copy of the database that it opens can go on posing as the Hub, and an Agent that reaches them sends its credential. When that may have happened, first stop the Agent on every Node. Revoking protects only the Hub: until a Node is paired again, its Agent trusts the old trust anchor and the old Hub credential, so whoever poses as the Hub can run work there. Then make a new trust anchor: stop the Hub, move `hub.db.store-key` away, and follow [Recover without a recovery key](#recover-without-a-recovery-key). Revoke every Node at once, then pair each one again. Start each Agent only after its Node is paired again.
 
 ## Upgrade the Hub
 

@@ -133,8 +133,10 @@ command output.
 
 A change turns the old schedule off before it installs the new one. When the job
 is running, or the change fails after that point, neither schedule starts the job
-until you apply again. `handspike-hub node jobs` then shows the job as `pending`
-and reports no missed times, so check each changed job after the apply.
+until you apply again. `handspike-hub node jobs` then shows the job with
+`"enabled": false`, or does not list it, and reports no missed times. Check each
+changed job after the apply. The status `pending` alone does not show a failure:
+a working job is also `pending` until its first time comes.
 
 ## Withdraw a job
 

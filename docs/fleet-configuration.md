@@ -1160,7 +1160,7 @@ use:
   web: {recipe: web-service, with: {runtime: {ref: runtime.runtime}}}
 ```
 
-A step's Bash gets only `HOME`, `PATH` and its inputs, so it sets
+A step's Bash does not get the variables of a login session, so it sets
 `XDG_RUNTIME_DIR` for `systemctl --user` itself. `systemctl is-active` is no
 suitable check: it exits 3 for a stopped service, which fails the step instead of
 starting the service.

@@ -322,6 +322,7 @@ have leaked.
 
 Revocation does not reach the machine. Its Agent goes on with automatic package
 upgrades, and its installed jobs go on running. To retire a machine, withdraw
-both and apply before you revoke it. Otherwise stop the Agent there with
-`handspike-agent service stop` and remove its jobs. See
-[Revoke a Node](../../../docs/pairing.md#revoke-a-node).
+both and apply before you revoke it. Otherwise remove the Agent's service there with
+`handspike-agent service uninstall`, and stop its jobs by hand. `service stop`
+lasts only until the next boot or login. See
+[Revoke a Node](../../../docs/pairing.md#revoke-a-node) for both.
