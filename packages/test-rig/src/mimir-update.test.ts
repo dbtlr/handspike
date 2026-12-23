@@ -41,6 +41,8 @@ const copyOf = (data: string) => {
   );
   put(`mimir/backups/before-${version}/env`, 'MIMIR_VERSION=0.33.0\n');
 };
+/** The operator's word that the new version's writes may go, without which no down restores. */
+const mark = `mimir/backups/before-${version}/started`;
 const remove = (path: string) => {
   rmSync(join(folder, path));
 };
@@ -52,7 +54,10 @@ async function run(step: string, part: 'apply' | 'check' | 'down', release = ver
   if (body === undefined) {
     throw new Error(`${step} has no ${part}`);
   }
-  return Bun.spawnSync(['/bin/bash', '--noprofile', '--norc', '-c', body], {
+  // From a file, because `bash -c` becomes its last command, and a test that cuts the step off there
+  // would reach past it.
+  put('step', body);
+  return Bun.spawnSync(['/bin/bash', '--noprofile', '--norc', 'step'], {
     cwd: folder,
     env: { HOME: folder, PATH: `${folder}/bin:/usr/bin:/bin`, VERSION: release },
   }).exitCode;
@@ -82,7 +87,8 @@ case "$*" in
     test ! -f "$HOME/broken" || exit 1
     test -f "$HOME/data/store.sqlite" || printf empty > "$HOME/data/store.sqlite"
     . "$HOME/mimir/.env"
-    printf '"version":"%s"' "$MIMIR_VERSION" > "$HOME/answer" ;;
+    printf '"version":"%s"' "$MIMIR_VERSION" > "$HOME/answer"
+    test ! -f "$HOME/cut" || kill -KILL "$PPID" ;;
 esac
 `,
   );
@@ -155,6 +161,7 @@ test('the downs put the data and the release back together, and spend the copy',
   expect(await run('update', 'apply')).toBe(0);
   expect(await run('update', 'check')).toBe(0);
   put('data/store.sqlite', 'migrated');
+  remove(mark);
   expect(await run('update', 'down')).toBe(0);
   expect(await run('update', 'check')).toBe(1);
   expect(read('data/store.sqlite')).toBe('current');
@@ -173,30 +180,54 @@ test('a copy that cannot be read is found before the data is removed', async () 
   expect(read('data/store.sqlite')).toBe('half migrated');
 });
 
-test('the copy of an update that succeeded is never restored because the server is down later', async () => {
+test('no run and no rollback restores a copy once the new version has served', async () => {
   serves('0.33.0');
   expect(await run('backup', 'apply')).toBe(0);
   expect(await run('update', 'apply')).toBe(0);
   put('data/store.sqlite', 'written since');
   serves(undefined);
-  // The check fails, so the run stops before any apply, and there is nothing to roll back.
+  // The check fails before any apply. When the attempt is still open, such as after a client failed,
+  // the rollback that follows runs the down of the earlier run's update.
   expect(await run('backup', 'check')).toBe(3);
-  // A rollback that an operator asks for still works.
+  expect(await run('update', 'down')).not.toBe(0);
+  expect(read('data/store.sqlite')).toBe('written since');
+  expect(read('mimir/.env')).toBe(`MIMIR_VERSION=${version}\n`);
+  // An operator who wants the old data back takes the mark away first.
+  remove(mark);
   expect(await run('update', 'down')).toBe(0);
   expect(read('data/store.sqlite')).toBe('current');
-  expect(await run('backup', 'check')).toBe(0);
-  expect(await run('backup', 'down')).toBe(0);
 });
 
-test('an update interrupted after its server started is marked as done by the next run', async () => {
-  copyOf('older');
-  put('mimir/.env', `MIMIR_VERSION=${version}\n`);
-  serves(version);
-  expect(await run('update', 'check')).toBe(2);
-  expect(await run('update', 'apply')).toBe(0);
+test('a start that was cut off counts as one that served', async () => {
+  serves('0.33.0');
+  expect(await run('backup', 'apply')).toBe(0);
+  put('cut', '');
+  expect(await run('update', 'apply')).not.toBe(0);
+  put('data/store.sqlite', 'written since');
   expect(await run('update', 'check')).toBe(0);
   serves(undefined);
   expect(await run('backup', 'check')).toBe(3);
+  expect(await run('update', 'down')).not.toBe(0);
+  expect(read('data/store.sqlite')).toBe('written since');
+});
+
+test('a copy is spent before the old server starts on the data it restored', async () => {
+  serves('0.33.0');
+  expect(await run('backup', 'apply')).toBe(0);
+  put('broken', '');
+  expect(await run('update', 'apply')).not.toBe(0);
+  expect(await run('update', 'down')).toBe(0);
+  remove('broken');
+  put('cut', '');
+  expect(await run('backup', 'down')).not.toBe(0);
+  put('data/store.sqlite', 'written since');
+  serves(undefined);
+  expect(await run('backup', 'check')).toBe(1);
+  expect(await run('backup', 'apply')).not.toBe(0);
+  remove('cut');
+  expect(await run('backup', 'down')).toBe(0);
+  expect(read('data/store.sqlite')).toBe('written since');
+  expect(has(`mimir/backups/before-${version}.restored/data.tgz`)).toBe(true);
 });
 
 test('no server starts on data that a restore left part way', async () => {
@@ -211,9 +242,16 @@ test('no server starts on data that a restore left part way', async () => {
   expect(await run('backup', 'check')).toBe(0);
   expect(await run('update', 'apply')).not.toBe(0);
   expect(await run('update', 'check')).toBe(1);
-  // Nor is a copy of such data taken over the good one, when someone starts the old server by hand.
-  serves('0.33.0');
-  expect(await run('backup', 'apply')).not.toBe(0);
+  // Nor when someone starts the old server by hand, for this release or another one.
+  for (const release of [version, '0.35.0']) {
+    serves('0.33.0');
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one release after another.
+    expect(await run('backup', 'apply', release)).not.toBe(0);
+    serves(undefined);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- as above.
+    expect(await run('backup', 'down', release)).not.toBe(0);
+    expect(read('answer')).toBe('');
+  }
   expect(await run('update', 'down')).toBe(0);
   expect(read('data/store.sqlite')).toBe('current');
 });

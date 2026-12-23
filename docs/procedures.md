@@ -724,15 +724,20 @@ fails a real migration. It follows these rules:
 - **Give the backup a check only if it can tell which data the copy holds.**
   Without a check, a rerun after a stop copies the half-migrated data over the
   good copy. With a check that only looks for a file, an old copy passes for
-  the current data, and a rollback can restore it over newer data. The example
-  copies again while the server answers with another version. It keeps the copy
-  while the server does not answer, unless the update had succeeded: the
-  `update` step marks the copy then, and the backup's check fails on a marked
-  one, so the run stops before it changes anything. The down renames a copy
-  once it is restored.
+  the current data. The example copies again while the server answers with
+  another version, and keeps the copy while the server does not answer.
+- **Mark the copy before the new version starts,** and take the mark away only
+  when that start is known to have failed. From the start on, the new version
+  can write data that the copy does not hold. The example's backup check fails
+  on a marked copy when the server is down, and the down refuses to restore
+  one. The down has to refuse too: a rollback covers the whole attempt, so a
+  step that fails in a rerun also runs the downs of earlier runs.
+- **Retire a copy before the old version starts again** on the data it
+  restored, for the same reason. The example renames it.
 - **Mark a restore that has not finished.** The old data is gone from its
-  start, and a server can start on an empty folder and answer. The example
-  marks the copy until the restore ends, and starts no new version until then.
+  start, and a server can start on an empty folder and answer. No step of the
+  example starts a server until the restore has ended, whatever version it is
+  for.
 - **Check that the copy belongs to the update the down takes back.** The down
   gets the fleet variables as they are when it runs. The example's down
   refuses a copy when the server's own settings name another update.
@@ -742,10 +747,12 @@ fails a real migration. It follows these rules:
   the clients. A rollout cannot use the procedure's inputs, and one variable
   keeps the server and its clients on one version.
 
-A rollback by command after the procedure has completed also restores the
-copy. It discards what the service wrote since. Leave the version variable at
-the version you are taking back until the rollback has finished. The clients
-stay on the new version, which an old server can refuse, as Mimir's does.
+A rollback by command after the update has succeeded would discard what the
+service wrote since, so the example's down refuses it until an operator removes
+the mark, `~/mimir/backups/before-<version>/started`, on the server. Leave the
+version variable at the version you are taking back until the rollback has
+finished. The clients stay on the new version, which an old server can refuse,
+as Mimir's does.
 
 ### Choose what a failed step does
 
