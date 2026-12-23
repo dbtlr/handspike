@@ -38,6 +38,9 @@ function mac() {
     /** Runs after each idle check, so a test can let a start slip in between two of them. */
     afterIdleCheck: () => {},
     refuseBootout: false,
+    /** launchctl's exits while it unloads a job: bootout's, then each print's until the job is gone. */
+    unloading: undefined as { bootout: number; prints: number[] } | undefined,
+    prints: undefined as number[] | undefined,
     refuseBootstrap: false,
   };
   const executor = scriptedExecutor(home, {
@@ -63,11 +66,24 @@ function mac() {
         if (state.refuseBootout) {
           return { ...ok(), code: 5 };
         }
+        if (state.unloading) {
+          state.prints = state.unloading.prints;
+          return { ...ok(), code: state.unloading.bootout };
+        }
         state.path = '';
       }
       if (verb === 'print' && target !== 'gui/501') {
         if (state.fail) {
           return { ...ok(), code: 1 };
+        }
+        if (state.prints) {
+          const code = state.prints.shift();
+          if (code === undefined) {
+            state.path = '';
+            state.prints = undefined;
+          } else if (code !== 0) {
+            return { ...ok(), code };
+          }
         }
         const installation = state.path.split('.').at(-2)!;
         return state.path && target?.endsWith(installation)
@@ -146,6 +162,24 @@ test('a schedule the system refuses to unregister is turned on again', async () 
   state.refuseBootout = true;
   await expect(changeJob(executor, hourly)).rejects.toThrow(/launchctl/);
   expect(await readJobs(executor)).toEqual(before);
+});
+
+test('a change waits for launchd when it is already unloading the old schedule', async () => {
+  const { executor, state } = mac();
+  await changeJob(executor, sync);
+  state.unloading = { bootout: 36, prints: [0] };
+  await changeJob(executor, hourly);
+  expect(await readJobs(executor)).toMatchObject([
+    { enabled: true, registered: true, schedule: { everyMinutes: 60 } },
+  ]);
+});
+
+test('a schedule launchd is unloading is not turned on again when its state cannot be read', async () => {
+  const { executor, state } = mac();
+  await changeJob(executor, sync);
+  state.unloading = { bootout: 0, prints: [0, 1, 0] };
+  await expect(changeJob(executor, hourly)).rejects.toThrow(/launchd/);
+  expect(await readJobs(executor)).toMatchObject([{ enabled: false, registered: false }]);
 });
 
 test('a change that fails after the old schedule is gone leaves the new job on record with no schedule', async () => {

@@ -258,9 +258,10 @@ async function retire(executor: Executor, installation: Installation) {
 }
 
 /**
- * Retires an installation that a change replaces. When that fails while the schedule is still
- * registered, turns it on again with its first activation time, so its history continues. A start
- * that came due meanwhile is caught up or reported as missed, as after any other pause.
+ * Retires an installation that a change replaces. When that fails while the schedule is still active
+ * and the scheduler has not begun to unload it, turns it on again with its first activation time, so
+ * its history continues. A start that came due meanwhile is caught up or reported as missed, as
+ * after any other pause. Otherwise the job stays off, which its installation shows.
  */
 async function replace(executor: Executor, installation: Installation) {
   const { data, files } = installation;

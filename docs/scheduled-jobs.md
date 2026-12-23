@@ -136,10 +136,10 @@ again when the command ends. A change also fails, and leaves the old schedule
 alone, when another definition is in its place.
 
 Otherwise the change turns the old schedule off, removes it, and then installs
-the new one. If the old schedule cannot be removed and is still registered, the
-change turns it on again. A start that came due in between follows the job's
-`catchUp` setting. If the change fails after the old schedule is gone, no
-schedule starts the job until you apply again.
+the new one. If the system refuses to remove the old schedule and it is still
+active, the change turns it on again. A start that came due in between follows
+the job's `catchUp` setting. If the change fails once the system has begun to
+remove the old schedule, no schedule starts the job until you apply again.
 `handspike-hub node jobs` then gives the job the status `not-scheduled`, and
 `handspike state` on the Node names it. Check each changed job after the apply.
 Catch-up never repairs a job.

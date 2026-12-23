@@ -129,7 +129,8 @@ can appear in the log. Keep secret values out of a job's declaration.
 ## Check a scheduled job
 
 On the Hub, read the last verified job installations and the latest due time
-for each, even while the Node is disconnected.
+for each, even while the Node is disconnected. The list also names each job that
+the Node should have and does not hold.
 
 ```sh
 handspike-hub node jobs node-a
@@ -151,7 +152,9 @@ Review the plan and apply again. The job is in one of these states:
 - With `"enabled": false`, a change or an installation did not finish, or a
   removal is underway.
 - With no `installation`, the Node holds nothing of a job that an apply still
-  owes it, or that the Agent's latest drift check found gone.
+  owes it, or that the Agent's latest drift check found gone. If you withdrew
+  such a job, an apply has nothing to remove and the job stays listed. To clear
+  it, declare the job again, apply, then withdraw it and apply.
 
 Treat a listed job with `mayStillRun: true` as one that may still run, even
 after deleting its declaration. Apply the removal to prevent future starts. If a command is
@@ -167,7 +170,7 @@ first observation of each change instead. Read `status` for that occurrence.
 | Status | Meaning |
 | --- | --- |
 | `not-scheduled` | No schedule starts the job. |
-| `pending` | The schedule is on, and no time has come due since activation. |
+| `pending` | The job is turned on, and no time has come due since activation. `registered` says whether the scheduler holds it. |
 | `awaiting-report` | The time has come due. The Hub has no evidence yet. |
 | `started` | The command started. Its outcome has yet to arrive. |
 | `completed` | The command exited successfully. |

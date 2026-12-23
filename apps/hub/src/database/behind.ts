@@ -63,7 +63,10 @@ export type BehindStore = {
    */
   forget: (node?: NodeIdentity) => readonly NodeIdentity[];
   get: (node: NodeIdentity) => BehindRecord | undefined;
-  /** The ids of the operations an apply still owes `node`: none for a Node that is not behind. */
+  /**
+   * The ids of the operations an apply still owes `node`, removals among them. None for a Node that is
+   * not behind, or whose mark did not record what it owes.
+   */
   owed: (node: NodeIdentity) => readonly string[];
   /** Whether an apply owes `node` one of `staged`, the operations that wait for a stage now. */
   owes: (node: NodeIdentity, staged: readonly string[]) => boolean;

@@ -96,9 +96,9 @@ function dueAt(job: InstalledJob, zones: readonly Zone[], now: string) {
 const jobPrefix = `${jobFormula.name}:`;
 
 /**
- * The jobs the Node should have: those an apply still owes it, and those its Agent keeps and found
- * gone. A drift snapshot older than the capture can name a job that was removed since. Both
- * times are the Agent's.
+ * The jobs the Hub looks for on the Node: those with an operation an apply still owes it, which may
+ * be a removal, and those its Agent keeps and found gone. A drift snapshot older than the capture can
+ * name a job that was removed since. Both times are the Agent's.
  */
 function expectedJobs(database: Database, node: NodeIdentity, verifiedAt: string): string[] {
   const drift = driftStore(database).get(node);
