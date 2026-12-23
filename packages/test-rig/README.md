@@ -113,6 +113,10 @@ Run one rig test file at a time. The tests change the same machines. Do not edit
 
 Set `HANDSPIKE_RIG=1` only on the test command. Never export it or set it for `bun run verify`. The Hub tests use a running rig, but the rig's own integration test starts and removes one.
 
+### Know which connections work
+
+A test machine reaches the Mac at the gateway address of the rig network. It does not reach the other test machine. The system's own programs on the Mac, such as `ssh`, `nc` and `curl`, reach every port of a test machine. macOS can refuse the same connection from Bun and Node.js with `ECONNREFUSED` or `EHOSTUNREACH`. So let a system program open each connection from the Mac: forward a port with `ssh`, as `src/mimir-update.rig.test.ts` does, or relay through `/usr/bin/nc`, as `src/access.rig.test.ts` does.
+
 ### Run a Hub test
 
 From the repository root, start the rig in a detached `tmux` session. Machines started directly from a harness's shell can stop minutes later.
