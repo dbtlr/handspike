@@ -322,6 +322,13 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
     return { code: ran.code, stderr: ran.stderr, stdout: ran.stdout };
   };
 
+  /** Runs a shell script on the machine as the managed account. */
+  const guest = async (script: string) => (await theShell()).run('login', script);
+
+  /** Runs a Hub command on the Hub's database. */
+  const hubDo = (...args: string[]) =>
+    hubCommand(hubBinary, home, [...args, '--database', database]);
+
   const apply = () => cli('apply', '--yes', '--format', 'json');
   const readPlan = async () => {
     const result = await cli('plan', '--format', 'json');
@@ -1093,11 +1100,90 @@ consumer:
     }
     return result.plan;
   };
+  test('a database copied while a procedure ran is held once the procedure went on, and runs nothing of it again', async () => {
+    // The steps' files, in a folder of the managed account's home.
+    const proof = '"$HOME/.handspike-restore-proof"';
+    const file = join(checkout, 'fleet/procedures/restore-proof.yaml');
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      `stages:
+  - name: first
+    on: {node: ${node}}
+    steps:
+      - name: backup
+        apply: |
+          cd ${proof}
+          touch working
+          until test -f release; do sleep 1; done
+          echo backup >> log
+  - name: second
+    on: {node: ${node}}
+    steps:
+      - name: migrate
+        apply: |
+          cd ${proof}
+          echo migrate >> log
+`,
+    );
+    const log = async () => (await guest(`cat ${proof}/log`)).stdout;
+    expect((await guest(`rm -rf ${proof}; mkdir ${proof}`)).code).toBe(0);
+    try {
+      const planned = z.looseObject({ digest: z.string(), warnings: z.array(z.string()) });
+      const { digest } = await until(
+        'the Node is ready for the procedure',
+        async () => {
+          const plan = await hubDo('procedure', 'plan', 'restore-proof', '--fleet', checkout);
+          expect(plan.code, plan.stderr).toBe(0);
+          return parsed(planned, plan);
+        },
+        ({ warnings }) => warnings.length === 0,
+      );
+      const running = hubDo('procedure', 'run', 'restore-proof', '--digest', digest);
+      await until(
+        'the first stage works',
+        async () => (await guest(`test -f ${proof}/working`)).code,
+        (code) => code === 0,
+      );
+      // The copy a nightly backup makes while the first stage works.
+      const copy = join(scratch, 'during-procedure.db');
+      fromHub((opened) => opened.run('VACUUM INTO ?', [copy]));
+      expect((await guest(`touch ${proof}/release`)).code).toBe(0);
+      const completed = await running;
+      expect(completed.code, completed.stderr).toBe(0);
+      expect(await log()).toBe('backup\nmigrate\n');
+
+      await theHub().stop();
+      for (const suffix of ['', '-wal', '-shm']) {
+        rmSync(`${database}${suffix}`, { force: true });
+      }
+      copyFileSync(copy, database);
+      const held = await hubDo('serve', '--listen', `${rigGateway(rig)}:0`);
+      expect(held.code).not.toBe(0);
+      expect(held.stderr).toContain('restore hold');
+
+      const confirmed = await hubDo('store', 'confirm-restore');
+      expect(confirmed.code, confirmed.stderr).toBe(0);
+      expect(confirmed.stderr).toContain('Stopped restore-proof');
+      expect(confirmed.stderr).toContain('plan every Node again');
+      const restartedAt = new Date().toISOString();
+      await theHub().start();
+      // The Node reports to the restored Hub twice, so whatever the Hub would send has gone out.
+      const heardAt = () => fromHub((opened) => lastReports(opened).get(node)?.heardAt ?? '');
+      const first = await until('the Node reports again', heardAt, (at) => at > restartedAt);
+      await until('the Node reports once more', heardAt, (at) => at > first);
+      expect(await log()).toBe('backup\nmigrate\n');
+      const status = await hubDo('procedure', 'status', 'restore-proof');
+      expect(parsed(z.looseObject({ state: z.string() }), status).state).toBe('stopped');
+    } finally {
+      rmSync(file);
+      await guest(`rm -rf ${proof}`);
+    }
+  });
+
   // Opt in on a new disposable Mac for each case. The operator changes this
   // fixture outside the recipe and the whole VM is discarded after the proof.
   test('a database restored from before a revocation is held, and a Hub rebuilt from a copy and its recovery key serves the Node again', async () => {
-    const hubDo = (...args: string[]) =>
-      hubCommand(hubBinary, home, [...args, '--database', database]);
     // A Hub that cannot open its store, or is held, ends at once instead of listening.
     const serveOnce = () => hubDo('serve', '--listen', `${rigGateway(rig)}:0`);
     const replaceDatabase = (copy: string, files: readonly string[]) => {
@@ -1126,7 +1212,9 @@ consumer:
     const heldServe = await serveOnce();
     expect(heldServe.code).not.toBe(0);
     expect(heldServe.stderr).toContain('restore hold');
-    expect(heldServe.stderr).toContain('from before a pairing or a revocation');
+    expect(heldServe.stderr).toContain(
+      'from before a pairing, a revocation, an approved SSH route or work',
+    );
     const heldList = await hubDo('node', 'list', '--fleet', checkout);
     expect(heldList.code).not.toBe(0);
     expect(heldList.stderr).toContain('store confirm-restore');

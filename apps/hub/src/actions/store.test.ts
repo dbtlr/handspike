@@ -17,11 +17,14 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
 import { writeCheckout } from '../apply/fixture.js';
+import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
+import { releaseStore } from '../database/releases.js';
+import { recordMissed } from '../rollouts/missed.js';
 import { readKeyFile, storeKeyPath } from '../store/key-file.js';
 import { nextKeyPath } from '../store/state.js';
 import { hubStore } from '../store/store.js';
@@ -126,6 +129,10 @@ test('a Hub rebuilt from a database copy and a recovery key opens its store agai
   expect(confirmed.code).toBe(0);
   expect(confirmed.err).toContain(`node-a: paired at ${at(0)}.`);
   expect(confirmed.err).toContain(`node-b: revoked at ${at(2)}.`);
+  // Pairing needs a running Hub, so it comes after the start.
+  expect(confirmed.err).toMatch(
+    /Before the Hub starts, revoke each Node .*\n\s*Once the Hub runs, pair again each Node .* then plan every Node again/u,
+  );
   expect(JSON.parse(confirmed.out)).toEqual([
     { node: 'node-a', pairedAt: at(0), pairing: 'paired', revokedAt: null },
     { node: 'node-b', pairedAt: at(1), pairing: 'revoked', revokedAt: at(2) },
@@ -345,6 +352,42 @@ test('confirm-restore stops a procedure and a rollback that the copy says still 
     expect(procedureStore(database).running()).toEqual([]);
     expect(procedureStore(database).getRollback(rollback)?.state).toBe('stopped');
     expect(procedureStore(database).get(procedure)?.reason).toContain('restored from a copy');
+  } finally {
+    database.close();
+  }
+});
+
+test('confirm-restore ends what the copy says a Node is owed, names it, and says what to do next', async () => {
+  seed();
+  const before = openDatabase(path);
+  const work = { owed: ['files.file:~/a'], staged: [] };
+  behindStore(before).mark(nodeA, 'held', 'Held.', undefined, at(3), false, work);
+  const missed = { procedure: 'update', stage: 'last' };
+  recordMissed(before, nodeA, missed, 'unreached', at(4));
+  procedureStore(before).record(
+    {
+      digest: 'd'.repeat(64),
+      from: undefined,
+      identity: newProcedureRunIdentity(),
+      inputs: {},
+      onFailure: 'stop',
+      procedure: 'update',
+      stages: [{ name: 'last', nodes: [{ node: nodeA, steps: [] }] }],
+    },
+    at(5),
+  );
+  before.close();
+  rmSync(trustFilePath(path));
+
+  const confirmed = await run('store', 'confirm-restore');
+  expect(confirmed.code).toBe(0);
+  expect(confirmed.err).toContain('Stopped update');
+  expect(confirmed.err).toContain('no longer behind: node-a');
+  expect(confirmed.err).toContain('handspike-hub node plan');
+  const database = openDatabase(path);
+  try {
+    expect(behindStore(database).get(nodeA)).toBeUndefined();
+    expect(releaseStore(database).missed(nodeA)).toEqual([]);
   } finally {
     database.close();
   }

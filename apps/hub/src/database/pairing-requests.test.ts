@@ -257,7 +257,7 @@ test('approval pairs the Node with the hashes its Agent sent and answers the rea
   expect(credentials.node(nodeA)).toMatchObject({
     pairedAt: t(minute),
   });
-  expect(readState(database)?.count).toBe(before + 1);
+  expect(readState(database)?.count).toBe(before + 2);
   expect(spent(asked.code)).toBe(true);
 
   const hubCredential = hubCredentials(database).get(nodeA) ?? '';

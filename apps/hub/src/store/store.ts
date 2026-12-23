@@ -5,7 +5,6 @@ import { openEntry, sealEntry } from './seal.js';
 import type { StoreKey } from './seal.js';
 import {
   nextKeyPath,
-  raiseTrustCount,
   readState,
   RestoreHoldError,
   StoreKeyMismatchError,
@@ -29,8 +28,6 @@ export type HubStore = {
   put: (name: string, value: string) => void;
   /** Deletes the entry `name`. */
   remove: (name: string) => void;
-  /** Raises the trust count for a pairing or a revocation, inside its transaction. */
-  raiseTrustCount: () => void;
 };
 
 type EntryRow = { key_id: string; nonce: Uint8Array; sealed: Uint8Array };
@@ -87,9 +84,6 @@ export function hubStore(database: Database): HubStore {
       const key = keyOf(database, state.keyId);
       const sealed = sealEntry(key, name, value);
       upsert.run(name, key.id, sealed.nonce, sealed.sealed);
-    },
-    raiseTrustCount: () => {
-      raiseTrustCount(database);
     },
     remove: (name) => {
       remove.run(name);

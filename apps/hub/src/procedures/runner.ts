@@ -870,6 +870,23 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
     inFlight.add(work);
   }
 
+  // Records a start with `record` and launches it. `recordRaising` can throw with the start recorded,
+  // when only its last write of the trust file fails. That start goes on: a later one would be refused
+  // while it is going, and its first move brings the file up before anything is sent.
+  function recordAndLaunch(identity: ProcedureRunIdentity, record: () => void): void {
+    try {
+      record();
+    } catch (error) {
+      if (goingOn(identity) === undefined) {
+        throw error;
+      }
+      settings.warn(
+        `The Hub recorded the start of a procedure but could not finish raising its trust count: ${messageOf(error)}`,
+      );
+    }
+    launch(identity);
+  }
+
   // The answer to a start while a run or a rollback of the same procedure is still going.
   function refusedWhileGoing(procedure: string): StartAnswer | undefined {
     const going = stillGoing(database, procedure);
@@ -923,30 +940,31 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         return { outcome: 'refused', problems };
       }
       const identity = newProcedureRunIdentity();
-      store.record(
-        {
-          digest,
-          earlier: earlierSteps(composed.earlier),
-          from: request.from,
-          identity,
-          inputs: Object.fromEntries(request.inputs),
-          onFailure: composed.onFailure,
-          onFailureGiven: request.onFailure !== undefined,
-          order: composed.order,
-          procedure: request.procedure,
-          stages: composed.stages.map(({ name, nodes, rollout }) => ({
-            name,
-            nodes: nodes.map(({ listed, node, steps }) => ({
-              listed: listed.map(({ name: what, text, thing }) => ({ name: what, text, thing })),
-              node,
-              steps: recordedSteps(steps),
+      recordAndLaunch(identity, () => {
+        store.record(
+          {
+            digest,
+            earlier: earlierSteps(composed.earlier),
+            from: request.from,
+            identity,
+            inputs: Object.fromEntries(request.inputs),
+            onFailure: composed.onFailure,
+            onFailureGiven: request.onFailure !== undefined,
+            order: composed.order,
+            procedure: request.procedure,
+            stages: composed.stages.map(({ name, nodes, rollout }) => ({
+              name,
+              nodes: nodes.map(({ listed, node, steps }) => ({
+                listed: listed.map(({ name: what, text, thing }) => ({ name: what, text, thing })),
+                node,
+                steps: recordedSteps(steps),
+              })),
+              rollout: rollout !== undefined,
             })),
-            rollout: rollout !== undefined,
-          })),
-        },
-        now(),
-      );
-      launch(identity);
+          },
+          now(),
+        );
+      });
       return { outcome: 'started', run: identity };
     },
     startRollback: async ({ digest, procedure }) => {
@@ -991,8 +1009,9 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         return { outcome: 'refused', problems };
       }
       const identity = newProcedureRunIdentity();
-      store.recordRollback({ attempt, digest, identity, stages }, now());
-      launch(identity);
+      recordAndLaunch(identity, () => {
+        store.recordRollback({ attempt, digest, identity, stages }, now());
+      });
       return { outcome: 'started', run: identity };
     },
     stop: async () => {

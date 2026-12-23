@@ -355,16 +355,33 @@ export function runPusher({
         return { kind: 'not-admitted' };
       }
       options.onRecording?.(push.run);
-      runs.recordPending(
-        node,
-        push.run,
-        push.log,
-        push.operations,
-        now(),
-        push.sudoPassword !== undefined || options.authorized === true,
-        options.changes,
-        options.procedure,
-      );
+      try {
+        runs.recordPending(
+          node,
+          push.run,
+          push.log,
+          push.operations,
+          now(),
+          push.sudoPassword !== undefined || options.authorized === true,
+          options.changes,
+          options.procedure,
+        );
+      } catch (error) {
+        // The run may be recorded although this throws, as `recordRaising` says. Nothing was sent, so
+        // it must not stay pending, which would keep the Node busy. No record is no change.
+        try {
+          runs.recordRefused(
+            push.run,
+            'the Hub could not finish recording the push',
+            'The Hub could not finish recording the push, so it sent nothing and none of the run was carried out.',
+            now(),
+          );
+        } catch {
+          // On a full disk this can fail too. The run then stays pending, and the next apply, or the
+          // next Hub to serve, withdraws it before it pushes. The first failure is the one to report.
+        }
+        throw error;
+      }
       const outcome = unreached ?? (await pushToAgent(target, push));
       switch (outcome.kind) {
         case 'accepted': {

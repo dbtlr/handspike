@@ -53,7 +53,7 @@ export const resetCommand = new Command('reset', {
 
 export const confirmRestoreCommand = new Command('confirm-restore', {
   description:
-    'End the restore hold. It lists every Node the database holds as paired or revoked, so that each Node revoked after the database was copied can be revoked again, and each Node paired after it paired again, before the Hub starts. The list is written to stdout as JSON.',
+    'End the restore hold. It lists every Node the database holds as paired or revoked, so that each Node revoked after the database was copied can be revoked again, and each Node paired after it paired again, before the Hub starts. It stops each procedure and rollback that was running in the copy, and ends what the copy says a Node is still owed, so plan every Node again once the Hub runs. The list is written to stdout as JSON.',
 })
   .options(databaseOption)
   .rows<TrustedNode>({ views: { json: json() } })

@@ -17,8 +17,9 @@ import { recheck } from '@handspike/engine/formula/drift.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
 import { builtInFormulas, retiredFormulas } from '@handspike/engine/formulas/index.js';
 import { applyFinisher } from '@handspike/hub/src/apply/finisher.js';
-import { pushLockFolder } from '@handspike/hub/src/apply/push-lock.js';
+import { holdStalePending, pushLockFolder } from '@handspike/hub/src/apply/push-lock.js';
 import { hasOpenRootWork } from '@handspike/hub/src/apply/standing-sudo.js';
+import { agentConnections } from '@handspike/hub/src/database/agent-connections.js';
 import { authenticateWith, nodeCredentials } from '@handspike/hub/src/database/credentials.js';
 import { openDatabase } from '@handspike/hub/src/database/open.js';
 import { pairForTest } from '@handspike/hub/src/database/pairing-fixture.js';
@@ -195,6 +196,8 @@ export type AgentAnswer = Awaited<ReturnType<AgentHandlers['serve']>>;
  * whose requests it can stop answering while its Agent connections stay.
  */
 export type LiveHub = {
+  /** The Node's part of the pairing, for a later round trip to resume. */
+  readonly pairing: NodePart;
   readonly recovery: ReturnType<typeof networkRecovery>;
   checkSsh: CheckSsh;
   readonly database: Database;
@@ -273,6 +276,11 @@ export type RoundTrip = {
 };
 
 export type RoundTripOptions = {
+  /**
+   * The pairing of an earlier round trip in the same folder, whose Hub database, Agent state and home
+   * this one goes on with. Without it the Node is paired anew.
+   */
+  readonly resume?: NodePart;
   readonly programs?: Record<string, ScriptedProgram>;
   /** The path of a program that runs in place of the machine's sudo, which refuses by default. */
   readonly sudo?: string | undefined;
@@ -324,6 +332,7 @@ export async function startRoundTrip(
     withdrawAttempts,
     programs,
     sudo,
+    resume,
     agentClock = () => new Date(),
     formulas = builtInFormulas,
   }: RoundTripOptions = {},
@@ -347,7 +356,10 @@ export async function startRoundTrip(
     const database = openDatabase(join(scratch, 'hub.db'));
     closers.push(() => database.close());
     hubSkewMs = 0;
-    const issued = pairOnHub(database, node, hubNow());
+    const issued = resume ?? pairOnHub(database, node, hubNow());
+    // As `serve` does at its start.
+    holdStalePending(database, pushLockFolder(join(scratch, 'hub.db')), hubNow());
+    agentConnections(database).closeAll(hubNow());
     const links = agentLinks({ database, now: hubNow, version });
     const pusher = runPusher({
       calls: links,
@@ -460,6 +472,7 @@ export async function startRoundTrip(
       links,
       now: hubNow,
       origin,
+      pairing: issued,
       pauseRequests: (includeConnection = false) => {
         pauseConnection = includeConnection;
         paused = true;
@@ -508,7 +521,7 @@ export async function startRoundTrip(
     };
 
     const home = join(scratch, 'home');
-    mkdirSync(home);
+    mkdirSync(home, { recursive: true });
 
     // Stands between the Agent's connection and its handling of each call, as `trip.onCall` sets.
     let onCall: RoundTrip['onCall'];

@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { resolve } from 'node:path';
 
+import type { NodeIdentity } from '@handspike/api/identity.js';
 import { EX_USAGE, FatalError } from '@loomcli/core';
 import type { ActionHandler } from '@loomcli/core';
 
@@ -11,12 +12,14 @@ import type {
   restoreKeyCommand,
   rotateKeyCommand,
 } from '../commands/store.js';
+import { behindStore } from '../database/behind.js';
 import { trustedNodes } from '../database/node-list.js';
 import type { TrustedNode } from '../database/node-list.js';
 import { openDatabase } from '../database/open.js';
 import { procedureStore } from '../database/procedures.js';
+import { releaseStore } from '../database/releases.js';
 import { exportKey, resetStore, restoreKey, rotateKey } from '../store/keys.js';
-import { confirmRestore, underWriteLock } from '../store/state.js';
+import { confirmRestore } from '../store/state.js';
 import { databasePathFrom } from './serve.js';
 
 // The `store` commands. Each opens the database without the store's check, because it
@@ -115,17 +118,26 @@ function describeTrusted(node: TrustedNode): string {
   return `${node.node}: paired at ${node.pairedAt}${again}.`;
 }
 
+/** What the end of the hold ended of the copy: procedures by name, and what Nodes were owed. */
+type Ended = { readonly behind: readonly NodeIdentity[]; readonly procedures: readonly string[] };
+
 // The copy may say that a procedure still runs which went on, or ended, after the copy was made. To
-// go on from it could run an action a second time under one approval.
-function stopRestoredProcedures(database: Database, at: string): void {
-  const procedures = procedureStore(database);
-  for (const run of procedures.running()) {
-    procedures.stop(
+// go on from it could run an action a second time under one approval. It may also say that a Node is
+// owed work the Hub has delivered since, and catch-up for that Node could send it an edit that no one
+// applied. So the Hub goes on with neither.
+function endRestoredWork(database: Database, at: string): Ended {
+  const store = procedureStore(database);
+  const procedures = store.running().map((run) => {
+    const { procedure } = (store.get(run) ?? store.getRollback(run))!;
+    store.stop(
       run,
       'The database was restored from a copy, so the Hub does not know what ran after it was made.',
       at,
     );
-  }
+    return procedure;
+  });
+  releaseStore(database).forgetMissed();
+  return { behind: behindStore(database).forget(), procedures };
 }
 
 export const confirmStoreRestore: ActionHandler<typeof confirmRestoreCommand> = async ({
@@ -136,15 +148,12 @@ export const confirmStoreRestore: ActionHandler<typeof confirmRestoreCommand> = 
   const database = openForStore(host, options.database);
   let nodes: TrustedNode[];
   let confirmed: boolean;
+  let ended: Ended = { behind: [], procedures: [] };
   try {
     nodes = trustedNodes(database);
-    // One transaction, so no Hub finds the restore confirmed and the procedure still going.
-    ({ confirmed } = underWriteLock(database, () => {
-      const ended = confirmRestore(database);
-      if (ended.confirmed) {
-        stopRestoredProcedures(database, new Date().toISOString());
-      }
-      return ended;
+    // One transaction, so no Hub finds the restore confirmed and the copy's work still going.
+    ({ confirmed } = confirmRestore(database, () => {
+      ended = endRestoredWork(database, new Date().toISOString());
     }));
   } finally {
     database.close();
@@ -158,7 +167,15 @@ export const confirmStoreRestore: ActionHandler<typeof confirmRestoreCommand> = 
     nodes.length === 0
       ? 'The database trusts no Node.'
       : `The database trusts these Nodes:\n${nodes.map(describeTrusted).join('\n')}`;
+  const stopped =
+    ended.procedures.length === 0
+      ? ''
+      : `\nStopped ${ended.procedures.join(', ')}, because the Hub does not know what ran after this database was copied. Check the Nodes before you start or roll back a procedure.`;
+  const behind =
+    ended.behind.length === 0
+      ? ''
+      : `\nThese Nodes were owed work when this database was copied and are no longer behind: ${ended.behind.join(', ')}.`;
   await out.info(
-    `Ended the restore hold. ${trusted}\nBefore the Hub starts, revoke each Node that was revoked after this database was copied, and pair again each Node paired after it.`,
+    `Ended the restore hold. ${trusted}${stopped}${behind}\nBefore the Hub starts, revoke each Node that was revoked after this database was copied.\nOnce the Hub runs, pair again each Node paired after the copy, then plan every Node again with handspike-hub node plan and apply what it still needs. This database does not know what the Hub recorded or sent after the copy, and the Hub finishes no apply or procedure from before the restore on its own.`,
   );
 };

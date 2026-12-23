@@ -5,6 +5,7 @@ import type { NodeIdentity, RunIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 import { z } from 'zod';
 
+import { needRaise, recordRaising } from '../store/state.js';
 import { runStore } from './runs.js';
 
 // The Hub's record of the Nodes that are behind: a Node with planned changes that are
@@ -36,7 +37,10 @@ export type BehindRecord = {
 };
 
 export type BehindStore = {
-  /** Marks `node` behind at `at`: it keeps `since`, and moves `recordedAt` forward, never back. */
+  /**
+   * Marks `node` behind at `at`: it keeps `since`, and moves `recordedAt` forward, never back. A mark
+   * that owes the Node work it was not owed before raises the trust count.
+   */
   mark: (
     node: NodeIdentity,
     reason: BehindReason,
@@ -48,10 +52,13 @@ export type BehindStore = {
   ) => void;
   /**
    * Ends the mark of `node` after a plan that started at `plannedAt` found nothing left to do, in
-   * one transaction. Keeps it when it was marked at or after `plannedAt`, or when a run of the Node
-   * is in progress.
+   * one transaction, and raises the trust count: catch-up from a copy with the mark could send the
+   * Node an edit no one applied. Keeps it when it was marked at or after `plannedAt`, or when a run
+   * of the Node is in progress.
    */
   clear: (node: NodeIdentity, plannedAt: string) => 'cleared' | 'kept';
+  /** Ends every mark, as a confirmed restore does, and names the Nodes that had one. */
+  forget: () => readonly NodeIdentity[];
   get: (node: NodeIdentity) => BehindRecord | undefined;
   /** Whether an apply owes `node` one of `staged`, the operations that wait for a stage now. */
   owes: (node: NodeIdentity, staged: readonly string[]) => boolean;
@@ -96,6 +103,7 @@ export function behindStore(database: Database): BehindStore {
   );
   const find = database.query<BehindRow, [string]>('SELECT * FROM node_behind WHERE node = ?');
   const remove = database.query('DELETE FROM node_behind WHERE node = ?');
+  const forget = database.query<{ node: string }, []>('DELETE FROM node_behind RETURNING node');
 
   // What the run of the mark completed is delivered, whatever an edit made of its declaration since.
   const owedOf = ({ owed, reason, run }: BehindRow): readonly string[] | undefined => {
@@ -109,25 +117,29 @@ export function behindStore(database: Database): BehindStore {
       .filter((id) => !operations?.some((op) => op.id === id && op.status === 'completed'));
   };
 
-  const clear = database.transaction(
-    (node: NodeIdentity, plannedAt: string): 'cleared' | 'kept' => {
-      const row = find.get(node);
-      if (row === null) {
-        return 'cleared';
-      }
-      if (row.recorded_at >= plannedAt || runs.inProgress(node) !== undefined) {
-        return 'kept';
-      }
-      remove.run(node);
+  const clear = (node: NodeIdentity, plannedAt: string): 'cleared' | 'kept' => {
+    const row = find.get(node);
+    if (row === null) {
       return 'cleared';
-    },
-  );
+    }
+    if (row.recorded_at >= plannedAt || runs.inProgress(node) !== undefined) {
+      return 'kept';
+    }
+    needRaise(database);
+    remove.run(node);
+    return 'cleared';
+  };
 
   return {
     clear: (node, plannedAt) => {
       assertInstant('plannedAt', plannedAt);
-      return clear.immediate(node, plannedAt);
+      return recordRaising(database, () => clear(node, plannedAt));
     },
+    forget: () =>
+      forget
+        .all()
+        .map((row) => nodeIdentitySchema.parse(row.node))
+        .toSorted(),
     get: (node) => {
       const row = find.get(node);
       return row === null
@@ -144,15 +156,18 @@ export function behindStore(database: Database): BehindStore {
     },
     mark: (node, reason, detail, run, at, needsSudo, work) => {
       assertInstant('at', at);
-      database
-        .transaction(() => {
-          const row = find.get(node);
-          const before = row === null ? [] : owedOf(row);
-          const owed = work === undefined ? before : owedAfter(before, work);
-          const recorded = owed === undefined ? null : JSON.stringify(owed);
-          upsert.run(node, reason, detail, run ?? null, at, needsSudo ? 1 : 0, recorded);
-        })
-        .immediate();
+      recordRaising(database, () => {
+        const row = find.get(node);
+        const before = row === null ? [] : owedOf(row);
+        const owed = work === undefined ? before : owedAfter(before, work);
+        // The Hub marks a Node again at its reports, which owes the Node nothing new.
+        const owesMore = row === null || owed?.some((id) => before?.includes(id) === false);
+        if (work !== undefined && owesMore) {
+          needRaise(database);
+        }
+        const recorded = owed === undefined ? null : JSON.stringify(owed);
+        upsert.run(node, reason, detail, run ?? null, at, needsSudo ? 1 : 0, recorded);
+      });
     },
     owes: (node, staged) => {
       const row = find.get(node);

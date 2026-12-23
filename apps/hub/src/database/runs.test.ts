@@ -16,6 +16,7 @@ import { hubRunStore } from './hub-runs.js';
 import { openDatabase } from './open.js';
 import { pairForTest } from './pairing-fixture.js';
 import { reportRecorder } from './reports.js';
+import type { RecordReport } from './reports.js';
 import { runStore } from './runs.js';
 import type { RunStore } from './runs.js';
 import { nodeStateStore, stateShiftLog } from './stores.js';
@@ -38,8 +39,11 @@ const t = (offsetMs: number): string =>
 // The Hub's clock in these tests, which a test moves.
 let hubTime = t(0);
 
-const record = (node: NodeIdentity, sent: Report): ReportAnswer =>
-  reportRecorder(database, () => hubTime)(node, sent);
+// The recorder a serving Hub makes at its start, which `startHub` makes again.
+let record: RecordReport;
+const startHub = () => {
+  record = reportRecorder(database, () => hubTime);
+};
 
 // An Agent's state-shift log: entries chained from the first, as the Agent appends them.
 class AgentLog {
@@ -119,6 +123,7 @@ beforeEach(() => {
   pairForTest(database, nodeA, t(0));
   pairForTest(database, nodeB, t(0));
   agent = new AgentLog(logOne);
+  startHub();
   // The Hub hears each Node's log before it pushes it anything.
   agent.send(0);
   new AgentLog(logOne, nodeB).send(0);
@@ -545,20 +550,33 @@ test('an interrupted failure whose working entry the Hub held before has its out
   });
 });
 
-test('an interrupted failure whose working entry arrives in the same report never ran', () => {
-  const run = acceptedRun();
-  agent.append('operation', working(run, 'brew:a'));
-  agent.append('operation', {
-    ...ended(run, 'brew:a', 'failed', 'the Agent stopped'),
-    interrupted: true,
-  });
-  agent.send(0);
-  expect(runs.get(run)?.operations[0]).toMatchObject({
-    neverRan: true,
-    outcomeUnknown: false,
-    status: 'failed',
-  });
-});
+test.each([
+  ['never ran', 'recorded since the Hub started', false],
+  ['has its outcome unknown', 'from before the Hub started', true],
+])(
+  'an interrupted failure whose working entry arrives in the same report %s, for a run %s',
+  (_outcome, _when, restarted) => {
+    const run = acceptedRun();
+    if (restarted) {
+      startHub();
+    }
+    // Every entry since the acceptance in one report, as after an outage.
+    agent.append('operation', working(run, 'brew:c'));
+    agent.append('operation', ended(run, 'brew:c', 'completed'));
+    agent.append('operation', working(run, 'brew:a'));
+    agent.append('operation', {
+      ...ended(run, 'brew:a', 'failed', 'the Agent stopped'),
+      interrupted: true,
+    });
+    agent.append('run', { event: 'ended', run });
+    agent.send(0);
+    expect(runs.get(run)?.operations).toMatchObject([
+      { neverRan: !restarted, outcomeUnknown: restarted, status: 'failed' },
+      {},
+      { neverRan: false, outcomeUnknown: false, status: 'completed' },
+    ]);
+  },
+);
 
 test('an entry at a place an answer named, with another digest, is a fork', () => {
   const run = pushed();
@@ -758,6 +776,7 @@ test('activity replays once per Node and log, independent of time, and cannot cr
   agent.send(0);
   database.close();
   database = openDatabase(join(directory, 'hub.db'));
+  startHub();
   agent.send(0);
   expect(readActivity(database, nodeA)).toMatchObject([
     {
@@ -933,6 +952,8 @@ test('job evidence survives gaps and replays once per Node, job, installation an
 
 test('the changing entry holds its Node through replay, a restart and interruption', () => {
   const run = newRunIdentity();
+  // An apply marks its Node before it records the run.
+  behindStore(database).mark(nodeA, 'applying', 'Applying.', run, hubTime);
   runs.recordPending(
     nodeA,
     run,
@@ -952,6 +973,7 @@ test('the changing entry holds its Node through replay, a restart and interrupti
   agent.send(0);
   database.close();
   database = openDatabase(join(directory, 'hub.db'));
+  startHub();
   runs = runStore(database);
   agent.append('operation', { ...ended(run, 'brew:a', 'failed'), interrupted: true });
   agent.append('run', { event: 'ended', run });

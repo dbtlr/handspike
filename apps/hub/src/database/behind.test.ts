@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { at, nodeReporter } from '../apply/fixture.js';
 import { behindStore } from './behind.js';
 import type { BehindStore } from './behind.js';
+import { advanceBarrier, networkHold } from './network-hold.js';
 import { openDatabase } from './open.js';
 import { pairForTest } from './pairing-fixture.js';
 import { runStore } from './runs.js';
@@ -17,6 +18,7 @@ const nodeB = nodeIdentitySchema.parse('node-b');
 let database: Database;
 let behind: BehindStore;
 let log = '';
+let report: ReturnType<typeof nodeReporter>['report'];
 
 beforeEach(() => {
   database = openDatabase(join(makeScratchDirectory('hub-behind'), 'hub.db'));
@@ -27,6 +29,7 @@ beforeEach(() => {
   const reporter = nodeReporter(database, nodeA);
   reporter.report();
   log = reporter.log;
+  report = (shape) => reporter.report(shape);
 });
 
 afterEach(() => {
@@ -93,4 +96,50 @@ test('a clear keeps the mark while a run of the Node is in progress', () => {
 
 test('clearing a Node that is not behind clears', () => {
   expect(behind.clear(nodeA, at(1))).toBe('cleared');
+});
+
+test('a network change that succeeds after a restore ended every mark leaves the Node not behind', () => {
+  const run = newRunIdentity();
+  const operation = 'scripts.step:route';
+  const change = {
+    attended: true,
+    barrier: true,
+    formula: 'scripts.step',
+    formulaVersion: 1,
+    id: operation,
+    inputs: {},
+    network: 'agent' as const,
+    requires: [],
+  };
+  behind.mark(nodeA, 'applying', 'Applying.', run, at(1));
+  runStore(database).recordPending(nodeA, run, log as never, [change], at(1));
+  expect(behind.forget()).toEqual([nodeA]);
+
+  const network = (phase: string) => ({
+    kind: 'run' as const,
+    payload: { event: 'network', operation, phase, run },
+  });
+  report({
+    extra: [
+      { kind: 'run', payload: { event: 'accepted', operations: [operation], run } },
+      { kind: 'operation', payload: { operation, run, status: 'working' } },
+      network('changing'),
+      network('checking'),
+    ],
+  });
+  const hold = networkHold(database, nodeA)!;
+  expect(hold.phase).toBe('checking');
+  expect(advanceBarrier(database, hold, 'passed', 'Passed.', at(3))).toBe(true);
+  report({
+    extra: [
+      {
+        kind: 'operation',
+        payload: { detail: 'Done.', operation, run, status: 'completed' },
+      },
+      { kind: 'run', payload: { event: 'ended', run } },
+    ],
+  });
+  expect(networkHold(database, nodeA)).toBeNull();
+  // Behind again, catch-up would send what the operator has yet to review.
+  expect(behind.get(nodeA)).toBeUndefined();
 });

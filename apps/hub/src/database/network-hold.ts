@@ -32,12 +32,15 @@ export function networkDetail(hold: NetworkHold) {
 }
 
 // A Node is behind on its own configuration. A procedure's step is no part of it, so neither its
-// hold nor its success says anything about the Node being behind.
+// hold nor its success says anything about the Node being behind. An apply marks its Node before it
+// sends a network change, so a Node with no mark had it ended by a confirmed restore, and only a
+// change that failed marks it again.
 function mark(database: Database, hold: NetworkHold, event: 'held' | 'hold-changed', at: string) {
-  const { node, run, detail } = hold;
+  const { node, run, detail, phase } = hold;
   recordNetworkHold(database, node, run, event, detail, at);
-  if (!isProcedureRun(database, run)) {
-    behindStore(database).mark(node, 'held', networkDetail(hold), run, at);
+  const behind = behindStore(database);
+  if (!isProcedureRun(database, run) && (phase === 'failed' || behind.get(node) !== undefined)) {
+    behind.mark(node, 'held', networkDetail(hold), run, at);
   }
 }
 
@@ -103,8 +106,9 @@ export function clearBarrier(database: Database, hold: NetworkHold, at: string) 
           : 'Network checks passed and a fresh plan was approved.',
         at,
       );
-      if (phase === 'passed' && !isProcedureRun(database, run)) {
-        behindStore(database).mark(node, 'applying', 'Network checks passed.', run, at);
+      const behind = behindStore(database);
+      if (phase === 'passed' && !isProcedureRun(database, run) && behind.get(node) !== undefined) {
+        behind.mark(node, 'applying', 'Network checks passed.', run, at);
       }
       return true;
     })

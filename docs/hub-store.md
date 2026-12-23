@@ -8,7 +8,7 @@ Three files sit together in the Hub's state folder:
 |---|---|
 | `hub.db` | The database, with every store entry as ciphertext |
 | `hub.db.store-key` | The store key, which opens the entries |
-| `hub.db.trust` | The trust count, which shows a restored database |
+| `hub.db.trust` | The trust count, which shows a database older than what its Hub recorded |
 
 Every command on this page runs on the Hub's machine, as the Hub's account, and takes `--database` when the database is not in the default place.
 
@@ -24,7 +24,13 @@ The command writes `recovery.key` with mode 0600 and refuses a file that exists.
 
 ## Back up the database
 
-Copy `hub.db` while the Hub is stopped, or take a copy from a running Hub with SQLite's `VACUUM INTO`. The copy holds every secret only as ciphertext.
+Make every copy with SQLite's `VACUUM INTO`, whether the Hub is running or stopped. Name a file that does not exist:
+
+```sh
+(umask 077 && sqlite3 ~/.local/state/handspike-hub/hub.db "VACUUM INTO 'hub-backup.db'")
+```
+
+Do not copy `hub.db` as a file. After a crash, what the Hub wrote last can still be in `hub.db-wal`, so a plain copy of `hub.db` can lack it, and can even be empty. `VACUUM INTO` reads both files and writes one whole database. The copy holds every secret only as ciphertext, and `umask 077` keeps it readable only by the Hub's account.
 
 Leave `hub.db.store-key` and `hub.db.trust` out of the backup. The recovery key is the copy of the first. The second must not travel with the database, because the Hub compares them to find a restore.
 
@@ -33,25 +39,57 @@ A copy of the database opens only with the store key of the time it was made. No
 ## Restore a database on the same Hub
 
 1. Stop the Hub.
-2. Replace `hub.db` with the copy. Remove `hub.db-wal` and `hub.db-shm` when they are there.
-3. Start the Hub. It refuses to start and names the restore hold, because the copy is from before a pairing or a revocation. When it names the store key file instead, the copy is from before a rotation: move `hub.db.store-key` away, and put the recovery key of that time in place with `store restore-key`.
+2. Replace `hub.db` with the copy. Remove `hub.db-wal` and `hub.db-shm` when they are there. Leave the `ssh` folder as it is.
+3. Start the Hub. It refuses to start and names the restore hold when the copy is older than something the Hub recorded since: a pairing, a revocation, the SSH route of an adoption or of `node access`, or work for a Node. When it names the store key file instead, the copy is from before a rotation: move `hub.db.store-key` away, and put the recovery key of that time in place with `store restore-key`.
 4. Confirm the restore:
 
    ```sh
    handspike-hub store confirm-restore
    ```
 
-   The command lists every Node the restored database holds as paired or revoked. A [procedure](procedures.md) that was running when the copy was made is recorded as stopped, and so is a rollback that was running, because the Hub does not know what ran after it. Check its Nodes before you start it again.
+   The command lists every Node the restored database holds as paired or revoked. It also ends the work that was going on in the copy, because the Hub does not know what ran after the copy was made:
+
+   - A [procedure](procedures.md) that was running is recorded as stopped, and so is a rollback that was running. The command names each one. Check its Nodes before you start it again.
+   - A Node that was behind no longer is. The command names each one. The Hub finishes no apply from before the restore on its own, so a Node receives nothing until you apply.
+
+   What the stages of a procedure had released in the copy stays released. A listed declaration that a stage released after the copy was made waits for that stage again.
 5. Revoke each Node that was revoked after the copy was made:
 
    ```sh
    handspike-hub node revoke node-a
    ```
 
-6. Pair again each Node that was paired after the copy was made, as [Pair a Node with the Hub](pairing.md#replace-a-pairing) describes. The restored database holds that Node's earlier credentials, or none.
-7. Start the Hub.
+6. Start the Hub. It brings each Node's Agent and CLI to its own version, as at every start.
+7. Pair again each Node that was paired after the copy was made, as [Pair a Node with the Hub](pairing.md#replace-a-pairing) describes. The restored database holds that Node's earlier credentials, or none.
+8. Once each Node has reported, plan every Node again, those the command did not name included, and apply what each still needs:
 
-The Hub is not held when the copy holds the same trust count as the trust file. That copy was made after the last pairing or revocation, so it trusts the same Nodes.
+   ```sh
+   handspike-hub node plan node-a --fleet "$checkout"
+   ```
+
+   The restored database cannot tell any of these things, when they happened after the copy was made:
+
+   - A Node fell behind, or a stage released a declaration.
+   - A procedure started. Check its Nodes before you start it again, because its actions may have run.
+   - A Node that was already paired was adopted. Run `node adopt` again for that Node. Until then, a network change does not prove the managed SSH login.
+   - An SSH route was approved. Run [`node access`](server-access.md) again for that Node. Until then, a network change does not prove the administrator's SSH login.
+9. If `node list` shows a network hold, a network change failed after the copy was made. [Recover the hold](network-recovery.md#recover-a-hold-the-hub-did-not-record) before you apply.
+
+### Which copies are held
+
+The Hub raises the trust count in `hub.db` and `hub.db.trust` before it records any of these, and again together with the record:
+
+- A pairing or a revocation.
+- The SSH route of a Node, when `node adopt` first records it or an operator approves it with `node access`.
+- A push of a run to a Node.
+- An apply that leaves a Node behind, or a Node that has caught up.
+- The start or the end of a procedure or a rollback, and the start or the end of each of its stages. The release of a listed declaration is the start of a stage.
+
+A copy made before one of them, or while the Hub was recording it, has a lower count than `hub.db.trust`, so the Hub is held. A copy with nothing newer behind it opens without a hold, and the Hub goes on from it.
+
+The progress of a step alone does not hold a copy, because the Agent reports it again. A step that was cut off during a run from before the Hub last started has an unknown outcome, even when it never started, because the Hub cannot tell the two apart. Check the Node, then apply again.
+
+A Hub that crashes is not held when it starts again, even when it crashed while it raised the count. When the disk is full, the pairing, the push or the procedure fails with an error, and the Hub sends nothing until it has written both counts. The change itself can already be recorded when only the last write failed. Free some space, then check with `node list` or `procedure status` before you repeat the command.
 
 ## Rebuild a Hub on a new machine
 
@@ -63,8 +101,8 @@ The Hub is not held when the copy holds the same trust count as the trust file. 
    ```
 
    The command refuses a recovery key that is not the key of this database, such as one exported before a rotation.
-3. Confirm the restore, then revoke and pair as in the section above. A rebuilt Hub has no trust file, so it is always held.
-4. Start the Hub.
+3. Confirm the restore, then revoke as in the section above. A rebuilt Hub has no trust file, so it is always held.
+4. Start the Hub, then pair again and plan every Node again as in the section above.
 
 A Hub at a new address must also pair every Node again, because each Node sends its credentials only to the origin it was paired with. Give `serve` the new name with `--name`.
 
@@ -108,6 +146,8 @@ A Hub from before the store kept each Hub credential in its database in plain fo
 |---|---|---|
 | The Hub's store key file is missing | The database records a key, and no key file is beside it | Restore the recovery key, or reset the store |
 | The store key file holds another store's key | The key file is not the one this database's entries were encrypted under | Move that file away, then restore the recovery key or reset the store |
-| The Hub is in the restore hold | The database and the trust file disagree | Run `store confirm-restore`, then revoke and pair as above |
+| The Hub is in the restore hold | The database and the trust file disagree | Run `store confirm-restore`, revoke, start the Hub, then pair and plan as above |
 
 A database copied before the store existed carries no trust count. Restored where no store key file and no trust file is, it starts unheld. Revoke again every Node that was revoked after that copy was made.
+
+A copy made by a Hub that did not yet raise the trust count for its work can open without a hold although work followed it. Make a new backup after you update the Hub, and do not restore an older one.

@@ -11,6 +11,7 @@ import { nodeStateStore } from '../database/stores.js';
 import type { Recovery } from '../network/recovery.js';
 import { localIdentity } from '../network/ssh.js';
 import type { PushRefusal, RunPusher } from '../runs/push.js';
+import { recordRaising } from '../store/state.js';
 import { notAtVersionDetail } from '../update/describe.js';
 import { inventoryCheck, networkChecksFor, nothingOwed, workOf } from './plan.js';
 import type { HeldOperation, NodePlan, PlanContext } from './plan.js';
@@ -217,12 +218,10 @@ export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): b
 
 /** A decision that marks the Node behind also records the holds the plan found. */
 export function markPlan(c: ApplyContext, plan: NodePlan, mark: () => void) {
-  c.database
-    .transaction(() => {
-      recordApplyHolds(c.database, plan, c.now());
-      mark();
-    })
-    .immediate();
+  recordRaising(c.database, () => {
+    recordApplyHolds(c.database, plan, c.now());
+    mark();
+  });
 }
 
 /**
@@ -233,16 +232,14 @@ export function markPlan(c: ApplyContext, plan: NodePlan, mark: () => void) {
 function settleOwed(c: ApplyContext, plan: NodePlan): 'cleared' | 'kept' {
   const { node, plannedAt } = plan;
   const behind = behindStore(c.database);
-  return c.database
-    .transaction(() => {
-      const owes = (plan.missed?.owed.length ?? 0) > 0 || behind.owes(node, workOf(plan).staged);
-      const result = owes ? 'kept' : behind.clear(node, plannedAt);
-      if (result === 'cleared' || plan.held.length > 0) {
-        recordApplyHolds(c.database, plan, c.now());
-      }
-      return result;
-    })
-    .immediate();
+  return recordRaising(c.database, () => {
+    const owes = (plan.missed?.owed.length ?? 0) > 0 || behind.owes(node, workOf(plan).staged);
+    const result = owes ? 'kept' : behind.clear(node, plannedAt);
+    if (result === 'cleared' || plan.held.length > 0) {
+      recordApplyHolds(c.database, plan, c.now());
+    }
+    return result;
+  });
 }
 
 /**

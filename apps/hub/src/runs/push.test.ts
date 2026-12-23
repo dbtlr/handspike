@@ -17,6 +17,9 @@ import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { reportRecorder } from '../database/reports.js';
 import { runStore } from '../database/runs.js';
+import { failAfterRaisePoint } from '../store/raise-points.fixture.js';
+import { readState } from '../store/state.js';
+import { readTrustFile, trustFilePath } from '../store/trust-file.js';
 import { runPusher } from './push.js';
 import type { RunPusherSettings } from './push.js';
 import { scriptedCalls } from './scripted-calls.js';
@@ -148,6 +151,35 @@ const accept =
 function lastPushedRun(): string {
   return runPushSchema.parse(pushes().at(-1)?.body).run;
 }
+
+test('a push whose record the Hub could not finish sends nothing, never keeps the Node busy, and can be made again', async () => {
+  answers.run = [accept(202)];
+  failAfterRaisePoint(database, 'between the record and its file write');
+  await expect(pusher().pushRun(nodeA, operations)).rejects.toThrow('EACCES');
+  expect(sent()).toEqual([]);
+  expect(runs().list(nodeA)).toMatchObject([
+    { operations: [{ status: 'skipped' }, { status: 'skipped' }], outcome: 'refused' },
+  ]);
+  expect(runs().inProgress(nodeA)).toBeUndefined();
+
+  const again = await pusher().pushRun(nodeA, operations);
+  expect(again).toMatchObject({ kind: 'pushed', outcome: 'accepted' });
+  expect(pushes()).toHaveLength(1);
+});
+
+test('a push leaves only once the database and the trust file hold the final count', async () => {
+  const before = readState(database)!.count;
+  let seen: unknown;
+  answers.run = [
+    (body) => {
+      seen = [readState(database), readTrustFile(trustFilePath(database.filename))];
+      return accept(202)(body);
+    },
+  ];
+  await pusher().pushRun(nodeA, operations);
+  expect(seen).toMatchObject([{ count: before + 2 }, { count: before + 2 }]);
+  expect(readState(database)?.count).toBe(before + 2);
+});
 
 test('a push is the run call on the Node’s connection, names the Node’s current log, and is recorded accepted', async () => {
   answers.run = [accept(202)];
