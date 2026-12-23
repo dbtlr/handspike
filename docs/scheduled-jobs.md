@@ -131,6 +131,11 @@ reconnects: catch-up never changes a job. Check the
 The Hub waits for evidence before calling a time missed. It never receives
 command output.
 
+A change turns the old schedule off before it installs the new one. When the job
+is running, or the change fails after that point, neither schedule starts the job
+until you apply again. `handspike-hub node jobs` then shows the job as `pending`
+and reports no missed times, so check each changed job after the apply.
+
 ## Withdraw a job
 
 Remove it from the effective recipe and inspect the plan. Apply to stop future

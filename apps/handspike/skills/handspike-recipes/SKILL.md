@@ -81,7 +81,7 @@ approval or password.
 
 ## Work the loop
 
-The Hub plans from the checkout that `handspike-hub serve --fleet` names. Editing that checkout starts no run. Your edit shows up in the next plan.
+The Hub plans from the checkout that `handspike-hub serve --fleet` names. Editing that checkout starts no run on a Node that is up to date. Your edit shows up in the next plan. **A Node that is behind is different**, also when only a change held for sudo is left: its next report sends the routine part of your edit, removals included, with no other apply. So edit a copy of the checkout, plan from the copy, and move the edit over once you have reviewed it.
 
 1. **Declare.** Edit the checkout.
 2. **Plan.** On a Node, `handspike plan` shows that Node's plan. On the Hub, `handspike-hub node plan <node> --fleet <checkout>` shows the plan for any Node. A plan lists each change, the operations it would send, the work it holds and why, and what it cannot apply. A declaration the Hub refuses fails the plan, with an error that names the file and the problem. Fix the file and plan again.

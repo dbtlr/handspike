@@ -1,7 +1,11 @@
 # Composing a Node's configuration
 
 The Hub reads the Fleet checkout when it plans. Editing a declaration changes the
-next plan for each Node that uses it. An edit alone starts no run.
+next plan for each Node that uses it. An edit alone starts no run on a Node that
+is up to date. On a Node that an earlier apply left behind, also with only a
+change held for sudo, the next report sends the routine part of the edit,
+removals included. Edit a copy of the checkout, and move the edit over once you
+have reviewed its plan.
 
 An agent that writes the configuration can learn the recipe format from the
 `handspike-recipes` skill. Run `handspike skills install --project` in the
@@ -1140,8 +1144,13 @@ recipes:
     steps:
       start:
         inputs: {RUNTIME: "${runtime}"}
-        check: 'systemctl --user is-active --quiet web.service'
-        apply: 'systemctl --user restart web.service'
+        check: |
+          export XDG_RUNTIME_DIR="/run/user/$UID"
+          state=$(systemctl --user show web.service --property=ActiveState --value) || exit 3
+          test "$state" = active || exit 1
+        apply: |
+          export XDG_RUNTIME_DIR="/run/user/$UID"
+          systemctl --user restart web.service
 ```
 
 ```yaml
@@ -1150,6 +1159,11 @@ use:
   runtime: {recipe: node-runtime, with: {version: "24.11.1"}}
   web: {recipe: web-service, with: {runtime: {ref: runtime.runtime}}}
 ```
+
+A step's Bash gets only `HOME`, `PATH` and its inputs, so it sets
+`XDG_RUNTIME_DIR` for `systemctl --user` itself. `systemctl is-active` is no
+suitable check: it exits 3 for a stopped service, which fails the step instead of
+starting the service.
 
 The use places the package `mise:node`, the same item that
 `items: [{manager: mise, name: node, version: "24.11.1"}]` in `packages.yaml`

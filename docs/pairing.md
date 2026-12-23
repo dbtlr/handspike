@@ -135,6 +135,8 @@ handspike-hub node revoke node-a
 
 The Hub refuses the Node's Agent and CLI at once, closes its Agent connection by the next check, and leaves it out of its work. It keeps the Node's recorded state and history, and the Hub's SSH access to it. To bring the Node back, pair it again.
 
+**Revocation does not reach the machine.** The Agent there goes on with the automatic package upgrades it was given, and installed jobs go on running, but the Hub no longer hears of them. The same holds for a machine whose name a new pairing gave to another one. To retire a machine that you can reach, first withdraw its automatic upgrades and [its jobs](scheduled-jobs.md#withdraw-a-job), apply, and then revoke it. When you must revoke at once, run `handspike-agent service stop` on the machine and remove its jobs there.
+
 ## What a new pairing or a revocation sets aside
 
 A Node's name can pass to a new machine, and leaked credentials can be used by someone else. So the Hub sends nothing by itself that the earlier pairing was owed. This holds for `node approve`, with or without `--replace`, for a `node adopt` that pairs the machine again, and for `node revoke`. Each command prints what it set aside, and `node activity` keeps it under the subject `pairing`.
@@ -160,6 +162,8 @@ The SSH route that `node adopt` recorded stays with the Node's name, and no comm
 - **At another address**, the route still leads to the old machine. The Hub can log in there while that machine is up and accepts the Hub's key. It replaces no program there, because the old machine cannot prove the new pairing.
 
 **Approve no network change on such a Node.** That covers a step or a package with `changesNetwork: true`, and a VPN or firewall package that the Hub marks itself. The [connection check](network-recovery.md) after the change needs the adopted login, which cannot prove the new pairing. The Node would stay held, and `node verify-network` could not clear the hold.
+
+The same holds for a Node with an SSH route approved by [`node access`](server-access.md), when the new machine has another address or other host keys. That route stays with the Node's name too, and `node access` refuses a changed one.
 
 ## When `pair` ends without a pairing
 

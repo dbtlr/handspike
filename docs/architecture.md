@@ -120,16 +120,18 @@ other Nodes, and only the operator on the Hub starts a procedure. A new way
 to ask for work must preserve those distinctions.
 [Request checks](../apps/handspike/src/hub/requests.test.ts)
 
-What a pairing authorized ends with it. When a Node is paired again or revoked,
-the Hub settles its open runs, stops the procedures that have it among their
-Nodes, and sends nothing that it was owed until an operator applies. The other
-Nodes of a procedure stopped so finish the step at work and start no other, and
-catch up on a last stage that was released. The Hub replaces no program over
-an SSH route on a machine that does not prove the current pairing. A request is checked
-again after its body arrives and as it takes effect. A new pairing can be a new
-machine or the same one with new credentials, and the Hub cannot tell which. It
-keeps what a procedure did there, and only the operator says whether a rerun or
-a rollback still applies.
+What the Hub still owed under a pairing ends with it. The Hub cannot reach a
+machine it no longer trusts, so the automatic upgrades and the jobs already
+there go on until someone stops them on the machine. When a Node is paired
+again or revoked, the Hub settles its open runs, stops the procedures that have
+it among their Nodes, and sends nothing that it was owed until an operator
+applies. The other Nodes of a procedure stopped so finish the step at work and
+start no other, and catch up on a last stage that was released. The Hub
+replaces no program over an SSH route on a machine that does not prove the
+current pairing. A request is checked again after its body arrives and as it
+takes effect. A new pairing can be a new machine or the same one with new
+credentials, and the Hub cannot tell which. It keeps what a procedure did
+there, and only the operator says whether a rerun or a rollback still applies.
 [Ended pairings with a Node](../apps/agent/src/runs/pairing-end-round-trip.test.ts) · [Requests in flight](../apps/hub/src/requests/held-requests.test.ts) · [Which machine it is](../apps/hub/src/procedures/machines.test.ts)
 
 The Agent works as the managed account. Discovering a need for sudo grants
