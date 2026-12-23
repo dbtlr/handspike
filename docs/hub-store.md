@@ -22,7 +22,7 @@ A copy of the database is useless without the store key. Export the key once the
 handspike-hub store export-key recovery.key
 ```
 
-The command writes `recovery.key` with mode 0600 and refuses a file that exists. It never prints the key. Export to a folder on the Hub's own disk: a removable volume formatted as FAT or exFAT cannot take the file directly, so copy it there afterward and delete the first copy. Move the file off the Hub and keep it where the fleet's owner can reach it when the Hub is gone. Whoever holds the file and a copy of the database can call every Agent.
+The command writes `recovery.key` with mode 0600 and refuses a file that exists. It never prints the key. Export to a folder on the Hub's own disk: a removable volume formatted as FAT or exFAT cannot take the file directly, so copy it there afterward and delete the first copy. Move the file off the Hub and keep it where the fleet's owner can reach it when the Hub is gone. Whoever holds the file and a copy of the database can call every Agent, and can pose as the Hub.
 
 ## Back up the database
 
@@ -65,7 +65,7 @@ Copy them again after each adoption, because each one adds host keys. The privat
    - A Node that was behind no longer is. The command names each one. The Hub finishes no apply from before the restore on its own, so a Node receives nothing until you apply.
 
    What the stages of a procedure had released in the copy stays released. A listed declaration that a stage released after the copy was made waits for that stage again.
-5. Revoke each Node that was revoked after the copy was made:
+5. Revoke each Node that was revoked or paired again after the copy was made, if the command listed it. Until you do, the Hub accepts the credentials that the revocation or the new pairing had ended:
 
    ```sh
    handspike-hub node revoke node-a
@@ -74,7 +74,7 @@ Copy them again after each adoption, because each one adds host keys. The privat
 6. If a scheduled package upgrade was on hold because its [outcome is unknown](packages.md#when-an-upgrade-has-an-unknown-outcome), check on the Node that nothing of it still runs. The restored Hub can make the Agent drop that hold, and the Agent then starts the upgrade again.
 
    Start the Hub. It brings each Node's Agent and CLI to its own version, as at every start.
-7. Pair again each Node that was paired after the copy was made, as [Pair a Node with the Hub](pairing.md#replace-a-pairing) describes. The restored database holds that Node's earlier credentials, or none.
+7. Pair again each Node that was paired after the copy was made, as [Pair a Node with the Hub](pairing.md#replace-a-pairing) describes. A Node that you revoked in step 5 needs no `--replace`.
 8. Once each Node has reported, look for network holds in `handspike-hub node list`. A Node shows one when a network change on it failed before or after the copy was made. [Recover the hold](network-recovery.md#recover-a-hold-the-hub-did-not-record) before you apply anything else to that Node.
 9. Plan every Node again, those the command did not name included, and apply what each still needs:
 
@@ -109,7 +109,7 @@ A Hub that crashes is not held when it starts again, even when it crashed while 
 
 ## Rebuild a Hub on a new machine
 
-1. Install the Hub, and put the copy of the database in its state folder as `hub.db`.
+1. Install the Hub, and put the copy of the database in its state folder as `hub.db`. Put the Agent and CLI builds of the Hub's version in its builds folder, by default `builds/<version>` beside `hub.db`. Without them the Hub can neither update a Node nor check a managed SSH login, so `verify-network` cannot clear a hold on a Node with an SSH route.
 2. If the Hub adopted machines, put your copies of `id_ed25519`, `id_ed25519.pub` and `known_hosts` in the `ssh` folder beside `hub.db`, as the Hub's account:
 
    ```sh
@@ -156,6 +156,8 @@ handspike-hub store export-key recovery-2.key
 A running Hub needs no restart. A recovery key exported before the rotation no longer opens the Hub's database. It still opens every copy of the database made before the rotation, and the new key does not. So take a new copy of the database after the rotation, then destroy each earlier copy together with its recovery key. Destroying only the old key leaves copies nothing can open. Keeping an old copy keeps the key that may have leaked.
 
 Rotation changes the store key only. A Hub credential that may have leaked is replaced by [pairing its Node again with `--replace`](pairing.md#replace-a-pairing).
+
+Neither replaces the private key of the trust anchor, which is also in the store. Whoever had a store key and a copy of the database that it opens can go on posing as the Hub, and an Agent that reaches them sends its credential. When that may have happened, first stop the Agent on every Node. Revoking protects only the Hub: until a Node is paired again, its Agent trusts the old trust anchor and the old Hub credential, so whoever poses as the Hub can run work there. Then make a new trust anchor: stop the Hub, move `hub.db.store-key` away, and follow [Recover without a recovery key](#recover-without-a-recovery-key). Revoke every Node at once, then pair each one again. Start each Agent only after its Node is paired again.
 
 ## Upgrade the Hub
 

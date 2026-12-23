@@ -319,3 +319,10 @@ store reset (`pair-again`), verify the intended peers and obtain approval
 to pair again. Neither case needs `--replace`. A store reset alone does not
 end the old Agent and CLI credentials on the Hub. Revoke the Node when they may
 have leaked.
+
+Revocation does not reach the machine. Its Agent goes on with automatic package
+upgrades, and its installed jobs go on running. To retire a machine, withdraw
+both and apply before you revoke it. Otherwise remove the Agent's service there with
+`handspike-agent service uninstall`, and stop its jobs by hand. `service stop`
+lasts only until the next boot or login. See
+[Revoke a Node](../../../docs/pairing.md#revoke-a-node) for both.

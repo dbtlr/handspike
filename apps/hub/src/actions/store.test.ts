@@ -132,7 +132,7 @@ test('a Hub rebuilt from a database copy and a recovery key opens its store agai
   expect(confirmed.err).toContain(`node-b: revoked at ${at(2)}.`);
   // Pairing needs a running Hub, so it comes after the start.
   expect(confirmed.err).toMatch(
-    /Before the Hub starts, revoke each Node .*\n\s*Once the Hub runs, pair again each Node .* recover each network hold .* then plan every Node again/u,
+    /Before the Hub starts, revoke each Node that was revoked or paired again .*\n\s*Once the Hub runs, pair again each Node .* recover each network hold .* then plan every Node again/u,
   );
   expect(JSON.parse(confirmed.out)).toEqual([
     { node: 'node-a', pairedAt: at(0), pairing: 'paired', revokedAt: null },

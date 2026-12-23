@@ -288,8 +288,13 @@ recipes:
     steps:
       start:
         inputs: {RUNTIME: "${runtime}"}
-        check: 'systemctl --user is-active --quiet app.service'
-        apply: 'systemctl --user restart app.service'
+        check: |
+          export XDG_RUNTIME_DIR="/run/user/$UID"
+          state=$(systemctl --user show app.service --property=ActiveState --value) || exit 3
+          test "$state" = active || exit 1
+        apply: |
+          export XDG_RUNTIME_DIR="/run/user/$UID"
+          systemctl --user restart app.service
 use:
   runtime: {recipe: node-runtime, with: {version: "24"}}
   service: {recipe: node-service, with: {runtime: {ref: runtime.runtime}}}
@@ -297,6 +302,7 @@ use:
 
 - **Placed package.** The use places the item `mise:node`, which keeps its manager, kind and name on the Node. Two uses, or a use and `packages.yaml`, that declare one package identically place it once. Declarations that differ fail the plan, naming both sources.
 - **Waits.** `service.start` waits for the install, and for the mise setup step that the install waits for. One plan and one apply set up mise, install Node.js and start the service. A package already installed within its bounds adds no operation, and the step plans normally.
+- **User services.** A step's Bash does not get the variables of a login session, so it sets `XDG_RUNTIME_DIR` for `systemctl --user` itself. Do not use `is-active` as a check: it exits 3 for a stopped service, which fails the step instead of starting the service.
 - **Held and failed.** A package the plan cannot judge, or holds, holds the step and names the package. A failed install skips the step and names the package.
 - **Order.** A step with no such reference keeps its place before packages, even when its recipe declares the package. Declaration order never makes a step wait.
 - **Trace.** The plan shows `waits for package mise:node` and the chain of references.
