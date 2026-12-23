@@ -61,7 +61,7 @@ transaction, a `planned` entry for each change of the plan that the run
 carries out. Each entry has source
 `operator`, the `run`, and the operation that carries out the change as its
 `subject`. Its `change` names the capture source as `provider`, the `action`
-(`install`, `update`, `convert` or `remove`), the `item` and the `detail`, as
+(`install`, `update`, `convert`, `move`, `monitor` or `remove`), the `item` and the `detail`, as
 the plan names them. No one sees the plan of a catch-up, but its entries read
 the same way. For example:
 

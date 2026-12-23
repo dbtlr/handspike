@@ -23,6 +23,7 @@ const runOrder = [
   'packages.updates',
   'files.file',
   'files.link',
+  'files.retire',
   'handspike.binary',
   'settings.key',
   'scripts.step',

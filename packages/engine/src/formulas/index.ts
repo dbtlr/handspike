@@ -1,5 +1,5 @@
 import type { Formula } from '../formula/formula.js';
-import { filesFile, filesLink } from './files.js';
+import { filesFile, filesLink, filesRetire } from './files.js';
 import { handspikeBinary } from './handspike.js';
 import { jobFormula } from './jobs.js';
 import { packageFormula } from './packages.js';
@@ -13,6 +13,7 @@ export const builtInFormulas: ReadonlyMap<string, Formula> = new Map(
   [
     filesFile,
     filesLink,
+    filesRetire,
     handspikeBinary,
     settingsKey,
     scriptStep,

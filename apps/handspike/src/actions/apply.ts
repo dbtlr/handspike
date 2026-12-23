@@ -369,7 +369,13 @@ export const applyOnHub: ActionHandler<typeof applyCommand> = async (context) =>
   }
   failForSudo(sudoResult);
   const { owed, staged } = splitHolds(answer.held);
-  const ending = describeRunEnding(followed.record, node, owed.length, staged.length);
+  const ending = describeRunEnding(
+    followed.record,
+    node,
+    answer.behind,
+    owed.length,
+    staged.length,
+  );
   await out.info(ending.lines.join('\n'));
   if (ending.failure?.kind === 'not-completed') {
     throw new RunNotCompletedError(ending.failure.message);

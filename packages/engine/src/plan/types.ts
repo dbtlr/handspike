@@ -8,6 +8,7 @@ export const actions = [
   'update',
   'convert',
   'move',
+  'monitor',
   'remove',
   'missing',
   'unmanaged',
@@ -21,6 +22,8 @@ export const actions = [
  * - `convert`: on the host, but installed another way than declared. Apply will take it over.
  * - `move`: on the host under another name, declared the same way under this one. Apply carries
  *   what handspike keeps for it over to this name, and changes nothing on the host.
+ * - `monitor`: declared and already as declared, but the Agent keeps no check of it. Apply starts
+ *   checking it for drift, and changes nothing on the host.
  * - `remove`: on the host, owned by handspike, and no longer declared. Apply will remove it.
  * - `missing`: declared, not on the host, and apply cannot add it (no remote to clone, say).
  * - `unmanaged`: on the host, not declared. `handspike adopt` promotes, reverts, or ignores it.
@@ -34,6 +37,12 @@ export type Change = {
   op?: Operation;
   /** A prerequisite the current observations cannot satisfy. */
   hold?: string;
+  /**
+   * Set when a declared path is already as declared, present or absent, and `op` only starts or ends
+   * its drift check. Nothing waits for such an operation, and no stage of a procedure holds or sends
+   * it. A withdrawal, which also only ends a check, does not carry this, and a stage can hold it.
+   */
+  checkOnly?: true;
   /** A settled script included only to supply fresh outputs or renew one-run evidence. */
   recheckOnly?: 'input' | 'proof';
   /**

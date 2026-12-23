@@ -84,6 +84,31 @@ test('a Node that matches has a part without operations and without a problem', 
   });
 });
 
+test('a listed file that matches without a drift check is no work of the stage, and holds up nothing that waits for it', async () => {
+  const checkout = clientCheckout({
+    [recipes]: `recipes:
+  config: {files: {"~/conf": {content: "c"}}, expose: {file: {value: "~/conf", requires: ["~/conf"]}}}
+  tool:
+    inputs: [conf]
+    steps: {use: {inputs: {CONF: "\${conf}"}, check: test -f used, apply: touch used}}
+use:
+  config: {recipe: config}
+  tool: {recipe: tool, with: {conf: {ref: config.file}}}
+`,
+  });
+  reports(observedFiles({ '~/conf': 'c' }, {}));
+  // The unlisted file only lacks its check, so the listed step does not wait for work outside the list.
+  expect(await part(checkout)).toMatchObject({
+    declarations: [{ name: 'step tool.use', operations: ['scripts.step:tool.use'] }],
+    run: [{ id: 'scripts.step:tool.use', requires: [] }],
+  });
+  reports(observedFiles({ '~/tool': 'v1' }, {}));
+  expect(await part(clientCheckout())).toEqual({
+    declarations: [{ name: 'file ~/tool', operations: [] }],
+    run: [],
+  });
+});
+
 const chain = (consumer: string, producer = 'touch producer') => `producer:
   outputs: [place]
   check: test -f producer

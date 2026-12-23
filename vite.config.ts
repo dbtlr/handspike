@@ -337,6 +337,7 @@ export default defineConfig({
           'apps/agent/src/runs/run-round-trip.test.ts',
           'apps/agent/src/runs/apply-round-trip.test.ts',
           'apps/agent/src/runs/drift-round-trip.test.ts',
+          'apps/agent/src/runs/files-round-trip.test.ts',
           'apps/agent/src/runs/scripts-round-trip.test.ts',
           'apps/agent/src/runs/procedures-round-trip.test.ts',
           'apps/agent/src/runs/rollback-round-trip.test.ts',

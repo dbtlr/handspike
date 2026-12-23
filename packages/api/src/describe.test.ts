@@ -15,6 +15,13 @@ const nodeA = nodeIdentitySchema.parse('node-a');
 const hubVersion = '0.4.0';
 const run = newRunIdentity();
 const at = '2026-12-07T12:00:00.000Z';
+const behind: BehindRecord = {
+  detail: 'Another push is under way.',
+  node: nodeA,
+  reason: 'unreached',
+  recordedAt: at,
+  since: at,
+};
 
 test('every apply refusal has a sentence naming the Node', () => {
   const refusals: ApplyRefusal[] = [
@@ -31,38 +38,55 @@ test('every apply refusal has a sentence naming the Node', () => {
     { kind: 'no-answer', outcome: 'withdrawn', run },
   ];
   for (const refusal of refusals) {
-    expect(describeApplyRefusal(refusal, nodeA, hubVersion)).toContain('node-a');
+    expect(describeApplyRefusal(refusal, nodeA, true, hubVersion)).toContain('node-a');
+    // An apply that only starts drift checks leaves the Node as it was, and nothing sends it later.
+    const alone = describeNotPushed(refusal, nodeA, null, hubVersion);
+    expect(alone).not.toMatch(/ is behind|follows once/u);
   }
+  expect(describeNotPushed({ kind: 'no-answer', outcome: 'withdrawn', run }, nodeA, null)).toBe(
+    `The push of run ${run} to node-a got no answer and was withdrawn; none of it ran. node-a is not behind, so nothing follows by itself. Plan and apply again.`,
+  );
   expect(
-    describeApplyRefusal({ agentVersion: '0.3.0', kind: 'not-at-hub-version' }, nodeA, hubVersion),
+    describeApplyRefusal(
+      { agentVersion: '0.3.0', kind: 'not-at-hub-version' },
+      nodeA,
+      true,
+      hubVersion,
+    ),
   ).toContain('0.3.0');
   expect(
-    describeApplyRefusal({ agentVersion: '0.3.0', kind: 'not-at-hub-version' }, nodeA, hubVersion),
+    describeApplyRefusal(
+      { agentVersion: '0.3.0', kind: 'not-at-hub-version' },
+      nodeA,
+      true,
+      hubVersion,
+    ),
   ).toContain(hubVersion);
   const underWay = `The Hub is bringing it to ${hubVersion}: step 1, the update call, is under way.`;
   expect(
     describeApplyRefusal(
       { agentVersion: hubVersion, kind: 'not-at-hub-version', update: underWay },
       nodeA,
+      true,
       hubVersion,
     ),
   ).toBe(
     `The Agent of node-a reports ${hubVersion}; the Hub pushes it no run until it has brought it to its version. ${underWay} node-a is behind.`,
   );
   expect(
-    describeApplyRefusal({ carriedBy: 'hub', kind: 'run-in-progress', run }, nodeA, hubVersion),
+    describeApplyRefusal(
+      { carriedBy: 'hub', kind: 'run-in-progress', run },
+      nodeA,
+      true,
+      hubVersion,
+    ),
   ).toContain('node adopt');
-  expect(describeApplyRefusal({ kind: 'state-moved' }, nodeA, hubVersion)).toContain('apply again');
+  expect(describeApplyRefusal({ kind: 'state-moved' }, nodeA, true, hubVersion)).toContain(
+    'apply again',
+  );
 });
 
 test('an apply that pushed nothing adds the behind record only when the reason does not say it', () => {
-  const behind: BehindRecord = {
-    detail: 'Another push is under way.',
-    node: nodeA,
-    reason: 'unreached',
-    recordedAt: at,
-    since: at,
-  };
   expect(describeNotPushed({ kind: 'push-under-way' }, nodeA, behind)).toContain(
     '\nnode-a is behind (unreached)',
   );
@@ -91,6 +115,32 @@ test('a plan whose only changes have no operation reads as nothing to do, and li
   expect(lines[0]).toBe('node-a matches its configuration; there is nothing to do.');
   expect(lines).toContain('Reported, not applied (1):');
   expect(lines.join('\n')).not.toContain('change(s)');
+});
+
+const change = (action: string, item: string) => ({
+  action,
+  detail: 'd',
+  item,
+  provider: 'files',
+});
+
+test('a plan tells the drift checks it starts apart from the changes it makes', () => {
+  const first = (changes: ReturnType<typeof change>[]) =>
+    describePlan({
+      basis: { log: newLogIdentity(), sequence: 1 },
+      cannotApply: [],
+      changes,
+      held: [],
+      node: nodeA,
+      plannedAt: at,
+      run: [],
+    })[0];
+  expect(first([change('monitor', '~/.profile'), change('monitor', '~/.vimrc')])).toBe(
+    'node-a matches its configuration. An apply only starts checking 2 item(s) for drift, and changes none of them.',
+  );
+  expect(first([change('monitor', '~/.profile'), change('install', '~/.vimrc')])).toBe(
+    'node-a: 1 change(s) to apply. It also starts checking 1 item(s) for drift.',
+  );
 });
 
 const op = (
@@ -133,22 +183,23 @@ const ended = (operations: RecordedOperation[], more: Partial<RunRecord> = {}): 
 });
 
 test('a run that completed ends without a failure, unless the plan held operations back', () => {
-  expect(describeRunEnding(ended([op('completed')]), nodeA, 0)).toEqual({
+  expect(describeRunEnding(ended([op('completed')]), nodeA, behind, 0)).toEqual({
     lines: [`Run ${run} ended: 1 completed, 0 failed, 0 skipped.`],
   });
-  expect(describeRunEnding(ended([op('completed')]), nodeA, 2).failure).toEqual({
+  expect(describeRunEnding(ended([op('completed')]), nodeA, behind, 2).failure).toEqual({
     kind: 'held',
     message: 'node-a is behind: 2 operation(s) were held back and not sent.',
   });
 });
 
 test('a run with a failed or skipped operation, or a lost run, has not completed', () => {
-  const failed = describeRunEnding(ended([op('failed')]), nodeA, 0);
+  const failed = describeRunEnding(ended([op('failed')]), nodeA, behind, 0);
   expect(failed.failure?.kind).toBe('not-completed');
   expect(failed.lines.at(-1)).toContain('node-a is behind');
   const lost = describeRunEnding(
     ended([op('failed', { detail: 'the Node left the log' })], { outcome: 'lost' }),
     nodeA,
+    behind,
     0,
   );
   expect(lost.failure).toEqual({
@@ -157,16 +208,28 @@ test('a run with a failed or skipped operation, or a lost run, has not completed
   });
 });
 
+test('a run that left its Node not behind asks for another plan and apply when it does not complete', () => {
+  const next = 'node-a is not behind, so nothing follows by itself. Plan and apply again.';
+  expect(describeRunEnding(ended([op('failed')]), nodeA, null, 0).lines.at(-1)).toBe(next);
+  const lost = describeRunEnding(ended([op('skipped')], { outcome: 'lost' }), nodeA, null, 0);
+  expect(lost.failure?.message).toBe(`Run ${run} was lost; ${next}`);
+});
+
 test('a run with an unknown outcome says that the Hub sends no more by itself, never that it is pushed again', () => {
   const script = { formula: 'scripts.step', id: 'scripts.step:setup', outcomeUnknown: true };
-  const { lines } = describeRunEnding(ended([op('failed', script)]), nodeA, 0);
+  const { lines } = describeRunEnding(ended([op('failed', script)]), nodeA, behind, 0);
   expect(lines.at(-1)).toBe(
     'The outcome of scripts.step:setup is unknown, so the Hub sends no more by itself. Check node-a, then apply again.',
   );
 });
 
 test('a file that was cut off is pushed again, since nothing of it still runs', () => {
-  const { lines } = describeRunEnding(ended([op('failed', { outcomeUnknown: true })]), nodeA, 0);
+  const { lines } = describeRunEnding(
+    ended([op('failed', { outcomeUnknown: true })]),
+    nodeA,
+    behind,
+    0,
+  );
   expect(lines.at(-1)).toContain('pushes these again at a later report');
 });
 
@@ -226,7 +289,7 @@ test('a failed attended operation needs another operator apply', () => {
     formula: 'jobs.schedule',
     id: 'jobs.schedule:backup',
   });
-  const { lines } = describeRunEnding(ended([failure]), nodeA, 0);
+  const { lines } = describeRunEnding(ended([failure]), nodeA, behind, 0);
   expect(lines.at(-1)).toContain('another operator apply');
   expect(lines.at(-1)).not.toContain('pushes these again');
 });

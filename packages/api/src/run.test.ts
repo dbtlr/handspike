@@ -38,6 +38,7 @@ test.each([
   ['scripts.step', true],
   ['packages.item', true],
   ['files.file', false],
+  ['files.retire', false],
   ['packages.updates', false],
 ])('an operation of %s whose outcome is unknown may still run: %s', (formula, expected) => {
   expect(mayStillRun({ formula, outcomeUnknown: true })).toBe(expected);

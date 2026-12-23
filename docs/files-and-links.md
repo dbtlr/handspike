@@ -22,7 +22,8 @@ For example, put the text of a profile in `layers/base/files/.profile` and these
 
 The profile gets owner-only read and write permissions. The Agent creates a symbolic link at
 `~/.vimrc` and removes the file or link at `~/.old-profile` if present. Leaving a path out of
-the configuration never requests deletion.
+the configuration never requests deletion. It only
+[ends the drift check](#stop-checking-a-file-or-link) of that path.
 
 ## What a scope declares
 
@@ -141,7 +142,8 @@ remove it at the Node scope. A tag that removes an entry no other tag adds needs
 
 For each declared path the Agent records whether it exists and what kind of entry it holds.
 For a regular file it records the size, permissions, executable flag and SHA-256 of the
-original bytes. New observations omit file contents. Even a change to a single sensitive
+original bytes. It also reports the path, and the hash and mode or link target, of each drift
+check it keeps for a file or link. New observations omit file contents. Even a change to a single sensitive
 value changes the hash. Older observations can still contain text, and replay preserves
 them unchanged.
 
@@ -235,7 +237,59 @@ The Agent checks the state the last successful operation reached on the Node.
 It keeps a hash of the file content and the requested permissions, or a hash of the link
 target. A manual edit, a change on the Node to requested permissions, a missing entry or a link retargeted
 by hand appears in the drift report. Conversion supersedes the previous check. Removal
-retires the check.
-The next plan still compares an explicit `absent` declaration with captured state.
-If someone already removed the entry by hand, the plan includes no removal operation
-and a previous drift check can remain active.
+retires the check. The next plan still compares an explicit `absent` declaration with
+captured state. If someone already removed the entry by hand, the operation in the plan
+only ends the check.
+
+#### Files that already match
+
+The Agent also checks a file or link that matched its declaration before Handspike wrote
+anything there. When the Agent keeps no check for one, the plan shows `monitor` and an
+apply starts the check. The entry, its permissions and its modification time stay as they
+are, and the run makes no backup. For example, the first plan over two matching files reads:
+
+```text
+node-a matches its configuration. An apply only starts checking 2 item(s) for drift, and changes none of them.
+  monitor files ~/.gitconfig: already matches; start checking it for drift
+  monitor files ~/.profile: already matches; start checking it for drift
+Operations to send (2):
+  start checking ~/.gitconfig for drift
+  start checking ~/.profile for drift
+```
+
+The same plan returns the checks after the Agent loses the state it keeps, or when it no
+longer holds the formula version that a check came from. It also replaces a check that
+no longer fits the declaration. When you stop declaring a mode, the check for it stays while
+the file has that mode. Once the mode differs, the next plan replaces the check.
+
+For a source that is executable, the check keeps the permissions it found, so a file that
+loses its executable flag is drift. Other files with no declared mode are checked for
+their content alone.
+
+Until an apply starts the check, a later edit shows as a change in the next plan, and not
+as drift. If someone edits the file between the plan and the apply, the operation fails
+and leaves the edit in place.
+
+An apply that only starts checks never leaves a Node behind, because a missing check is not
+work the Node is owed. If the Node is away during the apply, or an operation fails, the Hub
+does not start the check by itself. Plan and apply again: the plan shows `monitor` again, or
+the change if the file no longer matches. Catch-up starts missing checks only on a Node that
+is behind for other work.
+
+An apply that also makes changes can leave the Node behind for those changes. Catch-up then
+plans the whole configuration again. If someone has edited a declared file since, catch-up
+backs up the edit and writes the declared file.
+
+Nothing waits for a check to start: a step that needs the file treats it as settled. No
+stage of a procedure holds or sends such an operation. An apply does that, also for a
+file that a stage lists.
+
+#### Stop checking a file or link
+
+When you take a declaration out of the configuration, the next plan shows a `remove` that
+says `stop checking it for drift, and leave what is there`. An apply ends the check, and
+the path leaves the next drift report. The Agent does not read or change the file or link.
+To delete it, declare `state: absent` instead.
+
+An Agent from before this operation reports no `files.retire` formula. The plan then shows
+nothing for the path, and the check stays until the Agent has the formula.

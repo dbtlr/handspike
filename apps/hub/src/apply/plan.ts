@@ -6,7 +6,7 @@ import { logIdentitySchema } from '@handspike/api/identity.js';
 import type { LogIdentity, NodeIdentity } from '@handspike/api/identity.js';
 import type { HoldReason, PlanRequest, PlanView, RecipeTrace } from '@handspike/api/requests.js';
 import { splitHolds } from '@handspike/api/requests.js';
-import { runOperationSchema } from '@handspike/api/run.js';
+import { maxRunOperations, runOperationSchema } from '@handspike/api/run.js';
 import type { RunOperation } from '@handspike/api/run.js';
 import { currentCaptureSourceIds } from '@handspike/engine/capture/sources/index.js';
 import type { CaptureOutcome } from '@handspike/engine/capture/types.js';
@@ -15,7 +15,7 @@ import { readRollouts } from '@handspike/engine/fleet/rollouts.js';
 import type { ListedStage } from '@handspike/engine/fleet/rollouts.js';
 import type { Formula, Operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
-import { filesFile, filesLink } from '@handspike/engine/formulas/files.js';
+import { filesFile, filesLink, otherFileThings } from '@handspike/engine/formulas/files.js';
 import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { jobFormula } from '@handspike/engine/formulas/jobs.js';
 import { packageFormula } from '@handspike/engine/formulas/packages.js';
@@ -379,11 +379,19 @@ export function holdBack(
   };
 }
 
-/** The ids of what an apply of the plan owes the Node, and of what waits for a stage of a procedure. */
+/** Whether an operation of the run only starts checking what the Node already matches. */
+const startsCheck = ({ changes }: NodePlan['run'][number]): boolean =>
+  changes?.every(({ action }) => action === 'monitor') === true;
+
+/**
+ * The ids of what an apply of the plan owes the Node, and of what waits for a stage of a procedure. A
+ * drift check to start is neither: the Node already matches.
+ */
 export function workOf({ held, run }: Pick<NodePlan, 'held' | 'run'>): AppliedWork {
   const { owed, staged } = splitHolds(held);
+  const sent = run.filter((entry) => !startsCheck(entry));
   return {
-    owed: [...run.map(({ operation }) => operation.id), ...owed.map(({ id }) => id)],
+    owed: [...sent.map(({ operation }) => operation.id), ...owed.map(({ id }) => id)],
     staged: staged.map(({ id }) => id),
   };
 }
@@ -391,6 +399,10 @@ export function workOf({ held, run }: Pick<NodePlan, 'held' | 'run'>): AppliedWo
 /** Whether an apply is done with the Node: what is left, if anything, waits for a stage. */
 export const nothingOwed = (p: NodePlan): boolean =>
   p.run.length === 0 && splitHolds(p.held).owed.length === 0;
+
+/** Whether all the plan sends is the start of drift checks, which leaves the Node owed nothing. */
+export const onlyStartsChecks = ({ held, run }: NodePlan): boolean =>
+  run.length > 0 && run.every(startsCheck) && splitHolds(held).owed.length === 0;
 
 const refused = (refusal: PlanRefusal) => ({ kind: 'refused' as const, refusal });
 
@@ -490,7 +502,6 @@ async function planFor(
   const mine = new Map(part && gate.listed(part).map((each) => [each.thing, each]));
   const inPart = (op: Operation) => touchedBy(op).some(({ thing }) => mine.has(thing));
   const early = new Set(earlier.flatMap((stage) => gate.listed(stage).map(({ thing }) => thing)));
-  const waitsForStage = (op: Operation) => gate.hold(op, part && [part]);
   const reported = lastReports(database).get(node);
   const stored = nodeStateStore(database).get(node);
   if (reported === undefined || stored === undefined) {
@@ -562,7 +573,14 @@ async function planFor(
     lost.things,
     observed.observations,
   );
-  const all = [...found, ...again.changes, ...lostLeftOut(lost.leftOut)];
+  const everything = [...found, ...again.changes, ...lostLeftOut(lost.leftOut)];
+  // The Node already matches what such an operation is for, so it is no work of a stage.
+  const checkOnly = new Set(
+    everything.flatMap((change) => (change.op && change.checkOnly ? [change.op.id] : [])),
+  );
+  const all = everything.filter((change) => part === undefined || !change.checkOnly);
+  const waitsForStage = (op: Operation) =>
+    checkOnly.has(op.id) ? undefined : gate.hold(op, part && [part]);
   connectSetup(all, setup);
   // A settled step that waits for its stage still supplies its consumers, and never runs its apply.
   const changes = readInstead(
@@ -577,7 +595,9 @@ async function planFor(
         );
   const missed = releaseStore(database).missed(node);
   const unsettled = new Set(
-    all.flatMap((change) => (change.recheckOnly === undefined ? thingsOf(change) : [])),
+    all.flatMap((change) =>
+      change.recheckOnly === undefined && !change.checkOnly ? thingsOf(change) : [],
+    ),
   );
   const attended = new Set(operations.filter((op) => isAttended(op, formulas)).map((op) => op.id));
   const packagesChangingNetwork = new Set(
@@ -653,10 +673,17 @@ async function planFor(
     ),
     ...[...apt].map(([id, elevation]) => [id, { checkAs: 'user', elevation }] as const),
   ]);
+  const checksChanged = new Map(
+    changes.flatMap(({ action, checkOnly: only, item, op }) =>
+      op && only
+        ? [[op.id, `${action === 'monitor' ? 'start' : 'stop'} checking ${item} for drift`]]
+        : [],
+    ),
+  );
   const described = new Map(
     operations.map((op) => {
       const checks = network.get(op.id);
-      const detail = describeOperation(formulas, op);
+      const detail = checksChanged.get(op.id) ?? describeOperation(formulas, op);
       // A procedure's plan says itself what follows a network change.
       if (!checks || part !== undefined) {
         return [op.id, detail] as const;
@@ -791,6 +818,17 @@ async function planFor(
   )
     ? unusedChecks(changes, split.run)
     : new Set<string>();
+  const noRoom = checksBeyondOneRun(
+    changes,
+    split.run.filter(({ id }) => !omitted.has(id)),
+  );
+  for (const id of noRoom) {
+    omitted.add(id);
+  }
+  const rows = [
+    ...changes.filter(({ op }) => !op || !omitted.has(op.id)),
+    ...checksLeftOut(noRoom.length),
+  ];
   const descriptionOf = (id: string): string => described.get(id) ?? id;
   const traced = recipeTraces(composed, operations);
   const carriedBy = Map.groupBy(changes, ({ op }) => op?.id);
@@ -829,8 +867,8 @@ async function planFor(
       ...(identity && { identity: true as const }),
       approveJobs,
       basis: { log: logIdentitySchema.parse(stored.log), sequence: stored.sequence ?? 0 },
-      cannotApply: changes.filter((change) => change.op === undefined).map(rowOf),
-      changes: changes.filter(({ op }) => !op || !omitted.has(op.id)).map(rowOf),
+      cannotApply: rows.filter((change) => change.op === undefined).map(rowOf),
+      changes: rows.map(rowOf),
       ...(released && { fullPasswordlessSudo: true as const }),
       held: split.held.map(({ id, reason }) => ({
         ...choices.get(id),
@@ -957,6 +995,33 @@ function unusedChecks(changes: readonly Change[], run: readonly RunOperation[]) 
   return omitted;
 }
 
+// The last drift checks to start that a run has no room for beside its other work, which is never
+// left out for them.
+function checksBeyondOneRun(changes: readonly Change[], run: readonly RunOperation[]): string[] {
+  const excess = run.length - maxRunOperations;
+  if (excess <= 0) {
+    return [];
+  }
+  const starts = new Set(
+    changes.flatMap(({ action, op }) => (op && action === 'monitor' ? [op.id] : [])),
+  );
+  return run.flatMap(({ id }) => (starts.has(id) ? [id] : [])).slice(-excess);
+}
+
+// A change the plan shows and does not apply, when it left out the start of some drift checks.
+function checksLeftOut(leftOut: number): Change[] {
+  return leftOut === 0
+    ? []
+    : [
+        {
+          action: 'update',
+          detail: `${leftOut} more item(s) already match; one run carries at most ${maxRunOperations} operations, so plan again after this apply to start checking them`,
+          item: 'checks',
+          provider: 'files',
+        },
+      ];
+}
+
 type LostThings = {
   /** Each thing, with its formula. */
   readonly things: ReadonlyMap<string, string>;
@@ -1010,7 +1075,9 @@ async function againChanges(
   lost: ReadonlyMap<string, string>,
   observations: Observations,
 ): Promise<{ changes: Change[]; ids: Set<string> }> {
-  const planned = new Set(changes.flatMap(({ op }) => (op === undefined ? [] : [op.id])));
+  const planned = new Set(
+    changes.flatMap(({ op }) => (op === undefined ? [] : [op.id, ...otherFileThings(op.id)])),
+  );
   const wanted = [...lost.keys()].filter((id) => !planned.has(id));
   if (wanted.length === 0) {
     return { changes: [], ids: new Set() };

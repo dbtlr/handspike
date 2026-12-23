@@ -44,7 +44,7 @@ export type FileInputs = z.infer<typeof fileInputs>;
 export type FileFound = { exists: false } | { exists: true; sha256: string; mode: number };
 
 /** The recorded form of a file: its hash, never its content, and the bits declared. */
-const fileRecorded = z.strictObject({
+export const fileRecorded = z.strictObject({
   path: z.string().startsWith('~/'),
   sha256: digest,
   mode: requestedFileMode.optional(),
@@ -224,7 +224,10 @@ export const filesFile: Formula<FileOperation, Entry> = {
 const linkInputs = destinationFields
   .extend({ target: z.string() })
   .refine(mayAppearAlone, onlyOverAbsence);
-const linkRecorded = z.strictObject({ path: destinationFields.shape.path, targetHash: digest });
+export const linkRecorded = z.strictObject({
+  path: destinationFields.shape.path,
+  targetHash: digest,
+});
 type LinkInputs = z.infer<typeof linkInputs>;
 
 export const filesLink: Formula<LinkInputs, Entry> = {
@@ -256,15 +259,40 @@ export const filesLink: Formula<LinkInputs, Entry> = {
   },
 };
 
-/** The two formulas share one destination. Only its most recent check can hold. */
-export function otherFileThing(thing: string): string | undefined {
-  for (const [current, other] of [
-    [filesFile.name, filesLink.name],
-    [filesLink.name, filesFile.name],
-  ] as const) {
-    if (thing.startsWith(`${current}:~/`)) {
-      return other + thing.slice(current.length);
-    }
-  }
-  return undefined;
+const retireInputs = z.strictObject({ path: destinationFields.shape.path });
+
+/**
+ * Stops checking what `files.file` or `files.link` reached at a path the configuration no longer
+ * declares. It never looks at the path, and leaves what is there.
+ */
+export const filesRetire: Formula<z.infer<typeof retireInputs>, true> = {
+  name: 'files.retire',
+  version: 1,
+  privilege: 'user',
+  inputs: retireInputs,
+  subject: ({ path }) => path,
+  describe: ({ path }) => `stop checking ${path} for drift`,
+  probe: async () => ({ known: true, found: true, detail: 'stopped checking it for drift' }),
+  check: () => true,
+  apply: () => Promise.reject(new Error('stopping a check runs nothing on the Node')),
+  drift: {
+    recorded: retireInputs,
+    record: () => null,
+    probe: async () => ({ known: true, found: true }),
+    holds: () => true,
+  },
+};
+
+/**
+ * The other things kept for the destination of `thing`, which an operation on it supersedes. A file
+ * and a link share one destination, and only its most recent check can hold. A retirement names
+ * neither, and ends both.
+ */
+export function otherFileThings(thing: string): string[] {
+  const at = thing.indexOf(':~/');
+  const formula = thing.slice(0, at);
+  const checked = [filesFile.name, filesLink.name];
+  return at !== -1 && [...checked, filesRetire.name].includes(formula)
+    ? checked.filter((name) => name !== formula).map((name) => name + thing.slice(at))
+    : [];
 }

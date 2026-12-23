@@ -1,0 +1,3 @@
+- Fix drift reports to cover a declared file or link that already matched before the first apply, or whose check the Agent lost. The plan shows `monitor` for it, and an apply starts the check and changes nothing on the Node.
+- Fix false drift for a file or link that the Fleet configuration no longer declares, and for one declared absent that someone already removed. The next apply ends its check. A withdrawn file or link stays on the Node.
+- Change the first line of a plan that only starts drift checks to say that the Node matches its configuration.

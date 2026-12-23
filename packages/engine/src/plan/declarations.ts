@@ -1,6 +1,6 @@
 import { sha256 } from '../capture/files.js';
 import type { Operation } from '../formula/formula.js';
-import { filesFile, filesLink } from '../formulas/files.js';
+import { filesFile, filesLink, filesRetire } from '../formulas/files.js';
 import { jobFormula } from '../formulas/jobs.js';
 import { packageFormula } from '../formulas/packages.js';
 import { scriptMoveNames, scriptStep, scriptThing } from '../formulas/scripts.js';
@@ -163,6 +163,9 @@ export function touchedBy({
   switch (formula) {
     case filesLink.name: {
       return [{ thing: fileThing(id.slice(filesLink.name.length + 1)), withdraws: false }];
+    }
+    case filesRetire.name: {
+      return [{ thing: fileThing(id.slice(filesRetire.name.length + 1)), withdraws: true }];
     }
     case filesFile.name: {
       return [{ thing: id, withdraws: false }];
