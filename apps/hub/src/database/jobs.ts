@@ -1,24 +1,37 @@
 import type { Database } from 'bun:sqlite';
 
 import type { NodeIdentity } from '@handspike/api/identity.js';
+import { jobFormula } from '@handspike/engine/formulas/jobs.js';
 import { latestDue } from '@handspike/engine/jobs/clock.js';
 import { jobState } from '@handspike/engine/jobs/schema.js';
 import type { InstalledJob, Occurrence } from '@handspike/engine/jobs/schema.js';
 import { z } from 'zod';
 
 import { latestOccurrence } from './activity.js';
+import { behindStore } from './behind.js';
+import { driftStore } from './stores.js';
 
 const captured = z.object({ data: jobState, status: z.literal('captured') });
 
-export type JobStatus = InstalledJob & {
+type Observed = {
   zone: string;
   verifiedAt: string;
   mayStillRun: boolean;
   observation: 'captured' | 'unknown';
-  scheduledAt?: string;
-  occurrence?: Occurrence;
-  status: 'pending' | 'awaiting-report' | Occurrence['event'];
 };
+
+/** An installation on the Node. `not-scheduled` says that no schedule starts the job. */
+type InstalledStatus = InstalledJob &
+  Observed & {
+    scheduledAt?: string;
+    occurrence?: Occurrence;
+    status: 'pending' | 'awaiting-report' | 'not-scheduled' | Occurrence['event'];
+  };
+
+/** A job the Hub expects on the Node, which holds no installation of it. */
+type AbsentJob = Observed & { name: string; status: 'not-scheduled' };
+
+export type JobStatus = InstalledStatus | AbsentJob;
 
 type Zone = { zone: string; since: string };
 type Observation = { payload: string; verifiedAt: string; log: string };
@@ -80,6 +93,24 @@ function dueAt(job: InstalledJob, zones: readonly Zone[], now: string) {
   return undefined;
 }
 
+const jobPrefix = `${jobFormula.name}:`;
+
+/**
+ * The jobs the Node should have: those an apply still owes it, and those its Agent keeps and found
+ * gone. A drift snapshot older than the capture can name a job that was removed since. Both
+ * times are the Agent's.
+ */
+function expectedJobs(database: Database, node: NodeIdentity, verifiedAt: string): string[] {
+  const drift = driftStore(database).get(node);
+  const gone =
+    drift && drift.checkedAt >= verifiedAt
+      ? drift.things.filter(({ outcome }) => outcome === 'drifted').map(({ thing }) => thing)
+      : [];
+  return [...new Set([...behindStore(database).owed(node), ...gone])]
+    .filter((id) => id.startsWith(jobPrefix))
+    .map((id) => id.slice(jobPrefix.length));
+}
+
 /** The latest due time is an expectation. Only the Agent can establish a miss. */
 export function readJobs(
   database: Database,
@@ -101,8 +132,8 @@ export function readJobs(
       return undefined;
     }
     const { rows, zone, verifiedAt, observation } = latest;
-    return rows.map(({ zones, ...row }) => {
-      const job: JobStatus = Object.assign(row, {
+    const installed = rows.map(({ zones, ...row }): JobStatus => {
+      const job: InstalledStatus = Object.assign(row, {
         mayStillRun: true,
         observation,
         status: 'pending' as const,
@@ -111,6 +142,7 @@ export function readJobs(
       });
       // Metadata also describes a failed installation or a job draining on withdrawal.
       if (row.enabled === false) {
+        job.status = 'not-scheduled';
         return job;
       }
       const scheduledAt = dueAt(row, zones?.toReversed() ?? latest.zones, now);
@@ -133,5 +165,17 @@ export function readJobs(
       }
       return job;
     });
+    const present = new Set(rows.map(({ name }) => name));
+    const absent = expectedJobs(database, node, verifiedAt)
+      .filter((name) => !present.has(name))
+      .map((name): JobStatus => ({
+        mayStillRun: observation === 'unknown',
+        name,
+        observation,
+        status: 'not-scheduled',
+        verifiedAt,
+        zone,
+      }));
+    return [...installed, ...absent].toSorted((a, b) => a.name.localeCompare(b.name));
   })();
 }

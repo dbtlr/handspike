@@ -510,6 +510,12 @@ export const stateAnswerSchema = z.object({
   /** The Node's latest runs, newest first, at most `stateRunsLimit`. */
   runs: z.array(runSummarySchema),
   /**
+   * The jobs that no schedule starts on the Node: one whose change or removal did not finish, and
+   * one the Hub expects that the Node does not hold. Absent when there is none, when the Hub does
+   * not know the Node's jobs, and from a Hub before this field.
+   */
+  unscheduledJobs: z.array(z.string()).optional(),
+  /**
    * Where bringing the Node to the Hub's version stands, such as `operator` when it needs one, with
    * what to do. Absent when there is nothing to say, and from a Hub before this field.
    */

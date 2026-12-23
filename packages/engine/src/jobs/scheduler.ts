@@ -6,6 +6,10 @@ import type { SystemName } from '../formulas/adoption/shared.js';
 
 type State = 'active' | 'inactive' | 'absent';
 const activeJob = () => new Error('the job may still be active, apply again when it finishes');
+/** The scheduler took the request to unload a schedule and has not finished it. */
+export class StillUnloadingError extends Error {
+  override name = 'StillUnloadingError';
+}
 export type Scheduler = {
   files: { path: string; text: string }[];
   state(): Promise<State>;
@@ -183,7 +187,7 @@ ${system ? `<key>UserName</key><string>${xml(account)}</string>` : ''}
       }
       await change(executor, system, launchctl, ['bootout', target]);
       if (!(await waitUntil(async () => (await state()) === 'absent', startWait))) {
-        throw new Error(`launchd still holds ${target}`);
+        throw new StillUnloadingError(`launchd still holds ${target}`);
       }
     },
     reload: () => Promise.resolve(),

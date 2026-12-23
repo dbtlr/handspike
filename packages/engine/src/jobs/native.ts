@@ -10,7 +10,7 @@ import { NeedsSudoError, requireSudo } from '../executor/sudo.js';
 import { systemName } from '../formulas/adoption/shared.js';
 import { installationFiles, systemFolders } from './installation.js';
 import { renderRunner, zoneReader } from './runner.js';
-import { scheduler } from './scheduler.js';
+import { scheduler, StillUnloadingError } from './scheduler.js';
 import { installedJob, jobDigest, timeZone } from './schema.js';
 import type { JobInput, InstalledJob } from './schema.js';
 
@@ -192,8 +192,33 @@ sysopen my $events,$ARGV[0],O_RDONLY|O_NOFOLLOW|O_NONBLOCK or exit 1;
 flock($events, LOCK_EX | LOCK_NB) or exit 2;
 `;
 
-async function retire(executor: Executor, input: JobInput) {
-  for (const { data, files, retired } of await installations(executor)) {
+type Installation = Awaited<ReturnType<typeof installations>>[number];
+
+async function requireIdle(executor: Executor, { files }: Installation) {
+  if (await executor.stat(files.events)) {
+    const lock = await executor.run('/usr/bin/perl', ['-e', idle, '--', files.events]);
+    if (lock?.code !== 0) {
+      throw new Error('the job may still be active, apply again when it finishes');
+    }
+  }
+}
+
+async function requireOwnDefinitions(executor: Executor, { data, files }: Installation) {
+  for (const file of manager(executor, data, files.directory).files) {
+    if (
+      (await executor.stat(file.path)) &&
+      !(await matches(executor, file.path, sha256(file.text)))
+    ) {
+      throw new Error('another scheduler definition is in place');
+    }
+  }
+}
+
+/** The installations of a job that a change or a removal retires. */
+async function installationsOf(executor: Executor, input: JobInput) {
+  const found: Installation[] = [];
+  for (const installation of await installations(executor)) {
+    const { data, retired } = installation;
     if (retired || data.row.name !== input.name) {
       continue;
     }
@@ -203,37 +228,59 @@ async function retire(executor: Executor, input: JobInput) {
       }
       await requireSudo(executor);
     }
-    const native = manager(executor, data, files.directory);
-    const publisher = installationFiles(executor, data.row.system);
-    const enabled = await readText(executor, files.enabled);
-    if (enabled !== null) {
-      await publisher.remove(files.enabled, enabled);
+    found.push(installation);
+  }
+  return found;
+}
+
+/** Turns an installation off, checks that no command runs, and unregisters it. Its evidence stays. */
+async function retire(executor: Executor, installation: Installation) {
+  const { data, files } = installation;
+  const native = manager(executor, data, files.directory);
+  const publisher = installationFiles(executor, data.row.system);
+  const enabled = await readText(executor, files.enabled);
+  if (enabled !== null) {
+    await publisher.remove(files.enabled, enabled);
+  }
+  await requireIdle(executor, installation);
+  await requireOwnDefinitions(executor, installation);
+  await native.stop();
+  for (const file of native.files) {
+    if (await executor.stat(file.path)) {
+      await publisher.remove(file.path, file.text);
     }
-    if (await executor.stat(files.events)) {
-      const lock = await executor.run('/usr/bin/perl', ['-e', idle, '--', files.events]);
-      if (lock?.code !== 0) {
-        throw new Error('the job may still be active, apply again when it finishes');
+  }
+  await native.reload();
+  if ((await native.state()) !== 'absent') {
+    throw new Error('the schedule is still registered');
+  }
+  await publisher.create(files.retired, '');
+}
+
+/**
+ * Retires an installation that a change replaces. When that fails while the schedule is still
+ * registered, turns it on again with its first activation time, so its history continues. A start
+ * that came due meanwhile is caught up or reported as missed, as after any other pause.
+ */
+async function replace(executor: Executor, installation: Installation) {
+  const { data, files } = installation;
+  const enabled = await readText(executor, files.enabled);
+  try {
+    await retire(executor, installation);
+  } catch (error) {
+    if (enabled !== null && !(error instanceof StillUnloadingError)) {
+      try {
+        const registered =
+          (await manager(executor, data, files.directory).state()) === 'active' &&
+          (await executor.stat(files.enabled)) === null;
+        if (registered) {
+          await installationFiles(executor, data.row.system).create(files.enabled, enabled);
+        }
+      } catch {
+        // The job stays off, which its installation shows. The first failure says why.
       }
     }
-    for (const file of native.files) {
-      if (
-        (await executor.stat(file.path)) &&
-        !(await matches(executor, file.path, sha256(file.text)))
-      ) {
-        throw new Error('another scheduler definition is in place');
-      }
-    }
-    await native.stop();
-    for (const file of native.files) {
-      if (await executor.stat(file.path)) {
-        await publisher.remove(file.path, file.text);
-      }
-    }
-    await native.reload();
-    if ((await native.state()) !== 'absent') {
-      throw new Error('the schedule is still registered');
-    }
-    await publisher.create(files.retired, '');
+    throw error;
   }
 }
 
@@ -256,7 +303,9 @@ export async function changeJob(executor: Executor, input: JobInput): Promise<vo
   }
   const { job, name } = input;
   if (!job) {
-    await retire(executor, input);
+    for (const installation of await installationsOf(executor, input)) {
+      await retire(executor, installation);
+    }
     return;
   }
   const kernel = await output(executor, '/usr/bin/uname', ['-s']);
@@ -301,12 +350,20 @@ export async function changeJob(executor: Executor, input: JobInput): Promise<vo
   if ((await native.state()) !== 'absent') {
     throw new Error('another scheduler entry already exists');
   }
+  // Verify every prerequisite before retiring a working runner.
+  const replaced = await installationsOf(executor, input);
+  for (const old of replaced) {
+    await requireOwnDefinitions(executor, old);
+    await requireIdle(executor, old);
+  }
   if (system) {
     await systemFolders(executor, os, root, files.directory, true);
   }
-  // Verify the prerequisite before retiring a working runner. Sample again at activation.
+  // Sampled again at activation.
   await currentZone(executor);
-  await retire(executor, input);
+  for (const old of replaced) {
+    await replace(executor, old);
+  }
   const { create: write } = installationFiles(executor, system);
   await write(files.metadata, JSON.stringify(data));
   await write(files.events, '', { account });

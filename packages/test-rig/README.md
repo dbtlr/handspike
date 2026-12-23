@@ -646,6 +646,9 @@ Start both disposable guests and run this file alone from the repository root.
 The compiled Agent and CLI pair with a scratch Hub. Each guest installs two
 unattended jobs with a reviewed plan. One prints the account name as root,
 the other fails as the managed account. The test disconnects the relay,
-checks both local logs, reconnects, verifies the Hub's structured results,
+checks both local logs, reconnects and verifies the Hub's structured results.
+A third job then runs until the test ends it. Changing it while it runs fails
+and keeps its old schedule, which starts it again. Removing it while it runs
+fails and stops later starts, and the Hub shows it as `not-scheduled`. The test
 then withdraws the schedules and checks the history. Use fresh guests for a
 repeat. The test leaves job logs and installation history on the guests.

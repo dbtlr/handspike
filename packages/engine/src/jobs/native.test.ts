@@ -35,15 +35,22 @@ function mac() {
     zone: 'America/Los_Angeles',
     fail: false,
     busy: false,
+    /** Runs after each idle check, so a test can let a start slip in between two of them. */
+    afterIdleCheck: () => {},
+    refuseBootout: false,
     refuseBootstrap: false,
   };
   const executor = scriptedExecutor(home, {
     '/usr/bin/uname': () => ok('Darwin\n'),
     '/usr/bin/id': ([flag]) => ok(flag === '-u' ? '501\n' : 'user\n'),
-    '/usr/bin/perl': ([, script]) =>
-      script?.includes('print current_zone')
-        ? ok(state.zone)
-        : { ...ok(), code: state.busy ? 2 : 0 },
+    '/usr/bin/perl': ([, script]) => {
+      if (script?.includes('print current_zone')) {
+        return ok(state.zone);
+      }
+      const code = state.busy ? 2 : 0;
+      state.afterIdleCheck();
+      return { ...ok(), code };
+    },
     '/bin/launchctl': ([verb, target, path]) => {
       if (verb === 'bootstrap') {
         if (state.refuseBootstrap) {
@@ -53,6 +60,9 @@ function mac() {
         state.path = path!;
       }
       if (verb === 'bootout') {
+        if (state.refuseBootout) {
+          return { ...ok(), code: 5 };
+        }
         state.path = '';
       }
       if (verb === 'print' && target !== 'gui/501') {
@@ -94,39 +104,96 @@ test('registration is observed independently of the runner and its last result',
   expect(await readJobs(executor)).toMatchObject([{ registered: false }]);
 });
 
-test('retirement prevents starts, allows an active command to finish, and keeps its evidence', async () => {
+const hourly = jobInput.parse({
+  ...sync,
+  job: { ...sync.job, schedule: { everyMinutes: 60 } },
+});
+
+test('a change to a running job fails and leaves the old schedule as it was', async () => {
   const { executor, state } = mac();
   await changeJob(executor, sync);
-  const original = await evidenceFiles(executor);
+  const before = await readJobs(executor);
+  const path = state.path;
+  state.busy = true;
+  await expect(changeJob(executor, hourly)).rejects.toThrow(/active/);
+  expect(before).toMatchObject([{ enabled: true, registered: true }]);
+  expect(await readJobs(executor)).toEqual(before);
+  expect(state.path).toBe(path);
+  state.busy = false;
+  await changeJob(executor, hourly);
+  expect(state.path).not.toBe(path);
+  expect(await executor.stat(path)).toBeNull();
+  expect(await readJobs(executor)).toMatchObject([
+    { enabled: true, registered: true, schedule: { everyMinutes: 60 } },
+  ]);
+});
+
+test('a job that starts while its change begins gets its old schedule back', async () => {
+  const { executor, state } = mac();
+  await changeJob(executor, sync);
+  const before = await readJobs(executor);
+  state.afterIdleCheck = () => {
+    state.busy = true;
+  };
+  await expect(changeJob(executor, hourly)).rejects.toThrow(/active/);
+  expect(await readJobs(executor)).toEqual(before);
+});
+
+test('a schedule the system refuses to unregister is turned on again', async () => {
+  const { executor, state } = mac();
+  await changeJob(executor, sync);
+  const before = await readJobs(executor);
+  state.refuseBootout = true;
+  await expect(changeJob(executor, hourly)).rejects.toThrow(/launchctl/);
+  expect(await readJobs(executor)).toEqual(before);
+});
+
+test('a change that fails after the old schedule is gone leaves the new job on record with no schedule', async () => {
+  const { executor, state } = mac();
+  await changeJob(executor, sync);
+  state.refuseBootstrap = true;
+  await expect(changeJob(executor, hourly)).rejects.toThrow(/launchctl/);
+  expect(state.path).toBe('');
+  expect(await readJobs(executor)).toMatchObject([
+    { enabled: false, registered: false, schedule: { everyMinutes: 60 } },
+  ]);
+  state.refuseBootstrap = false;
+  await changeJob(executor, hourly);
+  expect(await readJobs(executor)).toMatchObject([{ enabled: true, registered: true }]);
+});
+
+test('a removal prevents starts, allows an active command to finish, and keeps its evidence', async () => {
+  const { executor, state } = mac();
+  await changeJob(executor, sync);
+  const [evidence] = await evidenceFiles(executor);
   const [row] = await readJobs(executor);
   const path = state.path;
   const enabled = childPath(
     executor.home,
     `.local/state/handspike/jobs/${row!.installation}/enabled`,
   );
+  const removal = { ...sync, job: null };
   state.busy = true;
-  await expect(changeJob(executor, sync)).rejects.toThrow(/active/);
+  await expect(changeJob(executor, removal)).rejects.toThrow(/active/);
   expect(await executor.stat(enabled)).toBeNull();
   expect(state.path).toBe(path);
-  expect(await readJobs(executor)).toMatchObject([{ registered: false }]);
+  expect(await readJobs(executor)).toMatchObject([{ enabled: false, registered: false }]);
   state.busy = false;
-  await executor.writeFile(original[0]!, 'completed', 0o600);
-  await changeJob(executor, sync);
-  expect(state.path).not.toBe(path);
-  expect(await executor.stat(path)).toBeNull();
-  expect(await readJobs(executor)).toMatchObject([{ registered: true }]);
-  await changeJob(executor, { ...sync, job: null });
+  await executor.writeFile(evidence!, 'completed', 0o600);
+  await changeJob(executor, removal);
   expect(state.path).toBe('');
+  expect(await executor.stat(path)).toBeNull();
   expect(await readJobs(executor)).toEqual([]);
-  expect(await evidenceFiles(executor)).toHaveLength(2);
-  expect(await readText(executor, original[0]!)).toBe('completed');
+  expect(await readText(executor, evidence!)).toBe('completed');
 });
 
-test('a replaced scheduler definition is drift and is left in place on withdrawal', async () => {
+test('a replaced scheduler definition is drift, stops a change untouched, and is left in place on withdrawal', async () => {
   const { executor, state } = mac();
   await changeJob(executor, sync);
   await executor.writeFile(state.path, 'unrelated', 0o644);
-  expect(await readJobs(executor)).toMatchObject([{ registered: false }]);
+  expect(await readJobs(executor)).toMatchObject([{ enabled: true, registered: false }]);
+  await expect(changeJob(executor, hourly)).rejects.toThrow(/definition/);
+  expect(await readJobs(executor)).toMatchObject([{ enabled: true, registered: false }]);
   await expect(changeJob(executor, { ...sync, job: null })).rejects.toThrow(/definition/);
   expect(await readText(executor, state.path)).toBe('unrelated');
 });
