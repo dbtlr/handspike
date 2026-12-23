@@ -438,8 +438,9 @@ The plan warns about these, and the operator may still go ahead:
 
 When the run would continue an attempt, the plan also lists each step that
 earlier runs left [in place](#what-a-rollback-covers), by stage and Node,
-with the down a rollback would run for it. It marks a step whose outcome is
-unknown, and it names a step that a rollback would leave in place. It warns
+with the down a rollback would run for it. It marks each of those downs
+whose step has an unknown outcome. It names each step that a rollback would
+leave in place, without that mark. It warns
 when the input values differ from those of the run before, because a
 rollback fills every down with the values of the latest run.
 
@@ -460,11 +461,13 @@ stage the run starts from,
 the Nodes each stage it covers selects, each of their steps as the Node
 will receive it, with its inputs filled in and its down, each step that
 earlier runs of the attempt left in place, with the down a rollback would
-run for it, each listed declaration of a
+run for it and whether its outcome is unknown, the run or rollback that the
+procedure did last, each listed declaration of a
 rollout stage as each of its Nodes composes it, and each part that the
 stage's last release recorded and the Node no longer declares. When any of
 those differs from the plan you reviewed, the run is refused and you review a
-new plan. A change in a Node's observed
+new plan. A digest therefore starts one run: after any run or rollback of the
+procedure, plan again. A change in a Node's observed
 state does not change the digest.
 
 Before anything runs, the Hub checks every Node of every stage the run
@@ -869,7 +872,9 @@ The plan refuses a rollback it cannot run, and changes nothing:
   longer holds;
 - a down that changes the network on a Node whose connection check needs the
   operator's [administrator identity file](network-recovery.md#review-and-apply),
-  as for a step.
+  as for a step;
+- a down whose step takes an input that the attempt's latest run gave no
+  value for, such as an input the procedure gained since.
 
 The rollback goes to the Nodes that hold work in place, whatever each stage
 selects now. Its plan does not refuse a stage that no longer selects a Node,
@@ -877,7 +882,10 @@ and it fills each down with the variables its Node composes now.
 
 The digest binds the procedure's name, the input values, and each down as its
 Node will receive it, with the checks that run for it: its step's check and
-the check of each step it reads an output from. Before anything runs, the Hub checks every Node it
+the check of each step it reads an output from. It binds whether each down's
+outcome is unknown. It also binds the run or rollback that the procedure did
+last, so a plan is good for one start: after any run or rollback of the
+procedure, review a new plan. Before anything runs, the Hub checks every Node it
 would send a down to, as it does [before a run](#run-it): the Node is Ready,
 has no network recovery hold, is in no other procedure run or rollback that is
 still going, and has reported what earlier runs sent it. A Node whose steps
