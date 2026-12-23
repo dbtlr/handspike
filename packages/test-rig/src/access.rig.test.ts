@@ -1,6 +1,7 @@
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createConnection, createServer } from 'node:net';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 
 import { rigBuilds, rigTarget } from '@handspike/hub/src/ssh/rig.js';
@@ -97,6 +98,7 @@ async function login(machine: Machine, known: string, key: Identity, admin = fal
 }
 
 // Close only the Hub's SSH path to this guest. Direct test logins still show the actual result.
+// macOS can refuse Bun a connection to a guest and still let its own programs through, so nc dials.
 async function sshRelay(machine: Machine) {
   let available = true;
   const server = createServer((client) => {
@@ -104,14 +106,18 @@ async function sshRelay(machine: Machine) {
       client.destroy();
       return;
     }
-    const remote = createConnection(machine.port, machine.address);
+    const remote = spawn('/usr/bin/nc', [machine.address, String(machine.port)], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
     const close = () => {
       client.destroy();
-      remote.destroy();
+      remote.kill();
     };
     client.on('error', close).on('close', close);
     remote.on('error', close).on('close', close);
-    client.pipe(remote).pipe(client);
+    remote.stdin.on('error', close);
+    client.pipe(remote.stdin);
+    remote.stdout.pipe(client);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
