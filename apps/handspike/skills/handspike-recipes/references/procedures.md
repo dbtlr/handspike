@@ -86,13 +86,65 @@ All Nodes of a stage run it at the same time. To update one Node before another,
 
 ## Write a check whenever one is possible
 
-A step takes `inputs`, `outputs`, `check`, `apply`, `elevation`, `checkAs`, `passwordlessSudo`, `changesNetwork`, `checkTimeoutSeconds` and `changeTimeoutSeconds`, as [a script step](scripts.md#declare-a-step) does. It has no `state`, no `down` and no `needsFacts`: planning refuses each.
+A step takes `inputs`, `outputs`, `check`, `apply`, `down`, `elevation`, `checkAs`, `passwordlessSudo`, `changesNetwork`, `checkTimeoutSeconds` and `changeTimeoutSeconds`, as [a script step](scripts.md#declare-a-step) does. It has no `state` and no `needsFacts`: planning refuses each. Its `down` never removes anything by declaration: it runs only when [the procedure rolls back](#take-the-work-back-when-a-step-fails).
 
 The `check` is optional here, and that is a trap. A step without one is an **action**: nothing can tell whether its work is done, so every procedure run that reaches it repeats it, and one that an Agent's restart interrupts has an unknown outcome that a person must look into.
 
 Ask of each step: *can a command tell that this is already done?* If it can, write the check, with [the same exit codes](scripts.md#write-the-check). An install has a version to compare. A migration has a list of pending changes. A restarted service has a start time or a running version. The step then settles without its apply when a stopped procedure starts again, and its apply is verified.
 
 Leave the check out only when repeating is what you want, or when the evidence of an earlier run would lie. `snapshot` above has none because a file from an earlier run would satisfy a check without holding today's data. Say in your answer which steps are actions and why.
+
+## Take the work back when a step fails
+
+Give a step a `down` when the fleet wants a failed procedure to put things back. A rollback runs the downs of the steps the procedure applied, last first, across its stages and Nodes. When any step declares a `down`, a failed step starts a rollback by itself.
+
+`fleet/procedures/upgrade-service.yaml`:
+```yaml
+inputs: [version, previous]
+stages:
+  - name: backup
+    on: {node: node-a}
+    steps:
+      - name: snapshot
+        inputs: {TARGET: "${backups}/before-${version}.tar"}
+        apply: '/usr/local/bin/service-backup "$TARGET"'
+  - name: server
+    on: {node: node-a}
+    steps:
+      - name: install
+        inputs: {VERSION: "${version}", PREVIOUS: "${previous}"}
+        check: |
+          current=$(/usr/local/bin/service --version) || exit 3
+          test "$current" = "$VERSION" || exit 2
+        apply: '/usr/local/bin/service-install "$VERSION"'
+        down: '/usr/local/bin/service-install "$PREVIOUS"'
+      - name: migrate
+        inputs: {BACKUP: "${backups}/before-${version}.tar"}
+        check: |
+          pending=$(/usr/local/bin/service migrate --pending) || exit 3
+          test -z "$pending" || exit 2
+        apply: /usr/local/bin/service migrate
+        down: '/usr/local/bin/service-restore "$BACKUP"'
+```
+
+When `migrate` fails here, its own down restores the backup, then the down of `install` puts the previous version back. `snapshot` declares no down, so the backup file stays.
+
+Write each down by these rules:
+
+- **A down gets the step's `inputs` and nothing the apply learned.** No output is kept from the run that applied the step. Give the down what it needs as an input, such as `previous` above, or have the apply write it to a file that the down reads: `apply: 'monitor open > "$HOME/window"'` with `down: 'monitor close "$(cat "$HOME/window")"'`.
+- **A step with a check gets its own outputs again.** The check runs just before the down, and each output it writes reaches the down under the output's name. One it does not write is not set.
+- **An input that takes an output of a step above is read again from that step's check.** So a step with a `down` cannot take an output that comes from an action, directly or through another step: planning refuses it. Have the action write the value to a file.
+- **A down must leave the check failing.** After the down, the step's check must exit 1 or 2. A check that still exits 0 means the work was not taken back, and the rollback stops there.
+- **A down must be safe after half an apply.** The rollback runs the down of the step that failed when its apply had started.
+- **A down runs as the apply does**: the same account, `elevation` and time limit. `changesNetwork: true` covers it too.
+
+A procedure rolls back when at least one step declares a `down`. To make it stop instead and leave the decision to the operator, write `onFailure: stop` at the top of the file. Write `onFailure: rollback` only to say it out loud. The operator can choose for one run with `--on-failure`.
+
+What a rollback does not take back, and what to tell the operator:
+
+- **A step with no `down` stays as it is.** The rollback names it. Give a down to every step whose work would be wrong to keep, and say in your answer which steps have none and why.
+- **A rollout stage is never rolled back.** What it released stays on its Nodes. To take that back, the operator restores the earlier text in the folder and runs the procedure again. Keep downs out of the stages before a rollout stage unless the old state and the released declarations can live together: the plan warns about them.
+- **Only a failed step rolls back by itself.** When a Node goes away, an Agent restarts during a step, a stage cannot be sent or a rollout stage fails, the procedure stops with the work in place, and the operator decides.
 
 ## Roll out declarations in order
 
@@ -182,7 +234,7 @@ What to tell the operator:
 
 - **Procedure inputs.** `${version}` in a step's environment input inserts the operator's value. Nothing else in the file takes one: Bash source, names and selectors stay literal.
 - **Fleet variables.** `${backups}` inserts [a variable](composition.md) with the value the step's own Node composes. A procedure input hides a variable of the same name. `$${` writes a literal `${`.
-- **Outputs.** `{step: <name>, output: <output>}` takes an output of a step above it in the same stage. A step with a check writes its outputs from the check. An action writes them from its apply, which gets `HANDSPIKE_OUTPUTS` for that purpose. An output never reaches another stage or another Node, so pass such a value through a variable or a path both steps know.
+- **Outputs.** `{step: <name>, output: <output>}` takes an output of a step above it in the same stage. A step with a check writes its outputs from the check. An action writes them from its apply, which gets `HANDSPIKE_OUTPUTS` for that purpose. An output never reaches another stage or another Node, and none is kept for a `down`, so pass such a value through a variable or a path both steps know.
 - **Secrets.** Input values appear in the plan and in the Hub's record. Never take a password, token or key as an input.
 
 ## Hand it to the operator
@@ -195,10 +247,17 @@ handspike-hub procedure run update-service --with version=2.4.0 --digest "$diges
 handspike-hub procedure status update-service
 ```
 
-`plan` reads the checkout that `--fleet` names. `run` takes no `--fleet`: the serving Hub plans from the checkout that it was started with, `serve --fleet`. Edit that checkout and plan from it, or the digests differ and nothing starts.
+Give `--with` once for each input. `plan` reads the checkout that `--fleet` names. `run` takes no `--fleet`: the serving Hub plans from the checkout that it was started with, `serve --fleet`. Edit that checkout and plan from it, or the digests differ and nothing starts.
 
 - **Sudo.** A procedure carries no password. An elevated step works only where the Node's own rules allow it without one, and the plan warns where they are not known to. Prefer steps that need none.
 - **Jobs.** The digest approves each job a rollout changes, one for another account included.
 - **Network changes.** Set `changesNetwork: true` on a step that can change connectivity. The digest approves it, and the Hub proves a fresh connection after it. On a Node whose check needs the administrator's identity file, planning refuses the step: use [an ordinary apply](../SKILL.md#mark-changes-to-connectivity) there.
-- **After a stop.** A failed step skips the rest on its Node, and no later stage starts. Fix the cause, then plan and run again. From the start, checked steps settle and actions repeat. To keep an action in an earlier stage from repeating, give `--from <stage>` to both `plan` and `run`.
+- **After a failed step.** A failed step skips the rest on its Node, and no later stage starts. When the procedure has a `down`, it then rolls back by itself, and the run's output shows each step taken back and each left in place.
+- **After any other stop.** The work stays in place. Fix the cause, then plan and run again. From the start, checked steps settle and actions repeat. To keep an action in an earlier stage from repeating, give `--from <stage>` to both `plan` and `run`. The new run continues the same attempt, so a later rollback still takes back what the earlier runs did.
+- **Take it back on purpose.** The operator can roll back the latest attempt, stopped or completed, with its own plan and digest. It takes no `--with`: the Hub kept the values of the latest run.
+
+  ```sh
+  handspike-hub procedure plan update-service --rollback --fleet "$checkout"
+  handspike-hub procedure rollback update-service --digest "$digest"
+  ```
 - **Edits.** Editing the file, a variable it uses or a tag it selects by stops a procedure that is running, before its next stage. Let a run end before you change what it does. No command stops one part way.

@@ -468,10 +468,12 @@ new plan. A change in a Node's observed
 state does not change the digest.
 
 Before anything runs, the Hub checks every Node of every stage the run
-covers. When a failed step would roll back, it also checks every Node where
-earlier runs of the attempt left work in place, because the rollback would
-reach it. If any check fails, the run does not start and nothing changes.
+covers. When a failed step would roll back, it also checks every Node that a
+rollback would send a down to for work that earlier runs of the attempt left
+in place. If any check fails, the run does not start and nothing changes.
 
+- No run or rollback of the same procedure is still going, on whatever
+  Nodes. An attempt has one run or one rollback at a time.
 - The Node is [Ready](glossary.md), and its Agent can run a procedure's
   steps. The Nodes of a last stage that rolls out declarations are exempt:
   [that stage can finish without them](#how-a-rollout-stage-runs).
@@ -722,7 +724,9 @@ no rollback since.
 
 A step's work is **in place** on a Node when a run of the attempt started the
 step's apply there and no down of that step has completed since. An apply
-that failed counts, and so does one whose outcome is unknown. A step that
+that failed counts, and so does one whose outcome is unknown. When a later
+run finds that such a step's check holds, the step is in place and its
+outcome is known. A step that
 each run settled by its check is not in place, because the attempt did not
 make it so. Neither is a step whose check failed before its apply.
 
@@ -785,7 +789,9 @@ earlier runs of the attempt left in place. It covers each down of a step that se
 the connection checks follow that down as they follow an apply.
 
 `procedure run` prints each stage as it is rolled back, and exits 65: the
-procedure stopped.
+procedure stopped. When the rollback itself stops, the last line reads
+`update-service stopped, and its rollback stopped.` with the reason, and the
+stages the rollback did not reach show as `not started`.
 
 ```text
 Stage server: stopped
@@ -840,7 +846,9 @@ Digest: 5d0c1f0e6c1b7d6a8b1b5a8f3f6f1f2f0a4d0a6c7b8e9f001122334455667788
 
 A step whose outcome is unknown is marked, as `migrate` is here. Its apply
 may have done all of its work, part of it or none, and its down runs all the
-same. Check the Node before you approve.
+same. A down that an earlier rollback may already have run is marked
+`[outcome unknown: its down may have run already]`. Check the Node before you
+approve.
 
 The plan warns about these, and you may still go ahead:
 
@@ -853,7 +861,9 @@ The plan warns about these, and you may still go ahead:
 The plan refuses a rollback it cannot run, and changes nothing:
 
 - a procedure that has never run, or whose file cannot be read;
+- an attempt that was rolled back already;
 - an attempt with no step in place that declares a down;
+- the downs of one stage for one Node that are more than one run carries;
 - a run or a rollback of the procedure that is still going;
 - a procedure with inputs whose values the [Hub's store](hub-store.md) no
   longer holds;
@@ -867,16 +877,18 @@ and it fills each down with the variables its Node composes now.
 
 The digest binds the procedure's name, the input values, and each down as its
 Node will receive it, with the checks that run for it: its step's check and
-the check of each step it reads an output from. Before anything runs, the Hub checks every Node with
-work in place as it does [before a run](#run-it): the Node is Ready, has no
-network recovery hold, is in no other procedure run or rollback that is still
-going, and has reported what earlier runs sent it. If a check fails, nothing
-starts.
+the check of each step it reads an output from. Before anything runs, the Hub checks every Node it
+would send a down to, as it does [before a run](#run-it): the Node is Ready,
+has no network recovery hold, is in no other procedure run or rollback that is
+still going, and has reported what earlier runs sent it. A Node whose steps
+all stay in place is not checked. If a check fails, nothing starts.
 
 The rollback then runs in [the order above](#when-a-failed-step-rolls-back),
 from the last stage of the procedure that has work in place. The command
-follows it and prints each stage as it ends. Interrupting the command leaves
-the rollback running.
+follows it and prints each stage as it ends, in the form a rollback after a
+failed step prints. Its last line is `update-service was rolled back.`, or
+`The rollback of update-service stopped.` with the reason. Interrupting the
+command leaves the rollback running.
 
 | Exit | What happened |
 | --- | --- |
