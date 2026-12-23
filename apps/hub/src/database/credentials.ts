@@ -8,7 +8,7 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 import { EX_DATAERR, FatalError } from '@loomcli/core';
 
-import { hubStore } from '../store/store.js';
+import { needRaise, recordRaising } from '../store/state.js';
 import { hubCredentials } from './hub-credentials.js';
 
 // The Hub's record of the Nodes it has paired and their credentials.
@@ -89,9 +89,9 @@ export type AgentAndCliHashes = {
 
 /**
  * Writes a pairing of `node` at `now` inside the caller's transaction: records the Node, or pairs
- * again one already paired or revoked, replaces the hashes of its Agent and CLI credentials with
- * `hashes` and its Hub credential with `hubCredential`, and raises the trust count. The Node's
- * earlier credentials stop working at once.
+ * again one already paired or revoked, and replaces the hashes of its Agent and CLI credentials with
+ * `hashes` and its Hub credential with `hubCredential`. The Node's earlier credentials stop working at
+ * once. The transaction is one of `recordRaising`, because a pairing raises the trust count.
  */
 export type WritePairing = (
   node: NodeIdentity,
@@ -102,7 +102,6 @@ export type WritePairing = (
 
 export function pairingWriter(database: Database): WritePairing {
   const hub = hubCredentials(database);
-  const store = hubStore(database);
   const recordNode = database.query(
     `INSERT INTO node (identity, paired_at, revoked_at) VALUES (?, ?, NULL)
      ON CONFLICT (identity) DO UPDATE SET paired_at = excluded.paired_at, revoked_at = NULL`,
@@ -112,18 +111,17 @@ export function pairingWriter(database: Database): WritePairing {
     'INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, ?, ?, ?)',
   );
   return (node, hashes, hubCredential, now) => {
+    needRaise(database);
     recordNode.run(node, now);
     deleteHashes.run(node);
     insertHash.run(hashes.agentCredentialSha256, node, 'agent', now);
     insertHash.run(hashes.cliCredentialSha256, node, 'cli', now);
     hub.put(node, hubCredential);
-    store.raiseTrustCount();
   };
 }
 
 export function nodeCredentials(database: Database): NodeCredentials {
   const hub = hubCredentials(database);
-  const store = hubStore(database);
   const findNode = database.query<NodeRow, [string]>('SELECT * FROM node WHERE identity = ?');
   const markRevoked = database.query('UPDATE node SET revoked_at = ? WHERE identity = ?');
   const deleteHashes = database.query('DELETE FROM credential WHERE node = ?');
@@ -148,7 +146,7 @@ export function nodeCredentials(database: Database): NodeCredentials {
   // Both hashes from one snapshot, so a pairing between the two reads is never mixed with the last.
   const pairingHashes = database.transaction(readHashes);
 
-  const revoke = database.transaction((node: NodeIdentity, now: string): RevokeOutcome => {
+  const revoke = (node: NodeIdentity, now: string): RevokeOutcome => {
     const row = findNode.get(node);
     if (row === null) {
       throw new UnknownNodeError(node);
@@ -156,12 +154,12 @@ export function nodeCredentials(database: Database): NodeCredentials {
     if (row.revoked_at !== null) {
       return 'already-revoked';
     }
+    needRaise(database);
     deleteHashes.run(node);
     hub.remove(node);
     markRevoked.run(now, node);
-    store.raiseTrustCount();
     return 'revoked';
-  });
+  };
 
   return {
     callerFor: (hash) => {
@@ -184,7 +182,7 @@ export function nodeCredentials(database: Database): NodeCredentials {
     pairingHashes: (node) => pairingHashes.deferred(node),
     revoke: (node, now) => {
       assertInstant('now', now);
-      return revoke.immediate(node, now);
+      return recordRaising(database, () => revoke(node, now));
     },
   };
 }

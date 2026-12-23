@@ -216,13 +216,13 @@ test('each pairing and each revocation raises the trust count, and a revocation 
   const store = nodeCredentials(database);
   expect(trustCount()).toBe(0);
   pairForTest(database, nodeA, t(0));
-  expect(trustCount()).toBe(1);
-  pairForTest(database, nodeA, t(1));
   expect(trustCount()).toBe(2);
+  pairForTest(database, nodeA, t(1));
+  expect(trustCount()).toBe(4);
   store.revoke(nodeA, t(2));
-  expect(trustCount()).toBe(3);
+  expect(trustCount()).toBe(6);
   expect(store.revoke(nodeA, t(3))).toBe('already-revoked');
-  expect(trustCount()).toBe(3);
+  expect(trustCount()).toBe(6);
 });
 
 test('the Hub credential is in the database, its log, and a backup only as ciphertext', () => {

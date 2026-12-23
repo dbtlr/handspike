@@ -143,9 +143,10 @@ ordinary work is incompatible. [Version checks](../packages/api/src/version.test
 An existing connection can survive a change that breaks the next login.
 After a network change, prove a fresh connection and any managed SSH login.
 After failed verification, resuming work also needs fresh approval. A
-restored Hub can likewise appear healthy while trusting a revoked Node.
-When trust records disagree, wait for operator confirmation.
-[Recovery checks](../apps/agent/src/runs/scripts-round-trip.test.ts) · [Restore checks](../apps/hub/src/store/store.test.ts)
+restored Hub can likewise appear healthy while trusting a revoked Node, or
+while it is about to repeat work that already ran. When trust records disagree,
+wait for operator confirmation, and then resume no work from before it.
+[Recovery checks](../apps/agent/src/runs/scripts-round-trip.test.ts) · [Restore checks](../apps/hub/src/store/restore.test.ts) · [Restores with a Node](../apps/agent/src/runs/restore-round-trip.test.ts)
 
 ## Verify what happened
 

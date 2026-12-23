@@ -27,6 +27,9 @@ import { failedNetworkChange } from '../network/fixture.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
 import type { SentCall } from '../runs/scripted-calls.js';
+import { failAfterRaisePoint } from '../store/raise-points.fixture.js';
+import { readState } from '../store/state.js';
+import { readTrustFile, trustFilePath } from '../store/trust-file.js';
 import {
   procedureCheckout,
   procedureFormulas,
@@ -338,6 +341,21 @@ test('a digest other than the plan’s is refused, and nothing starts', async ()
     outcome: 'plan-changed',
   });
   expect(procedureStore(database).list()).toEqual([]);
+});
+
+test('a start whose trust count the Hub could not finish raising is recorded, so it goes on', async () => {
+  addNode(nodeA);
+  addNode(nodeB);
+  const checkout = procedureCheckout();
+  serve(checkout);
+  failAfterRaisePoint(database, 'between the record and its file write');
+  const run = started(await start(checkout));
+  await reached(1);
+  expect(record(run).state).toBe('running');
+  expect(warnings).toEqual([expect.stringContaining('could not finish raising its trust count')]);
+  expect(readTrustFile(trustFilePath(database.filename))).toMatchObject({
+    count: readState(database)?.count,
+  });
 });
 
 test('a procedure the plan would refuse is refused with the same reason', async () => {

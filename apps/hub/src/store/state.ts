@@ -20,6 +20,14 @@ import type { TrustMark } from './trust-file.js';
 // is removed only under it, so one Hub process never acts on a file another is part way through
 // writing. A check that finds a difference without the lock makes it again with the lock before
 // it believes it.
+//
+// The Hub raises the trust count twice for each pairing, revocation, approved access route or work
+// for a Node. The first raise commits the database's count, then writes the file, and only then is
+// anything recorded, so once a record can exist, every copy made before the raise is below the file.
+// The record's own transaction raises the count again, so a copy made between the two is below it as
+// well, and the file is brought up to that before the caller acts on the record. Each raise brings
+// the file up first, so a Hub that dies at any point leaves its database at most one ahead. The next
+// open brings the file up. The file is never ahead of the database it belongs to.
 
 /** What the database records about its store: its key, and its trust count in its lineage. */
 export type StoreState = TrustMark & { readonly keyId: string };
@@ -38,20 +46,21 @@ export type HoldReason =
 
 const holdSentences: Readonly<Record<HoldReason, string>> = {
   'database-behind':
-    "the database is from before a pairing or a revocation this Hub made: its trust count is below the trust file's",
+    "the database is from before a pairing, a revocation, an approved SSH route or work this Hub recorded since: its trust count is below the trust file's",
   'no-key-recorded':
     'the database records no store key, and a store key file or a trust file is already beside it',
   'no-trust-file': 'the database records a trust count and no trust file is beside it',
   'other-lineage':
     "the database is from before a confirmed restore, or belongs to another Hub: its lineage is not the trust file's",
   'trust-file-older':
-    "the trust file is older than the database: its trust count is below the database's",
+    "the trust file is older than the database: its trust count is more than one below the database's",
   'trust-file-unreadable': 'the trust file beside the database cannot be read',
 };
 
 /**
  * The Hub is in the restore hold: its database and its trust file disagree, so the
- * database may have been restored from before a pairing or a revocation.
+ * database may have been restored from before a pairing, a revocation, an approved access route or
+ * work for a Node.
  */
 export class RestoreHoldError extends FatalError {
   static override readonly code = 'restore-hold';
@@ -123,11 +132,13 @@ type Finding =
   | { readonly kind: 'ready'; readonly key: StoreKey }
   | { readonly kind: 'new' }
   | { readonly kind: 'leftover' }
+  | { readonly kind: 'file-behind' }
   | { readonly kind: 'key-missing' }
   | { readonly kind: 'key-mismatch' }
   | { readonly kind: 'held'; readonly reason: HoldReason };
 
-function trustFinding(state: StoreState, path: string): HoldReason | undefined {
+// `file-behind` is a raise that stopped before it wrote the file, which is no reason for a hold.
+function trustFinding(state: StoreState, path: string): HoldReason | 'file-behind' | undefined {
   const file = readTrustFile(trustFilePath(path));
   if (file.kind === 'missing') {
     return 'no-trust-file';
@@ -141,7 +152,10 @@ function trustFinding(state: StoreState, path: string): HoldReason | undefined {
   if (state.count < file.count) {
     return 'database-behind';
   }
-  return state.count > file.count ? 'trust-file-older' : undefined;
+  if (state.count === file.count) {
+    return undefined;
+  }
+  return state.count === file.count + 1 ? 'file-behind' : 'trust-file-older';
 }
 
 function look(database: Database): Finding {
@@ -162,8 +176,11 @@ function look(database: Database): Finding {
   if (key.id !== state.keyId) {
     return { kind: 'key-mismatch' };
   }
-  const reason = trustFinding(state, path);
-  return reason === undefined ? { key, kind: 'ready' } : { kind: 'held', reason };
+  const found = trustFinding(state, path);
+  if (found === undefined) {
+    return { key, kind: 'ready' };
+  }
+  return found === 'file-behind' ? { kind: found } : { kind: 'held', reason: found };
 }
 
 /**
@@ -203,6 +220,10 @@ function makeStore(database: Database): StoreKey {
 function settled(database: Database): Finding {
   settleLeftoverKey(database);
   const found = look(database);
+  if (found.kind === 'file-behind') {
+    writeCount(database);
+    return look(database);
+  }
   return found.kind === 'new' ? { key: makeStore(database), kind: 'ready' } : found;
 }
 
@@ -222,8 +243,9 @@ function keyOrThrow(found: Finding, path: string): StoreKey {
       throw new RestoreHoldError(path, found.reason);
     }
     case 'new':
-    case 'leftover': {
-      // Both are settled under the write lock before a finding reaches here.
+    case 'leftover':
+    case 'file-behind': {
+      // Each is settled under the write lock before a finding reaches here.
       throw new Error('The store was neither made nor settled before it was opened.');
     }
     default: {
@@ -235,8 +257,9 @@ function keyOrThrow(found: Finding, path: string): StoreKey {
 
 /**
  * The store key of a database whose files agree with it, making the key and the trust file of a
- * database that records none and has neither. Throws `StoreKeyMissingError`,
- * `StoreKeyMismatchError`, or `RestoreHoldError` otherwise. A check that finds a difference takes
+ * database that records none and has neither, and bringing the trust file up after a raise that
+ * stopped before it wrote the file. Throws `StoreKeyMissingError`, `StoreKeyMismatchError`, or
+ * `RestoreHoldError` otherwise. A check that finds a difference takes
  * the database's write lock and looks again, so it must not run inside a caller's transaction.
  */
 export function checkStore(database: Database): StoreKey {
@@ -255,39 +278,121 @@ export function checkStoreLocked(database: Database): StoreKey {
   return keyOrThrow(settled(database), database.filename);
 }
 
-/**
- * Raises the trust count by one, in the trust file and then in the database, for a pairing or a
- * revocation. The caller holds the database's write lock in the transaction that makes the change,
- * so the file is written before that transaction commits. Throws `RestoreHoldError` when the two
- * no longer agree, so a Hub that is running refuses the change once its database was replaced.
- */
-export function raiseTrustCount(database: Database): void {
-  if (!database.inTransaction) {
-    throw new Error(
-      'The trust count changes only inside the transaction of a pairing or revocation.',
-    );
-  }
+// Brings the trust file up to the database's count. The caller holds the write lock. Throws
+// `RestoreHoldError` when the two disagree by more than a raise that stopped part way.
+function writeCount(database: Database): StoreState {
+  const path = database.filename;
   const state = readState(database);
   if (state === undefined) {
-    throw new RestoreHoldError(database.filename, 'no-key-recorded');
+    throw new RestoreHoldError(path, 'no-key-recorded');
   }
-  const reason = trustFinding(state, database.filename);
-  if (reason !== undefined) {
-    throw new RestoreHoldError(database.filename, reason);
+  const found = trustFinding(state, path);
+  if (found === 'file-behind') {
+    writeTrustFile(trustFilePath(path), state, flushPlatform);
+  } else if (found !== undefined) {
+    throw new RestoreHoldError(path, found);
   }
-  const raised = { count: state.count + 1, lineage: state.lineage };
-  writeTrustFile(trustFilePath(database.filename), raised, flushPlatform);
-  writeState(database, { ...raised, keyId: state.keyId });
+  return state;
+}
+
+// Raises the database's count in the caller's transaction, which holds the write lock. The file comes
+// up first, because another process may have died between its commit and its file write: the
+// database would otherwise end two ahead.
+function raiseInTransaction(database: Database): void {
+  const state = writeCount(database);
+  writeState(database, { ...state, count: state.count + 1 });
+}
+
+/**
+ * Raises the trust count by one, in the database and then in the trust file, before the caller
+ * records what `needRaise` names. It commits on its own, so it must not run
+ * inside a caller's transaction. When it throws, the caller records nothing, and the Hub still opens.
+ * Throws `RestoreHoldError` when the two no longer agree, so a Hub that is running refuses the change
+ * once its database was replaced.
+ */
+export function raiseTrustCount(database: Database): void {
+  if (database.inTransaction) {
+    throw new Error('The trust count is raised outside the transaction of the change it covers.');
+  }
+  underWriteLock(database, () => {
+    raiseInTransaction(database);
+  });
+  underWriteLock(database, () => writeCount(database));
+}
+
+// Ends a transaction that found it needs a raise, which is made before it runs again.
+class RaiseFirstError extends Error {
+  override readonly name = 'RaiseFirstError';
+}
+
+// The databases in a transaction that a raise can cover, and whether one does already.
+const covered = new WeakMap<Database, boolean>();
+
+function covering<T>(database: Database, raised: boolean, work: () => T): T {
+  covered.set(database, raised);
+  try {
+    return underWriteLock(database, work);
+  } finally {
+    covered.delete(database);
+  }
+}
+
+/**
+ * Runs `record` in one transaction, holding the write lock. When what it records calls `needRaise`,
+ * the transaction is undone, the trust count raised, and `record` run once more in a transaction
+ * that raises the count again, so `record` must change nothing but the database. It returns once the
+ * trust file holds the final count. When only that last write of the file fails, it throws although
+ * the record is committed, so a caller must not take a throw to mean that nothing was recorded.
+ * Inside another transaction it is part of that one, whose own `recordRaising` makes the raises.
+ */
+export function recordRaising<T>(database: Database, record: () => T): T {
+  if (database.inTransaction) {
+    return underWriteLock(database, record);
+  }
+  try {
+    return covering(database, false, record);
+  } catch (error) {
+    if (!(error instanceof RaiseFirstError)) {
+      throw error;
+    }
+  }
+  raiseTrustCount(database);
+  const recorded = covering(database, true, () => {
+    const result = record();
+    raiseInTransaction(database);
+    return result;
+  });
+  underWriteLock(database, () => writeCount(database));
+  return recorded;
+}
+
+/**
+ * Says that the transaction records what a copy of the database made before it must not be without:
+ * a pairing, a revocation, an approved access route, or work for a Node. Throws outside `recordRaising`.
+ */
+export function needRaise(database: Database): void {
+  const raised = covered.get(database);
+  if (raised === undefined) {
+    throw new Error('A record that needs the trust count raised is made through recordRaising.');
+  }
+  if (!raised) {
+    throw new RaiseFirstError();
+  }
 }
 
 /**
  * Ends the restore hold: gives the database and the trust file a new lineage, so no database
  * copied before now matches the trust file again, and records the identity of the key file's key
- * when the database records none, making a key when none is there. Answers whether the Hub was
- * held; a Hub that was not is left as it is. Throws for a missing or another store's key file.
+ * when the database records none, making a key when none is there. `settle` records, in the same
+ * transaction, what the end of the hold makes of the copy. Answers whether the Hub was held; a Hub
+ * that was not is left as it is. Throws for a missing or another store's key file.
  */
-export function confirmRestore(database: Database): { readonly confirmed: boolean } {
-  return underWriteLock(database, () => {
+export function confirmRestore(
+  database: Database,
+  settle: () => void = () => {},
+): { readonly confirmed: boolean } {
+  // The new lineage holds every copy made before now, so nothing here needs a raise.
+  return covering(database, true, () => {
     settleLeftoverKey(database);
     const path = database.filename;
     const found = look(database);
@@ -313,6 +418,7 @@ export function confirmRestore(database: Database): { readonly confirmed: boolea
     const mark = { count: state?.count ?? 0, lineage: newLineage() };
     writeTrustFile(trustFilePath(path), mark, flushPlatform);
     writeState(database, { ...mark, keyId });
+    settle();
     return { confirmed: true };
   });
 }

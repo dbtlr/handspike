@@ -14,6 +14,7 @@ import { procedureDown } from '@handspike/engine/formulas/procedures.js';
 import { scriptMove, scriptMoveNames, scriptThing } from '@handspike/engine/formulas/scripts.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
+import { needRaise, recordRaising } from '../store/state.js';
 import {
   recordOperationActivity,
   recordPlannedChanges,
@@ -102,7 +103,8 @@ export type RunStore = {
   /**
    * Records `run`, pushed under `log`, with every operation pending, before the call, and logs in
    * the same transaction each of `changes`, which the run carries out. `procedure` names the stage
-   * whose work on the Node the run is.
+   * whose work on the Node the run is. It raises the trust count, and can throw with the run
+   * recorded, as `recordRaising` says.
    */
   recordPending: (
     node: NodeIdentity,
@@ -482,36 +484,35 @@ export function runStore(database: Database): RunStore {
     'SELECT * FROM run_operation WHERE run = ? ORDER BY position',
   );
 
-  const recordPending = database.transaction(
-    (
-      node: NodeIdentity,
-      run: RunIdentity,
-      log: LogIdentity,
-      operations: readonly RunOperation[],
-      at: string,
-      authorized = false,
-      changes: readonly RunChange[] = [],
-      procedure?: ProcedureStageRef,
-    ) => {
-      insertRun.run(run, node, log, at, procedure?.run ?? null, procedure?.stage ?? null);
-      recordPlannedChanges(database, node, run, changes, at);
-      for (const [position, operation] of operations.entries()) {
-        insertOperation.run(
-          run,
-          position,
-          operation.id,
-          operation.formula,
-          operation.formulaVersion,
-          canonicalJson(operation.requires, 'requires'),
-          operation.attended ? 1 : 0,
-          operation.barrier ? 1 : 0,
-          operation.network ?? null,
-          authorized && !isRetirement(operation) ? 1 : 0,
-          at,
-        );
-      }
-    },
-  );
+  const recordPending = (
+    node: NodeIdentity,
+    run: RunIdentity,
+    log: LogIdentity,
+    operations: readonly RunOperation[],
+    at: string,
+    authorized = false,
+    changes: readonly RunChange[] = [],
+    procedure?: ProcedureStageRef,
+  ) => {
+    needRaise(database);
+    insertRun.run(run, node, log, at, procedure?.run ?? null, procedure?.stage ?? null);
+    recordPlannedChanges(database, node, run, changes, at);
+    for (const [position, operation] of operations.entries()) {
+      insertOperation.run(
+        run,
+        position,
+        operation.id,
+        operation.formula,
+        operation.formulaVersion,
+        canonicalJson(operation.requires, 'requires'),
+        operation.attended ? 1 : 0,
+        operation.barrier ? 1 : 0,
+        operation.network ?? null,
+        authorized && !isRetirement(operation) ? 1 : 0,
+        at,
+      );
+    }
+  };
 
   const recordAccepted = database.transaction(
     (
@@ -666,7 +667,9 @@ export function runStore(database: Database): RunStore {
     },
     recordPending: (node, run, log, operations, at, authorized, changes, procedure) => {
       assertInstant('at', at);
-      recordPending.immediate(node, run, log, operations, at, authorized, changes, procedure);
+      recordRaising(database, () => {
+        recordPending(node, run, log, operations, at, authorized, changes, procedure);
+      });
     },
     recordRefused: (run, refusal, detail, at) => {
       assertInstant('at', at);
@@ -729,11 +732,17 @@ export type RunFolder = {
 
 /**
  * The folder over `database`. It runs inside the caller's transaction, which records the entries:
- * its writes stand or fall with the report's.
+ * its writes stand or fall with the report's. `serve` makes one at its start, and what the folder
+ * infers from entries that arrive together holds only for runs recorded since.
  */
 export function runFolder(database: Database): RunFolder {
   const statements = runStatements(database);
   const { findRun, markAccepted, markEnded, markOutcome, skipUndecided } = statements;
+  // The last run recorded before this Hub started. The Hub may have held entries of such a run that
+  // a restored copy lacks, and nothing in an unheld copy shows that it was restored.
+  const lastEarlier =
+    database.query<{ last: number | null }, []>('SELECT MAX(recorded) AS last FROM run').get()
+      ?.last ?? 0;
   const otherAnswer = database.query<{ found: number }, [string, string, number, string]>(
     `SELECT 1 AS found FROM answered_place
      WHERE node = ? AND log = ? AND sequence = ? AND digest <> ? LIMIT 1`,
@@ -840,7 +849,8 @@ export function runFolder(database: Database): RunFolder {
 
     const foldOperation = (entry: ReportEntry): void => {
       const payload = operationPayloadSchema.parse(entry.payload);
-      if (acceptedRunOf(payload.run) === undefined) {
+      const run = acceptedRunOf(payload.run);
+      if (run === undefined) {
         return;
       }
       const recorded = findOperation.get(payload.run, payload.operation);
@@ -856,8 +866,12 @@ export function runFolder(database: Database): RunFolder {
       settleBarrier(database, node, payload, at);
       const interrupted = payload.status === 'failed' && payload.interrupted === true;
       // An interrupted operation whose `working` entry arrives in the same report never had the
-      // Hub's leave to start, since the Agent waits for an answer that shows the Hub holds it.
-      const neverRan = interrupted && workingHere.has(operationKey(payload.run, payload.operation));
+      // Hub's leave to start, since the Agent waits for an answer that shows the Hub holds it. For a
+      // run from before this Hub started, an earlier Hub may have given that leave.
+      const neverRan =
+        interrupted &&
+        run.recorded > lastEarlier &&
+        workingHere.has(operationKey(payload.run, payload.operation));
       recordOperationActivity(database, node, log, entry, at, payload, neverRan);
       markEndedStatus.run(
         payload.status,

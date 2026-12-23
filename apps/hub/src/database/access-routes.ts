@@ -5,6 +5,7 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 import { accessSshSchema } from '../access/recipe.js';
 import type { AccessSsh } from '../access/recipe.js';
 import { sameKeys } from '../ssh/known-hosts.js';
+import { needRaise, recordRaising } from '../store/state.js';
 
 type Row = { node: string; ssh: string };
 
@@ -48,22 +49,25 @@ export function checkAccessPins(database: Database, node: NodeIdentity, route: M
   }
 }
 
-/** Called only after explicit approval and verification of the connection and pairing. */
+/**
+ * Called only after explicit approval and verification of the connection and pairing. A new route
+ * raises the trust count: a copy without it would stop proving the administrator's SSH login after a
+ * network change.
+ */
 export function recordAccessRoute(database: Database, node: NodeIdentity, route: AccessSsh): void {
-  database
-    .transaction(() => {
-      checkAccessPins(database, node, route);
-      const held = accessRoute(database, node);
-      if (held) {
-        if (held.administrator !== route.administrator || held.agent_state !== route.agent_state) {
-          throw new AccessPinError(fixedRouteMessage);
-        }
-        return;
+  recordRaising(database, () => {
+    checkAccessPins(database, node, route);
+    const held = accessRoute(database, node);
+    if (held) {
+      if (held.administrator !== route.administrator || held.agent_state !== route.agent_state) {
+        throw new AccessPinError(fixedRouteMessage);
       }
-      database.run('INSERT INTO access_route (node, ssh) VALUES (?, ?)', [
-        node,
-        JSON.stringify(route),
-      ]);
-    })
-    .immediate();
+      return;
+    }
+    needRaise(database);
+    database.run('INSERT INTO access_route (node, ssh) VALUES (?, ?)', [
+      node,
+      JSON.stringify(route),
+    ]);
+  });
 }

@@ -21,6 +21,7 @@ import type {
 } from '@handspike/api/pairing.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
+import { recordRaising } from '../store/state.js';
 import { hubCredentialEntry } from '../store/store.js';
 import { pairingWriter } from './credentials.js';
 
@@ -247,7 +248,7 @@ export function pairingRequests(database: Database): PairingRequests {
     }));
   });
 
-  const approve = database.transaction((approval: Approval): ApprovalOutcome => {
+  const approve = (approval: Approval): ApprovalOutcome => {
     const { anchorSha256, code, node, now } = approval;
     dropAt(now);
     const digest = pairingCodeDigest(code);
@@ -306,7 +307,7 @@ export function pairingRequests(database: Database): PairingRequests {
     );
     refuseOthers.run(now, node, request.number);
     return { node, outcome: 'approved', replaced: held === 'pairing' };
-  });
+  };
 
   const refuse = database.transaction((number: number, now: string): RefusalOutcome => {
     dropAt(now);
@@ -319,7 +320,7 @@ export function pairingRequests(database: Database): PairingRequests {
   return {
     approve: (approval) => {
       assertInstant('now', approval.now);
-      return approve.immediate(approval);
+      return recordRaising(database, () => approve(approval));
     },
     pending: (now) => {
       assertInstant('now', now);

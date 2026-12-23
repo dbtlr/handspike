@@ -34,6 +34,8 @@ export type ReleaseStore = {
     run: ProcedureRunIdentity,
     at: string,
   ) => void;
+  /** Ends every missed stage, as a confirmed restore does. What the stages released stays. */
+  forgetMissed: () => void;
   /** Records that a last stage finished without `node`, which has yet to match what it released. */
   miss: (node: string, stage: StageRef) => void;
   /** The stages `node` missed and has yet to catch up on. */
@@ -103,6 +105,9 @@ export function releaseStore(database: Database): ReleaseStore {
       for (const { procedure, stage } of stages) {
         endMissed.run(node, procedure, stage, plannedAt);
       }
+    },
+    forgetMissed: () => {
+      database.run('DELETE FROM procedure_missed');
     },
     miss: (node, { procedure, stage }) => {
       insertMissed.run(node, procedure, stage);

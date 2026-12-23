@@ -99,10 +99,10 @@ A copy of the store key that the fleet's owner keeps off the Hub, to rebuild the
 _Avoid_: Backup key, escrow key
 
 **Trust count**:
-A counter of approved pairings and revocations within a Hub’s trust history.
+A counter that the Hub raises before and with each record of a pairing, a revocation, an approved SSH route or work for a Node, such as a push or the end of a procedure’s stage.
 
 **Restore hold**:
-A pause in Hub service when a restored database may contain outdated trust information.
+A pause in Hub service when a restored database may be older than the pairings, revocations or work its Hub recorded.
 _Avoid_: Lockdown, quarantine
 
 **Trust anchor**:

@@ -5,6 +5,7 @@ import type { CredentialHash } from '@handspike/api/credential.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
+import { recordRaising } from '../store/state.js';
 import { pairingWriter } from './credentials.js';
 
 // Test support, never imported by shipped code: a complete pairing in a Hub's database, written
@@ -20,9 +21,9 @@ export type TestPairing = {
 };
 
 /**
- * Pairs `node` in `database` at `now`, in one transaction: the hashes of a new Agent and CLI
- * credential, a new Hub credential in the store, and the trust count raised. It pairs again a Node
- * already paired or revoked.
+ * Pairs `node` in `database` at `now`, in one transaction under a raised trust count: the hashes of a
+ * new Agent and CLI credential and a new Hub credential in the store. It pairs again a Node already
+ * paired or revoked.
  */
 export function pairForTest(database: Database, node: NodeIdentity, now: string): TestPairing {
   assertInstant('now', now);
@@ -30,19 +31,17 @@ export function pairForTest(database: Database, node: NodeIdentity, now: string)
   const cliCredential = newCredential('cli');
   const hubCredential = newCredential('hub');
   const write = pairingWriter(database);
-  database
-    .transaction(() => {
-      write(
-        node,
-        {
-          agentCredentialSha256: credentialHash(agentCredential),
-          cliCredentialSha256: credentialHash(cliCredential),
-        },
-        hubCredential,
-        now,
-      );
-    })
-    .immediate();
+  recordRaising(database, () => {
+    write(
+      node,
+      {
+        agentCredentialSha256: credentialHash(agentCredential),
+        cliCredentialSha256: credentialHash(cliCredential),
+      },
+      hubCredential,
+      now,
+    );
+  });
   return {
     agentCredential,
     cliCredential,

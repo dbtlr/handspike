@@ -8,6 +8,7 @@ import type { FailureChoice } from '@handspike/engine/fleet/procedures.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 import { z } from 'zod';
 
+import { needRaise, recordRaising } from '../store/state.js';
 import { hubStore } from '../store/store.js';
 import {
   attemptInputsEntry,
@@ -25,7 +26,8 @@ export type { ProcedureRunIdentity } from './attempts.js';
 // serving Hub writes each advance here before it acts on it, so that after a restart it knows what
 // it may already have sent. A stage's work on a Node is a run in the `run` table, which names the
 // procedure run and the stage from the transaction that records it pending. A rollback is a row beside
-// the runs of its attempt, whose stages stand in the order they roll back.
+// the runs of its attempt, whose stages stand in the order they roll back. Every advance but the wait
+// for a stage's Nodes raises the trust count, so that a copy of the database from before it is held.
 
 export const newProcedureRunIdentity = (): ProcedureRunIdentity =>
   procedureRunIdentitySchema.parse(crypto.randomUUID());
@@ -502,7 +504,8 @@ export function procedureStore(database: Database): ProcedureStore {
     })),
   });
 
-  const record = database.transaction((run: NewProcedureRun, at: string) => {
+  const record = (run: NewProcedureRun, at: string) => {
+    needRaise(database);
     const { digest, earlier = [], from, identity, inputs, procedure, stages } = run;
     const { onFailure, onFailureGiven = false, order = [] } = run;
     const before = latestAttempt(database, procedure);
@@ -537,8 +540,9 @@ export function procedureStore(database: Database): ProcedureStore {
       }
     }
     sealed.put(attemptInputsEntry(attempt), canonicalJson(inputs));
-  });
-  const recordRollback = database.transaction((rollback: NewRollback, at: string) => {
+  };
+  const recordRollback = (rollback: NewRollback, at: string) => {
+    needRaise(database);
     const { attempt, digest, identity, stages } = rollback;
     if (insertRollback.run(identity, digest, at, attempt).changes === 0) {
       throw new Error(`The Hub holds no run of the attempt ${attempt}.`);
@@ -556,40 +560,43 @@ export function procedureStore(database: Database): ProcedureStore {
         );
       }
     }
-  });
-  const end = database.transaction(
-    (run: ProcedureRunIdentity, state: 'completed' | 'stopped', reason: string | null, at) => {
-      if (endRun.run(state, reason, at, run).changes === 0) {
-        return false;
-      }
-      if (state === 'stopped') {
-        stopStage.run(run);
-      }
-      // A rollback that ends can end its attempt. A run never does: a rollback may still follow it.
-      forgetRolledBackInputs(database, find.get(run)!.procedure);
-      return true;
-    },
-  );
-  const stopAndRollBack = database.transaction(
-    (run: ProcedureRunIdentity, reason: string, rollback: NewRollback, at: string) => {
-      if (end(run, 'stopped', reason, at)) {
-        recordRollback(rollback, at);
-      }
-    },
-  );
+  };
+  const end = (
+    run: ProcedureRunIdentity,
+    state: 'completed' | 'stopped',
+    reason: string | null,
+    at: string,
+  ) => {
+    if (endRun.run(state, reason, at, run).changes === 0) {
+      return false;
+    }
+    needRaise(database);
+    if (state === 'stopped') {
+      stopStage.run(run);
+    }
+    // A rollback that ends can end its attempt. A run never does: a rollback may still follow it.
+    forgetRolledBackInputs(database, find.get(run)!.procedure);
+    return true;
+  };
   const one = (row: ProcedureRow | null) => (row?.kind === 'run' ? read(row) : undefined);
   const oneRollback = (row: ProcedureRow | null) =>
     row?.kind === 'rollback' ? readRollback(row) : undefined;
 
   return {
     advance: (run, stage, state) => {
-      setStage.run(state, run, stage);
+      recordRaising(database, () => {
+        // A stage that waits has sent nothing yet.
+        if (state !== 'waiting') {
+          needRaise(database);
+        }
+        setStage.run(state, run, stage);
+      });
     },
     approvedBy: (rollback) => one(findApproval.get(rollback)),
     busy: (node) => findBusy.get(node)?.procedure,
     complete: (run, at) => {
       assertInstant('at', at);
-      end.immediate(run, 'completed', null, at);
+      recordRaising(database, () => end(run, 'completed', null, at));
     },
     get: (run) => one(find.get(run)),
     getRollback: (rollback) => oneRollback(find.get(rollback)),
@@ -610,11 +617,15 @@ export function procedureStore(database: Database): ProcedureStore {
     },
     record: (run, at) => {
       assertInstant('at', at);
-      record.immediate(run, at);
+      recordRaising(database, () => {
+        record(run, at);
+      });
     },
     recordRollback: (rollback, at) => {
       assertInstant('at', at);
-      recordRollback.immediate(rollback, at);
+      recordRaising(database, () => {
+        recordRollback(rollback, at);
+      });
     },
     rollbackUnder: (run) => oneRollback(findRollbackUnder.get(run)),
     running: () =>
@@ -634,11 +645,15 @@ export function procedureStore(database: Database): ProcedureStore {
     },
     stop: (run, reason, at) => {
       assertInstant('at', at);
-      end.immediate(run, 'stopped', reason, at);
+      recordRaising(database, () => end(run, 'stopped', reason, at));
     },
     stopAndRollBack: (run, reason, rollback, at) => {
       assertInstant('at', at);
-      stopAndRollBack.immediate(run, reason, rollback, at);
+      recordRaising(database, () => {
+        if (end(run, 'stopped', reason, at)) {
+          recordRollback(rollback, at);
+        }
+      });
     },
     unsettled: (node) => {
       const row = findUnsettled.get(node);

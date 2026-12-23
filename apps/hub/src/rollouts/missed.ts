@@ -9,6 +9,7 @@ import { nodeCredentials } from '../database/credentials.js';
 import { releaseStore } from '../database/releases.js';
 import type { StageRef } from '../database/releases.js';
 import { runStore } from '../database/runs.js';
+import { needRaise, recordRaising } from '../store/state.js';
 
 /** Whether `node` is a Node of this Hub, and not a machine that is still to be paired. */
 export function isPaired(database: Database, node: NodeIdentity): boolean {
@@ -30,19 +31,18 @@ export function recordMissed(
   reason: Extract<BehindReason, 'run-in-progress' | 'unreached'>,
   at: string,
 ): void {
-  database
-    .transaction(() => {
-      releaseStore(database).miss(node, stage);
-      const detail = `It missed ${stageOf(stage)}, and catches up on what the stage released.`;
-      const behind = behindStore(database);
-      const held = behind.get(node);
-      const run = runStore(database).inProgress(node)?.run;
-      const pushed =
-        held !== undefined &&
-        (held.reason === 'applying' || held.reason === 'unreached') &&
-        held.run !== undefined &&
-        held.run === run;
-      behind.mark(node, pushed ? held.reason : reason, detail, pushed ? run : undefined, at);
-    })
-    .immediate();
+  recordRaising(database, () => {
+    needRaise(database);
+    releaseStore(database).miss(node, stage);
+    const detail = `It missed ${stageOf(stage)}, and catches up on what the stage released.`;
+    const behind = behindStore(database);
+    const held = behind.get(node);
+    const run = runStore(database).inProgress(node)?.run;
+    const pushed =
+      held !== undefined &&
+      (held.reason === 'applying' || held.reason === 'unreached') &&
+      held.run !== undefined &&
+      held.run === run;
+    behind.mark(node, pushed ? held.reason : reason, detail, pushed ? run : undefined, at);
+  });
 }

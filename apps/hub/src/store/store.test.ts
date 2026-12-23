@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   readdirSync,
@@ -15,12 +16,18 @@ import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
 
 import { openDatabase } from '../database/open.js';
 import { readKeyFile, storeKeyPath, writeKeyFile } from './key-file.js';
+import { failAfterRaisePoint, raisePointNames } from './raise-points.fixture.js';
 import { newStoreKey, UnopenedEntryError } from './seal.js';
 import {
   confirmRestore,
+  needRaise,
+  raiseTrustCount,
+  readState,
+  recordRaising,
   RestoreHoldError,
   StoreKeyMismatchError,
   StoreKeyMissingError,
+  writeState,
 } from './state.js';
 import { hubStore } from './store.js';
 import { readTrustFile, trustFilePath } from './trust-file.js';
@@ -51,9 +58,18 @@ function openUnchecked(): Database {
   return database;
 }
 
-// Raises the trust count as a pairing or a revocation does, in its own transaction.
-function changeTrust(database: Database): void {
-  database.transaction(() => hubStore(database).raiseTrustCount()).immediate();
+// Raises the trust count as a pairing or a push does, before the change it covers.
+const changeTrust = raiseTrustCount;
+
+function count(): number | undefined {
+  const file = readTrustFile(trustFilePath(path));
+  return file.kind === 'read' ? file.count : undefined;
+}
+
+/** Leaves the store as a Hub that died between the two writes of a raise does. */
+function dieWhileRaising(database: Database): void {
+  const state = readState(database)!;
+  writeState(database, { ...state, count: state.count + 1 });
 }
 
 /** Copies the database as an operator's backup does, whole and closed. */
@@ -176,7 +192,9 @@ test('a database restored from before a change of trust is held', () => {
   changeTrust(database);
   restore(database, copy);
   const message = holdOf(() => openDatabase(path));
-  expect(message).toContain('from before a pairing or a revocation');
+  expect(message).toContain(
+    'from before a pairing, a revocation, an approved SSH route or work this Hub recorded since',
+  );
   expect(message).toContain('store confirm-restore');
 });
 
@@ -195,10 +213,109 @@ test('a Hub with no trust file is held', () => {
   expect(holdOf(() => openDatabase(path))).toContain('no trust file');
 });
 
+test('a Hub that died while it raised its trust count opens again, and holds an earlier copy after its next change', () => {
+  const database = open();
+  changeTrust(database);
+  const copy = backUp(database, 'before.db');
+  dieWhileRaising(database);
+  database.close();
+
+  const again = open();
+  expect(readTrustFile(trustFilePath(path))).toMatchObject({ count: 2 });
+  changeTrust(again);
+  expect(readTrustFile(trustFilePath(path))).toMatchObject({ count: 3 });
+  restore(again, copy);
+  expect(holdOf(() => openDatabase(path))).toContain('trust count is below');
+});
+
+test('a trust file that cannot be written refuses the change and never locks the Hub out', () => {
+  const database = open();
+  const attempt = () => {
+    changeTrust(database);
+    hubStore(database).put('tls-anchor', synthetic);
+  };
+  chmodSync(folder, 0o500);
+  try {
+    // As often as the operator tries: the database never gets further ahead than one.
+    expect(attempt).toThrow('EACCES');
+    expect(attempt).toThrow('EACCES');
+  } finally {
+    chmodSync(folder, 0o700);
+  }
+  expect(hubStore(database).get('tls-anchor')).toBeUndefined();
+  database.close();
+  const again = open();
+  changeTrust(again);
+  again.close();
+  expect(holdOf(() => open())).toBe('not held');
+});
+
+test('the trust count is raised before the record that needs it and again with it, and only for one that does', () => {
+  const database = open();
+  const put = (raises: boolean) =>
+    recordRaising(database, () => {
+      hubStore(database).put('tls-anchor', synthetic);
+      if (raises) {
+        // Also from a part of the record that is a transaction of its own.
+        recordRaising(database, () => {
+          needRaise(database);
+        });
+      }
+      return count();
+    });
+  expect(put(false)).toBe(0);
+  expect(put(true)).toBe(1);
+  expect(count()).toBe(2);
+  expect(readState(database)?.count).toBe(2);
+  expect(() => {
+    needRaise(database);
+  }).toThrow('recordRaising');
+});
+
+test.each(raisePointNames)(
+  'a full disk %s fails the change, holds nothing, and lets it be made again',
+  (point) => {
+    const database = open();
+    const put = () => {
+      recordRaising(database, () => {
+        needRaise(database);
+        hubStore(database).put('tls-anchor', synthetic);
+      });
+    };
+    const failure = failAfterRaisePoint(database, point);
+    expect(put).toThrow(failure);
+    // Only a failure of the last write comes after the record.
+    expect(hubStore(database).get('tls-anchor')).toBe(
+      point === 'between the record and its file write' ? synthetic : undefined,
+    );
+    expect(holdOf(() => open())).toBe('not held');
+    expect(count()).toBe(readState(database)?.count);
+    put();
+    expect(hubStore(database).get('tls-anchor')).toBe(synthetic);
+    expect(count()).toBe(readState(database)?.count);
+    expect(holdOf(() => open())).toBe('not held');
+  },
+);
+
+test('an open that cannot bring the trust file up says so, and does not name the restore hold', () => {
+  // Left open, so that SQLite needs no new file beside the database.
+  const database = open();
+  dieWhileRaising(database);
+  chmodSync(folder, 0o500);
+  try {
+    expect(() => openDatabase(path)).toThrow('EACCES');
+  } finally {
+    chmodSync(folder, 0o700);
+  }
+  expect(holdOf(() => open())).toBe('not held');
+  expect(count()).toBe(readState(database)?.count);
+});
+
 test('a trust file older than the database is held', () => {
   const database = open();
   changeTrust(database);
   const older = readFileSync(trustFilePath(path));
+  changeTrust(database);
   changeTrust(database);
   database.close();
   writeFileSync(trustFilePath(path), older);

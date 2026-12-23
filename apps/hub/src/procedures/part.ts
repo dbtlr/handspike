@@ -15,6 +15,7 @@ import { runStore } from '../database/runs.js';
 import { releaseOf } from '../rollouts/gate.js';
 import { isPaired, recordMissed } from '../rollouts/missed.js';
 import type { RunPusher } from '../runs/push.js';
+import { recordRaising } from '../store/state.js';
 import { withoutSource } from './describe.js';
 import { hide, sensitiveValues } from './listed.js';
 
@@ -46,15 +47,13 @@ export function finishWithout(
   node: NodeIdentity,
 ): void {
   const missed: Missed = isPaired(database, node) ? 'behind' : 'unpaired';
-  database
-    .transaction(() => {
-      procedureStore(database).miss(at.run, at.stage, node, missed);
-      if (missed === 'behind') {
-        const busy = runStore(database).inProgress(node) !== undefined;
-        recordMissed(database, node, stage, busy ? 'run-in-progress' : 'unreached', now());
-      }
-    })
-    .immediate();
+  recordRaising(database, () => {
+    procedureStore(database).miss(at.run, at.stage, node, missed);
+    if (missed === 'behind') {
+      const busy = runStore(database).inProgress(node) !== undefined;
+      recordMissed(database, node, stage, busy ? 'run-in-progress' : 'unreached', now());
+    }
+  });
 }
 
 /**
@@ -69,15 +68,13 @@ export function recordRelease(
 ): void {
   const { database, now } = settings;
   const releases = releaseStore(database);
-  database
-    .transaction(() => {
-      releases.replace(stage, releaseOf(stage, releases.of(stage)), at.run, now());
-      procedureStore(database).advance(at.run, at.stage, 'running');
-      for (const node of without) {
-        finishWithout(settings, at, stage, node);
-      }
-    })
-    .immediate();
+  recordRaising(database, () => {
+    releases.replace(stage, releaseOf(stage, releases.of(stage)), at.run, now());
+    procedureStore(database).advance(at.run, at.stage, 'running');
+    for (const node of without) {
+      finishWithout(settings, at, stage, node);
+    }
+  });
 }
 
 /** How often a part is planned again for a Node that reports while the Hub is about to send it. */

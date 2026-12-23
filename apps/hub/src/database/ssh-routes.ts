@@ -4,6 +4,8 @@ import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { assertInstant } from '@handspike/service/migrations.js';
 
+import { needRaise, recordRaising } from '../store/state.js';
+
 // The route the Hub reaches each Node's machine by over SSH (table `ssh_route` of migration 5):
 // the address and port `ssh` takes, under which the Hub's known-hosts file pins the machine's keys,
 // and the Hub's own account there. Adoption records it as soon as a first contact
@@ -75,9 +77,11 @@ export function sshRoutes(database: Database): SshRoutes {
           recordedAt: row.recorded_at,
         };
   };
-  const record = database.transaction((node: NodeIdentity, route: SshRoute, at: string) => {
+  // A copy without the route would stop proving the managed SSH login after a network change.
+  const record = (node: NodeIdentity, route: SshRoute, at: string) => {
     const held = get(node);
     if (held === undefined) {
+      needRaise(database);
       insert.run(node, route.address, route.port, route.account, at);
       return;
     }
@@ -90,7 +94,7 @@ export function sshRoutes(database: Database): SshRoutes {
         `The Hub reaches ${node} at ${held.address}:${String(held.port)} as ${held.account}, not ${route.address}:${String(route.port)} as ${route.account}.`,
       );
     }
-  });
+  };
   return {
     all: () =>
       everyRoute.all().map((row) => ({
@@ -106,7 +110,9 @@ export function sshRoutes(database: Database): SshRoutes {
     },
     record: (node, route, at) => {
       assertInstant('at', at);
-      record.immediate(node, route, at);
+      recordRaising(database, () => {
+        record(node, route, at);
+      });
     },
     recordManagedAccount: (node, account) => {
       writeManaged.run(account, node);
