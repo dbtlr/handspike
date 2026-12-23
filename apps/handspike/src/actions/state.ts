@@ -171,6 +171,11 @@ export function describeState(state: StateAnswer): string[] {
   if (state.update !== undefined && state.behind?.detail.includes(state.update.detail) !== true) {
     lines.push(`Update: ${state.update.detail}`);
   }
+  if (state.unscheduledJobs !== undefined && state.unscheduledJobs.length > 0) {
+    lines.push(
+      `No schedule starts these jobs: ${state.unscheduledJobs.join(', ')}. Review the plan and apply again.`,
+    );
+  }
   lines.push(...describeDrift(state.drift));
   lines.push(...describePackages(state.packages));
   if (state.runs.length > 0) {

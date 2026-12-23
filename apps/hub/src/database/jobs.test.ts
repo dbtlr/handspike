@@ -6,8 +6,10 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { at, nodeReporter } from '../apply/fixture.js';
 import { readActivity } from './activity.js';
+import { behindStore } from './behind.js';
 import { readJobs } from './jobs.js';
 import { openDatabase } from './open.js';
+import { pairForTest } from './pairing-fixture.js';
 
 const node = nodeIdentitySchema.parse('node-a');
 const installed = {
@@ -133,7 +135,7 @@ test('a job that never reached activation has no expected occurrence', () => {
   const incomplete = { ...installed, enabled: false, registered: false };
   reporter.report({ observed: captured([incomplete]) });
   const jobs = readJobs(database, node, at(120000));
-  expect(jobs).toMatchObject([{ name: 'backup', registered: false, status: 'pending' }]);
+  expect(jobs).toMatchObject([{ name: 'backup', registered: false, status: 'not-scheduled' }]);
   expect(jobs?.[0]).not.toHaveProperty('scheduledAt');
 });
 
@@ -183,5 +185,75 @@ test('a later zone report keeps the real failure visible across a log change', (
   nodeReporter(database, node, () => at(120_000)).report({ observed: captured([row], 'UTC') });
   expect(readJobs(database, node, at(120_000))).toMatchObject([
     { occurrence, scheduledAt: at(0), status: 'failed' },
+  ]);
+});
+
+test('a job an apply still owes is listed while the Node holds no installation of it', () => {
+  pairForTest(database, node, at(-120_000));
+  const reporter = nodeReporter(database, node, () => at(-60_000));
+  reporter.report({ observed: captured([]) });
+  const behind = behindStore(database);
+  const owe = (owed: string[]) => {
+    behind.mark(node, 'incomplete', 'Run ended.', undefined, at(0), false, { owed, staged: [] });
+  };
+  owe(['files.file:~/a', 'jobs.schedule:backup']);
+  expect(readJobs(database, node, at(1000))).toEqual([
+    {
+      mayStillRun: false,
+      name: 'backup',
+      observation: 'captured',
+      status: 'not-scheduled',
+      verifiedAt: at(-60_000),
+      zone: 'America/New_York',
+    },
+  ]);
+  reporter.report({ observed: captured() });
+  expect(readJobs(database, node, at(-1))).toMatchObject([
+    { installation: 'first', name: 'backup', status: 'pending' },
+  ]);
+  reporter.report({ observed: captured([]) });
+  owe(['files.file:~/a']);
+  expect(readJobs(database, node, at(1000))).toEqual([]);
+});
+
+test('an owed job says it may still run when the Hub cannot tell what the Node holds', () => {
+  pairForTest(database, node, at(-120_000));
+  nodeReporter(database, node).report({ observed: captured([{ ...installed, name: 'other' }]) });
+  nodeReporter(database, node, () => at(2000)).report({
+    observed: { jobs: { provider: 'jobs', status: 'failed' } },
+  });
+  behindStore(database).mark(node, 'incomplete', 'Run ended.', undefined, at(0), false, {
+    owed: ['jobs.schedule:backup'],
+    staged: [],
+  });
+  expect(readJobs(database, node, at(3000))).toMatchObject([
+    { mayStillRun: true, name: 'backup', observation: 'unknown', status: 'not-scheduled' },
+    { name: 'other', observation: 'unknown' },
+  ]);
+});
+
+// A drift check that found the job backup gone.
+const driftAt = (checked: number) => ({
+  checkedAt: at(checked),
+  omitted: 0,
+  things: [
+    {
+      detail: 'found null',
+      formula: 'jobs.schedule',
+      formulaVersion: 1,
+      outcome: 'drifted' as const,
+      since: at(checked),
+      thing: 'jobs.schedule:backup',
+    },
+  ],
+});
+
+test('a job the Agent keeps and found gone is listed until a newer capture', () => {
+  const reporter = nodeReporter(database, node, () => at(-60_000));
+  reporter.report({ drift: driftAt(-120_000), observed: captured([]) });
+  expect(readJobs(database, node, at(0))).toEqual([]);
+  reporter.report({ drift: driftAt(-30_000) });
+  expect(readJobs(database, node, at(0))).toMatchObject([
+    { mayStillRun: false, name: 'backup', status: 'not-scheduled' },
   ]);
 });

@@ -131,17 +131,23 @@ reconnects: catch-up never changes a job. Check the
 The Hub waits for evidence before calling a time missed. It never receives
 command output.
 
-A change turns the old schedule off before it installs the new one. When the job
-is running, or the change fails after that point, neither schedule starts the job
-until you apply again. `handspike-hub node jobs` then shows the job with
-`"enabled": false`, or does not list it, and reports no missed times. Check each
-changed job after the apply. The status `pending` alone does not show a failure:
-a working job is also `pending` until its first time comes.
+A change to a job that is running fails, and the old schedule stays on. Apply
+again when the command ends. A change also fails, and leaves the old schedule
+alone, when another definition is in its place.
+
+Otherwise the change turns the old schedule off, removes it, and then installs
+the new one. If the system refuses to remove the old schedule and it is still
+active, the change turns it on again. A start that came due in between follows
+the job's `catchUp` setting. If the change fails once the system has begun to
+remove the old schedule, no schedule starts the job until you apply again.
+`handspike-hub node jobs` then gives the job the status `not-scheduled`, and
+`handspike state` on the Node names it. Check each changed job after the apply.
+Catch-up never repairs a job.
 
 ## Withdraw a job
 
 Remove it from the effective recipe and inspect the plan. Apply to stop future
-starts. A job that a procedure's stage lists is [held until the stage releases
+starts, also when the job is running. A job that a procedure's stage lists is [held until the stage releases
 its removal](procedures.md#what-a-listing-holds). When you delete the only
 declaration of a job that a stage lists as `job: <name>`, take that entry off
 the list in the same edit. Remove the stage too when the job was its only

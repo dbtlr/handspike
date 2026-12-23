@@ -32,6 +32,7 @@ import { defaultStopBoundMs, within } from '../apply/finisher.js';
 import { sourceOutcomes } from '../apply/observations.js';
 import { planNode, planView } from '../apply/plan.js';
 import { behindStore } from '../database/behind.js';
+import { readJobs } from '../database/jobs.js';
 import { networkHoldView } from '../database/network-hold.js';
 import { runStore } from '../database/runs.js';
 import { driftStore, lastReports, nodeStateStore } from '../database/stores.js';
@@ -417,6 +418,9 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       const packages = capturedPackages.safeParse(stored?.state.packages);
       const update = updateStanding(updateStore(database).get(node));
       const networkHold = networkHoldView(database, node);
+      const unscheduledJobs = (readJobs(database, node, settings.now()) ?? [])
+        .filter(({ status }) => status === 'not-scheduled')
+        .map(({ name }) => name);
       return Response.json({
         ...(packages.success ? { packages: packages.data.data } : {}),
         behind: behindOf(node),
@@ -437,6 +441,7 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
         node,
         providers: sourceOutcomes(stored?.state ?? {}),
         runs: runStore(database).latest(node, stateRunsLimit),
+        ...(unscheduledJobs.length === 0 ? {} : { unscheduledJobs }),
       } satisfies StateAnswer);
     },
 

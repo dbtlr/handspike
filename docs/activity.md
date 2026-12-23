@@ -129,7 +129,8 @@ can appear in the log. Keep secret values out of a job's declaration.
 ## Check a scheduled job
 
 On the Hub, read the last verified job installations and the latest due time
-for each, even while the Node is disconnected.
+for each, even while the Node is disconnected. The list also names each job that
+the Node should have and does not hold.
 
 ```sh
 handspike-hub node jobs node-a
@@ -141,12 +142,22 @@ schedule and whether it found the expected registration. If a later capture
 failed or the Agent started a new log without a fresh capture,
 `observation: "unknown"` marks the earlier installation information. When
 there is no verified installation to show and the Hub cannot establish
-absence, the command fails. A verified empty schedule gives `[]`. When `enabled` is false, installation
-did not finish or removal is underway. The Hub shows the job for recovery
-without assigning new due times.
+absence, the command fails. A Node with no job, and none
+missing, gives `[]`.
 
-Treat every listed job as one that `mayStillRun`, even after deleting its
-declaration. Apply the removal to prevent future starts. If a command is
+The status `not-scheduled` says that no schedule starts the job, so the Hub
+assigns it no due times. `handspike state` on the Node names each such job.
+Review the plan and apply again. The job is in one of these states:
+
+- With `"enabled": false`, a change or an installation did not finish, or a
+  removal is underway.
+- With no `installation`, the Node holds nothing of a job that an apply still
+  owes it, or that the Agent's latest drift check found gone. If you withdrew
+  such a job, an apply has nothing to remove and the job stays listed. To clear
+  it, declare the job again, apply, then withdraw it and apply.
+
+Treat a listed job with `mayStillRun: true` as one that may still run, even
+after deleting its declaration. Apply the removal to prevent future starts. If a command is
 still running, let it finish and apply again to unregister the schedule.
 Then check that a fresh capture no longer lists the installation.
 
@@ -158,7 +169,8 @@ first observation of each change instead. Read `status` for that occurrence.
 
 | Status | Meaning |
 | --- | --- |
-| `pending` | No time has come due since activation, or the schedule is disabled. |
+| `not-scheduled` | No schedule starts the job. |
+| `pending` | The job is turned on, and no time has come due since activation. `registered` says whether the scheduler holds it. |
 | `awaiting-report` | The time has come due. The Hub has no evidence yet. |
 | `started` | The command started. Its outcome has yet to arrive. |
 | `completed` | The command exited successfully. |

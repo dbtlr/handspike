@@ -456,6 +456,36 @@ test('state for a Node that never reported has no last report and every capture 
   expect(answer.providers.every(({ outcome }) => outcome === 'missing')).toBe(true);
 });
 
+// Reports one installed job, with its schedule on or off.
+const observeJob = (enabled: boolean) => {
+  const row = {
+    digest: 'a'.repeat(64),
+    enabled,
+    installation: 'first',
+    installedAt: at(0),
+    name: 'backup',
+    registered: enabled,
+    schedule: { everyMinutes: 60 },
+    system: false,
+  };
+  const data = { rows: [row], session: true, zone: 'UTC' };
+  reporter.report({
+    observed: { jobs: { data, provider: 'jobs', status: 'captured' } },
+    version,
+  });
+};
+
+test('state names the jobs that no schedule starts, and nothing while every job has one', async () => {
+  const app = appFor(undefined);
+  const jobs = async () =>
+    stateAnswerSchema.parse(await (await send(app, 'GET', statePath)).json()).unscheduledJobs;
+  expect(await jobs()).toBeUndefined();
+  observeJob(true);
+  expect(await jobs()).toBeUndefined();
+  observeJob(false);
+  expect(await jobs()).toEqual(['backup']);
+});
+
 test('state names an update that needs the operator, and nothing once the Node is at the version', async () => {
   const app = appFor(undefined);
   const update = async () =>

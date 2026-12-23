@@ -63,6 +63,11 @@ export type BehindStore = {
    */
   forget: (node?: NodeIdentity) => readonly NodeIdentity[];
   get: (node: NodeIdentity) => BehindRecord | undefined;
+  /**
+   * The ids of the operations an apply still owes `node`, removals among them. None for a Node that is
+   * not behind, or whose mark did not record what it owes.
+   */
+  owed: (node: NodeIdentity) => readonly string[];
   /** Whether an apply owes `node` one of `staged`, the operations that wait for a stage now. */
   owes: (node: NodeIdentity, staged: readonly string[]) => boolean;
 };
@@ -173,6 +178,10 @@ export function behindStore(database: Database): BehindStore {
         const recorded = owed === undefined ? null : JSON.stringify(owed);
         upsert.run(node, reason, detail, run ?? null, at, needsSudo ? 1 : 0, recorded);
       });
+    },
+    owed: (node) => {
+      const row = find.get(node);
+      return row === null ? [] : (owedOf(row) ?? []);
     },
     owes: (node, staged) => {
       const row = find.get(node);

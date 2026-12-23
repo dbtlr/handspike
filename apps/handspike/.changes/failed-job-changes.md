@@ -1,0 +1,2 @@
+- Keep a job's old schedule on when a change to the job fails because the job is running, another definition is in place, or the system refuses to remove the old schedule. Before, such a failure left the job with no schedule until the next apply.
+- Show a job that no schedule starts. `handspike-hub node jobs` gives it the status `not-scheduled` in place of `pending`, also when the Node holds nothing of a job that it should have, and `handspike state` names it.

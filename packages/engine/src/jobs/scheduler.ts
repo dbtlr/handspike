@@ -6,6 +6,10 @@ import type { SystemName } from '../formulas/adoption/shared.js';
 
 type State = 'active' | 'inactive' | 'absent';
 const activeJob = () => new Error('the job may still be active, apply again when it finishes');
+/** The scheduler took the request to unload a schedule and has not finished it. */
+export class StillUnloadingError extends Error {
+  override name = 'StillUnloadingError';
+}
 export type Scheduler = {
   files: { path: string; text: string }[];
   state(): Promise<State>;
@@ -20,7 +24,10 @@ export async function change(
   system: boolean,
   program: string,
   args: string[],
-  options: { input?: string; env?: Record<string, string> } = {},
+  {
+    accepted = [0],
+    ...options
+  }: { accepted?: readonly number[]; input?: string; env?: Record<string, string> } = {},
 ) {
   if (system) {
     await requireSudo(executor);
@@ -28,7 +35,7 @@ export async function change(
   const result = system
     ? await executor.run('/usr/bin/sudo', [...asRoot, '--', program, ...args], options)
     : await executor.run(program, args, options);
-  if (result?.code !== 0) {
+  if (!result || !accepted.includes(result.code)) {
     throw new Error(`could not change the schedule with ${program}`);
   }
 }
@@ -181,9 +188,19 @@ ${system ? `<key>UserName</key><string>${xml(account)}</string>` : ''}
       if ((await state(true)) === 'absent') {
         return;
       }
-      await change(executor, system, launchctl, ['bootout', target]);
-      if (!(await waitUntil(async () => (await state()) === 'absent', startWait))) {
-        throw new Error(`launchd still holds ${target}`);
+      // 36 says that an unload is already in progress.
+      await change(executor, system, launchctl, ['bootout', target], { accepted: [0, 36] });
+      // launchd is unloading the job from here on, also when its state cannot be read.
+      let gone;
+      try {
+        gone = await waitUntil(async () => (await state()) === 'absent', startWait);
+      } catch (cause) {
+        throw new StillUnloadingError(`could not confirm that launchd unloaded ${target}`, {
+          cause,
+        });
+      }
+      if (!gone) {
+        throw new StillUnloadingError(`launchd still holds ${target}`);
       }
     },
     reload: () => Promise.resolve(),

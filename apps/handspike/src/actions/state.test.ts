@@ -337,3 +337,10 @@ test('a network hold is shown for a Node that is not behind, with what waits for
   );
   expect(describeState(answer()).join('\n')).not.toContain('Network hold');
 });
+
+test('the jobs that no schedule starts are named, and a Node with none says nothing', () => {
+  expect(describeState({ ...answer(), unscheduledJobs: ['backup', 'report'] })).toContain(
+    'No schedule starts these jobs: backup, report. Review the plan and apply again.',
+  );
+  expect(describeState(answer()).join('\n')).not.toContain('schedule');
+});
