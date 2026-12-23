@@ -1,0 +1,3 @@
+name: node-a
+os: debian
+checkInInterval: 10

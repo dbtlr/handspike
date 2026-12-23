@@ -701,6 +701,61 @@ A down runs in one of two ways:
 Write a down that is safe to run after an apply that failed part way, because
 a rollback runs the down of a failed step whose apply started.
 
+### Back up and restore a service that migrates its own data
+
+Many servers migrate their data when a new version starts, so the update and
+the migration are one step. When that step fails, the old version can refuse
+the data the new one left, even when only some of the migrations ran.
+Reinstalling the old version is then not enough. The
+[Mimir update](../packages/test-rig/fixtures/mimir-update/fleet/procedures/update-mimir.yaml)
+is a tested example that updates a server and then its clients. Its
+[rig proof](../packages/test-rig/README.md#prove-the-mimir-update-across-three-nodes)
+fails a real migration. It follows these rules:
+
+- **Restore the data and the version together,** in the down of the step that
+  starts the new version. Read the whole copy before the down removes
+  anything.
+- **Copy the data after the service stops,** in a step of the same stage. No
+  write is then lost between the copy and the update. Give that step the down
+  that starts the service again.
+- **Copy everything the clients depend on.** A service's own export can leave
+  things out. An export from Mimir holds no client pairing, so the example
+  copies the server's whole data volume.
+- **Give the backup a check only if it can tell which data the copy holds.**
+  Without a check, a rerun after a stop copies the half-migrated data over the
+  good copy. With a check that only looks for a file, an old copy passes for
+  the current data. The example copies again while the server answers with
+  another version, and keeps the copy while the server does not answer.
+- **Mark the copy before the new version starts,** and take the mark away only
+  when the service itself says that it did not start. From the start on, the
+  new version can write data that the copy does not hold, and a command that
+  gave up waiting does not prove otherwise. The example looks for the line that
+  Mimir logs when a migration fails. The example's backup check fails
+  on a marked copy when the server is down, and the down refuses to restore
+  one. The down has to refuse too: a rollback covers the whole attempt, so a
+  step that fails in a rerun also runs the downs of earlier runs.
+- **Retire a copy before the old version starts again** on the data it
+  restored, for the same reason. The example renames it.
+- **Mark a restore that has not finished.** The old data is gone from its
+  start, and a server can start on an empty folder and answer. No step of the
+  example starts a server until the restore has ended, whatever version it is
+  for.
+- **Check that the copy belongs to the update the down takes back.** The down
+  gets the fleet variables as they are when it runs. The example's down
+  refuses a copy when the server's own settings name another update.
+- **Exit 1, not 3, when the service does not answer.** That is the state a
+  failed update leaves, and a down runs only after its check exits 0, 1 or 2.
+- **Name the new version in a fleet variable** when a rollout stage delivers
+  the clients. A rollout cannot use the procedure's inputs, and one variable
+  keeps the server and its clients on one version.
+
+A rollback by command after the update has succeeded would discard what the
+service wrote since, so the example's down refuses it until an operator removes
+the mark, `~/mimir/backups/before-<version>/started`, on the server. Leave the
+version variable at the version you are taking back until the rollback has
+finished. The clients stay on the new version, which an old server can refuse,
+as Mimir's does.
+
 ### Choose what a failed step does
 
 `onFailure` in the procedure file takes `rollback` or `stop`:
