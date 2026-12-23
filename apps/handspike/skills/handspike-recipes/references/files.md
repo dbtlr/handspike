@@ -81,4 +81,4 @@ The Agent hashes files up to 256 KiB each and 512 KiB in total, and the Hub refu
 
 ## Drift
 
-After an apply, the Agent checks each file's content hash and requested mode, and each link's target. A manual edit on the Node, a changed mode, a missing file or a retargeted link appears as drift in `handspike state`, and the next apply corrects it.
+After an apply, the Agent checks each file's content hash and requested mode, and each link's target. A manual edit on the Node, a changed mode, a missing file or a retargeted link appears as drift in `handspike state`, and the next apply corrects it. For a file or link that already matched, the plan shows `monitor`: an apply starts the check and changes nothing on the Node. After you withdraw a declaration, the plan shows `remove` with `stop checking it for drift, and leave what is there`: an apply ends the check, and the file or link stays.

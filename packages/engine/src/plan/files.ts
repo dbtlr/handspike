@@ -1,13 +1,14 @@
 import { stringify } from 'smol-toml';
 
 import { sha256 } from '../capture/files.js';
-import type { CapturedOwnedFile } from '../capture/files.js';
+import type { CapturedFileCheck, CapturedOwnedFile } from '../capture/files.js';
 import { maxFileBytes, maxTotalBytes } from '../capture/sources/files.js';
 import { resolvePath } from '../executor/executor.js';
 import { childPath } from '../executor/path.js';
 import { readSource } from '../fleet/disk.js';
 import { operation } from '../formula/formula.js';
-import { filesFile, filesLink } from '../formulas/files.js';
+import type { Operation } from '../formula/formula.js';
+import { filesFile, filesLink, filesRetire, requestedFileMode } from '../formulas/files.js';
 import { packageFormula } from '../formulas/packages.js';
 import { scriptThing } from '../formulas/scripts.js';
 import { settingsKey } from '../formulas/settings.js';
@@ -196,7 +197,19 @@ function whatStandsInTheWay(path: string, now: CapturedOwnedFile | undefined): s
 
 type FilesObservation = {
   files: CapturedOwnedFile[];
+  /** Absent from an Agent that does not report the checks it keeps, which is planned no change to them. */
+  checks?: CapturedFileCheck[];
 };
+
+/** The change that starts the check of a file or link that already matches. */
+const monitoring = (path: string, op: Operation): Change => ({
+  provider: 'files',
+  action: 'monitor',
+  item: path,
+  detail: 'already matches; start checking it for drift',
+  checkOnly: true,
+  op,
+});
 
 function previous(now: CapturedOwnedFile | undefined) {
   if (!now?.exists) {
@@ -213,10 +226,10 @@ function previous(now: CapturedOwnedFile | undefined) {
 
 export const filesPlanner: Planner = {
   provider: 'files',
-  async plan(composed, observations, home) {
-    const current = new Map(
-      (observed<FilesObservation>(observations, 'files')?.files ?? []).map((f) => [f.path, f]),
-    );
+  async plan(composed, observations, home, _finishingRun, _discovered, holds) {
+    const { checks, files = [] } = observed<FilesObservation>(observations, 'files') ?? {};
+    const current = new Map(files.map((f) => [f.path, f]));
+    const checked = new Map(checks?.map((check) => [check.path, check]));
     const changes: Change[] = [];
     const waits = (path: string) =>
       placedRequirements(composed.nativePlacements?.files.get(path), composed);
@@ -234,7 +247,7 @@ export const filesPlanner: Planner = {
         const { requires, ...plannedBy } = waits(path);
         // A step the removal waits for may create the entry, so `plan` keeps a removal that
         // found nothing when that step is in the run.
-        if (now?.exists || requires.length > 0) {
+        if (now?.exists || requires.length > 0 || checked.has(path)) {
           changes.push({
             provider: 'files',
             action: 'remove',
@@ -242,6 +255,7 @@ export const filesPlanner: Planner = {
             detail: now?.exists
               ? `remove ${now.type === 'symlink' ? 'link' : 'file'} (backed up)`
               : 'remove what a step it waits for creates here (backed up)',
+            ...(!now?.exists && checked.has(path) ? { checkOnly: true } : {}),
             op: operation(filesFile, { path, state: 'absent', ...previous(now) }, requires),
             ...plannedBy,
           });
@@ -251,6 +265,9 @@ export const filesPlanner: Planner = {
       const target = entry.link;
       const absolute = home === undefined ? target : resolvePath({ home }, target);
       if (now?.type === 'symlink' && now.targetHash === sha256(absolute)) {
+        if (checks && checked.get(path)?.targetHash !== now.targetHash) {
+          changes.push(monitoring(path, operation(filesLink, { path, target, ...previous(now) })));
+        }
         continue;
       }
       const convert = now?.exists && now.type !== 'symlink';
@@ -299,6 +316,22 @@ export const filesPlanner: Planner = {
           ? now?.executable === undefined || now.executable === file.executable
           : now?.mode === requested;
       if (now?.exists === true && now.sha256 === sha256(file.content) && modeMatches) {
+        const check = checked.get(file.path);
+        // An executable source keeps the mode found, so that losing the bit is drift. With no
+        // declared mode, a check of the mode an earlier write set still holds.
+        const found = requestedFileMode.safeParse(now.mode).data;
+        const mode = requested ?? (file.executable ? found : undefined);
+        const checksMode =
+          check?.mode === mode || (requested === undefined && check?.mode === now.mode);
+        if (checks && !(check?.sha256 === now.sha256 && checksMode)) {
+          const inputs = {
+            path: file.path,
+            content: file.content,
+            ...previous(now),
+            ...(mode === undefined ? {} : { mode }),
+          };
+          changes.push(monitoring(file.path, operation(filesFile, inputs)));
+        }
         continue;
       }
       const exists = now?.exists === true;
@@ -330,6 +363,19 @@ export const filesPlanner: Planner = {
         ),
         ...plannedBy,
       });
+    }
+    // An Agent that lacks the retirement keeps the check until it has it.
+    const owned = new Set(ownedFilePaths(composed));
+    for (const path of holds?.(filesRetire) ? checked.keys() : []) {
+      if (!owned.has(path)) {
+        changes.push({
+          provider: 'files',
+          action: 'remove',
+          item: path,
+          detail: 'stop checking it for drift, and leave what is there',
+          op: operation(filesRetire, { path }),
+        });
+      }
     }
     return changes.toSorted((a, b) => a.item.localeCompare(b.item));
   },

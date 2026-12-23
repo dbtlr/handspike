@@ -50,22 +50,29 @@ export async function plan(
     connectPrerequisites(
       changes,
       selected.map(({ provider }) => provider),
-    ).filter((change) => !removesNothing(change)),
+    ).flatMap(settleRemoval),
   );
 }
 
 /**
- * A removal that found nothing at its path, with no step in the run that may create an entry
- * there. The files planner plans it for `connectPrerequisites` to settle.
+ * Settles a removal that found nothing at its path, which the files planner plans before anything
+ * tells whether a step in the run may create an entry there. When none may, the removal stays only
+ * to end a check the Agent still keeps.
  */
-function removesNothing({ op }: Change): boolean {
-  return (
-    op?.formula === filesFile.name &&
-    isMap(op.inputs) &&
-    op.inputs.state === 'absent' &&
-    op.inputs.replaces === null &&
-    op.inputs.mayAppear !== true
-  );
+function settleRemoval(change: Change): Change[] {
+  const { checkOnly, op, ...rest } = change;
+  if (
+    op?.formula !== filesFile.name ||
+    !isMap(op.inputs) ||
+    op.inputs.state !== 'absent' ||
+    op.inputs.replaces !== null
+  ) {
+    return [change];
+  }
+  if (op.inputs.mayAppear === true) {
+    return [{ ...rest, op }];
+  }
+  return checkOnly ? [{ ...change, detail: 'already absent; stop checking it for drift' }] : [];
 }
 
 /** The same write, accepting what a step earlier in the run creates at its path. */
@@ -93,12 +100,22 @@ function acceptingWhatAppears(op: Operation): Operation {
  * or key a reference made it wait for. An operation the plan leaves out of the run is settled, so
  * the requirement on it is already true. The exception is a file the files planner reports it
  * cannot write (`missing`, with no operation): that holds what waits for it, with the reason.
+ * An operation in the run that only starts or ends a check (`checkOnly`) is settled too, so nothing
+ * waits for it.
  * A requirement on a planner that is not selected stays, for `planRun` to drop. When a step the
  * change waits for is in the run, a file or link write that found nothing at its path may find
  * what that step creates there, so it replaces that too.
  */
 function connectPrerequisites(changes: readonly Change[], providers: readonly string[]): Change[] {
-  const inRun = new Set(changes.flatMap(({ op }) => (op === undefined ? [] : [op.id])));
+  const planned = new Set(changes.flatMap(({ op }) => (op === undefined ? [] : [op.id])));
+  const stepsAwaited = ({ plannedBy = {} }: Change) =>
+    Object.keys(plannedBy).filter((id) => plannedBy[id] === 'scripts' && planned.has(id));
+  const checks = new Set(
+    changes.flatMap((change) =>
+      change.op && change.checkOnly && stepsAwaited(change).length === 0 ? [change.op.id] : [],
+    ),
+  );
+  const inRun = planned.difference(checks);
   const cannotPlan = new Map(
     changes.flatMap((change) =>
       change.op === undefined && change.action === 'missing'
@@ -118,13 +135,14 @@ function connectPrerequisites(changes: readonly Change[], providers: readonly st
     const foundNothing = isMap(op.inputs) && op.inputs.replaces === null;
     const connected =
       settledSteps.length < onSteps.length && foundNothing ? acceptingWhatAppears(op) : op;
+    const requires = connected.requires.filter((id) => !checks.has(id));
     const unwritable = settled.flatMap((id) => {
       const reason = cannotPlan.get(`${plannedBy[id]}:${id.slice(id.indexOf(':') + 1)}`);
       return reason === undefined ? [] : [`${id.slice(id.indexOf(':') + 1)}: ${reason}`];
     })[0];
     return {
       ...change,
-      op: connected,
+      op: { ...connected, requires },
       ...(settled.length ? { satisfied: [...(change.satisfied ?? []), ...settled] } : {}),
       ...(unwritable !== undefined && change.hold === undefined
         ? { hold: `blocked:waiting for ${unwritable}` }

@@ -1,8 +1,10 @@
 import { resolvePath } from '../../executor/executor.js';
 import type { Executor } from '../../executor/executor.js';
 import { declaredPath } from '../../executor/path.js';
+import type { KeptThing } from '../../formula/drift.js';
+import { fileRecorded, filesFile, filesLink, linkRecorded } from '../../formulas/files.js';
 import { sha256 } from '../files.js';
-import type { CapturedOwnedFile } from '../files.js';
+import type { CapturedFileCheck, CapturedOwnedFile } from '../files.js';
 import type { CaptureSource } from '../types.js';
 
 /** The most bytes capture hashes per file. The planner also refuses to write a larger file. */
@@ -70,7 +72,26 @@ async function captureOwned(
   };
 }
 
-/** Records the files and links the Hub names in the capture scope. */
+/**
+ * The checks the Agent keeps for files and links, declared or not. One it can no longer carry out,
+ * such as one of another formula version, is reported by its path alone.
+ */
+function keptChecks(kept: readonly KeptThing[]): CapturedFileCheck[] {
+  return kept.flatMap(({ formula, formulaVersion, recorded, thing }) => {
+    const path = thing.slice(formula.length + 1);
+    if (formula === filesFile.name) {
+      const check = filesFile.version === formulaVersion && fileRecorded.safeParse(recorded).data;
+      return [check ? { path, sha256: check.sha256, mode: check.mode } : { path }];
+    }
+    if (formula === filesLink.name) {
+      const check = filesLink.version === formulaVersion && linkRecorded.safeParse(recorded).data;
+      return [check ? { path, targetHash: check.targetHash } : { path }];
+    }
+    return [];
+  });
+}
+
+/** Records the files and links the Hub names in the capture scope, and the checks the Agent keeps. */
 export const files: CaptureSource = {
   id: 'files',
   description: 'Files and symbolic links declared by the Fleet configuration.',
@@ -91,7 +112,7 @@ export const files: CaptureSource = {
     return {
       status: 'captured',
       summary: `${present} of ${captured.length} owned files present`,
-      data: { files: captured },
+      data: { files: captured, ...(ctx.kept && { checks: keptChecks(ctx.kept) }) },
     };
   },
 };

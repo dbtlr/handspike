@@ -436,3 +436,17 @@ test('a renamed listed step moves in its own stage, though another stage of the 
     { reason: { rollout: { procedure: 'other', unknownParts: true } } },
   ]);
 });
+
+test('no stage holds the start of a drift check on a listed file that already matches', async () => {
+  reports(nodeA, observedFiles({ '~/tool': 'v1' }, {}));
+  const plan = await planned(clientCheckout());
+  expect(split(plan)).toEqual({ held: [], run: ['files.file:~/tool'] });
+});
+
+test('a stage holds the end of a drift check on a listed file that its Node stops declaring', async () => {
+  reports(nodeA, observedFiles({ '~/tool': 'v1' }, { '~/tool': 'v1' }));
+  const checkout = clientCheckout();
+  await release(database, checkout);
+  edit(checkout, 'layers/host-node-a/recipes.yaml', 'use: {tool: null}\n');
+  expect(split(await planned(checkout))).toEqual({ held: ['files.retire:~/tool'], run: [] });
+});

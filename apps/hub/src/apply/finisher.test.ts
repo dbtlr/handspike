@@ -15,6 +15,7 @@ import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { runStore } from '../database/runs.js';
+import { observedFiles } from '../rollouts/fixture.js';
 import { recordMissed } from '../rollouts/missed.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
@@ -477,9 +478,66 @@ test('an apply refused before an unknown outcome does not release what the outco
   expect(behind()?.detail).toContain('Check the Node, then apply again.');
 });
 
-test('a file that an Agent restart cut off is finished at a later report', async () => {
+// The Agent reports `.zshrc` as declared and keeps no check of it, so the plan only starts one.
+const matchesUnchecked = { observed: observedFiles({ '~/.zshrc': 'a\n' }, {}) };
+
+test('an apply that only starts checks ends what an unknown outcome holds', async () => {
   markBehind();
-  endedRun('failed', at(4), true);
+  endedRun('failed', at(4), true, script);
+  const checkout = nodeACheckout({ '.zshrc': 'a\n' });
+  clock = at(5 + halfInterval);
+  await finisher(checkout).afterReport(nodeA, reportOf(matchesUnchecked));
+  expect(pushes).toBe(0);
+  expect(behind()?.detail).toContain('Check the Node, then apply again.');
+
+  clock = at(6 + halfInterval);
+  expect(await operatorApplies(checkout)).toBe('pushed');
+  expect(behind()).toBeUndefined();
+
+  // Once that run has ended, the Hub sends later work by itself again.
+  database.query('UPDATE run SET ended_at = ? WHERE ended_at IS NULL').run(clock);
+  clock = at(7 + 2 * halfInterval);
+  recordMissed(database, nodeA, { procedure: 'update', stage: 'clients' }, 'unreached', clock);
+  pushes = 0;
+  await finisher(nodeACheckout({ '.zshrc': 'b\n' })).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(1);
+});
+
+test('a Node with only checks left to start is not behind after its run, and is sent nothing by itself', async () => {
+  markBehind();
+  endedRun('completed', at(4));
+  clock = at(5);
+  await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf(matchesUnchecked));
+  expect(pushes).toBe(0);
+  expect(behind()).toBeUndefined();
+});
+
+test('an apply that only starts checks and is not sent leaves in place what an unknown outcome holds', async () => {
+  markBehind();
+  endedRun('failed', at(4), true, script);
+  const checkout = nodeACheckout({ '.zshrc': 'a\n' });
+  clock = at(5 + halfInterval);
+  await finisher(checkout).afterReport(nodeA, reportOf(matchesUnchecked));
+  reporter.report({ version: '0.3.9' });
+  clock = at(6 + halfInterval);
+  expect(await operatorApplies(checkout)).toBe('not-at-hub-version');
+  await finisher(checkout).afterReport(nodeA, reportOf());
+  expect(pushes).toBe(0);
+  expect(behind()).toMatchObject({
+    detail: expect.stringContaining('Check the Node, then apply again.'),
+    reason: 'incomplete',
+  });
+  clock = at(7 + halfInterval);
+  expect(await operatorApplies(checkout)).toBe('pushed');
+  expect(behind()).toBeUndefined();
+});
+
+test.each([
+  ['a file', operation],
+  ['the end of a file’s check', { ...operation, formula: 'files.retire', id: 'files.retire:~/a' }],
+])('%s that an Agent restart cut off is finished at a later report', async (_, cutOff) => {
+  markBehind();
+  endedRun('failed', at(4), true, cutOff);
   clock = at(4 + 10 * halfInterval);
   await finisher(nodeACheckout({ '.zshrc': 'a\n' })).afterReport(nodeA, reportOf());
   expect(pushes).toBe(1);

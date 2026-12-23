@@ -13,13 +13,14 @@ import { localIdentity } from '../network/ssh.js';
 import type { PushRefusal, RunPusher } from '../runs/push.js';
 import { recordRaising } from '../store/state.js';
 import { notAtVersionDetail } from '../update/describe.js';
-import { inventoryCheck, nothingOwed, workOf } from './plan.js';
+import { inventoryCheck, nothingOwed, onlyStartsChecks, workOf } from './plan.js';
 import type { HeldOperation, NodePlan, PlanContext } from './plan.js';
 import { takePushLock } from './push-lock.js';
 import { hasFullPasswordlessSudo } from './standing-sudo.js';
 
 // Pushing a plan to a Node: one pusher at a time, the Node recorded as behind before
 // any run of the apply is recorded, and a run pushed only when no run of the Node is in progress.
+// A run that only starts drift checks is no work the Node is behind for.
 // Every write to the Node's behind record happens under its push lock, after that check.
 
 export type ApplyContext = PlanContext & {
@@ -153,7 +154,8 @@ export async function applyPlan(
 const heldDetail = ({ held }: NodePlan): string =>
   `${String(splitHolds(held).owed.length)} operation(s) are held back and not sent.`;
 
-// Records that the Node of `plan` is behind for `reason`, and answers that nothing was pushed.
+// Records that the Node of `plan` is behind for `reason`, and answers that nothing was pushed. A plan
+// that only starts drift checks owes the Node nothing, so it leaves the Node's record as it is.
 function notPushed(
   c: ApplyContext,
   plan: NodePlan,
@@ -161,9 +163,12 @@ function notPushed(
   reason: BehindReason,
   run: RunIdentity | undefined,
 ): ApplyResult {
-  const detail = behindDetail(refusal);
-  behindStore(c.database).mark(plan.node, reason, detail, run, c.now(), false, workOf(plan));
-  return { behind: true, kind: 'not-pushed', refusal };
+  const behind = behindStore(c.database);
+  if (!onlyStartsChecks(plan)) {
+    const work = workOf(plan);
+    behind.mark(plan.node, reason, behindDetail(refusal), run, c.now(), false, work);
+  }
+  return { behind: behind.get(plan.node) !== undefined, kind: 'not-pushed', refusal };
 }
 
 function behindDetail(refusal: ApplyRefusal): string {
@@ -232,7 +237,7 @@ export function markPlan(c: ApplyContext, plan: NodePlan, mark: () => void) {
  * nor clears one, so the Node stays behind while it does not match what a stage it missed released,
  * and while a stage has come to hold work that an earlier apply still owed.
  */
-function settleOwed(c: ApplyContext, plan: NodePlan): 'cleared' | 'kept' {
+export function settleOwed(c: ApplyContext, plan: NodePlan): 'cleared' | 'kept' {
   const { node, plannedAt } = plan;
   const behind = behindStore(c.database);
   return recordRaising(c.database, () => {
@@ -251,7 +256,9 @@ function settleOwed(c: ApplyContext, plan: NodePlan): 'cleared' | 'kept' {
  * Node nothing clears it, as `settleOwed` says, and one that only holds operations marks it `held`. Otherwise it
  * reads the Node's runs once more, which a run the Hub carries out itself may have joined since
  * `settleRuns`, and pushes the run. The Node is marked `applying` just before the run is recorded,
- * and `unreached` when the Agent refuses the push or gives no answer.
+ * and `unreached` when the Agent refuses the push or gives no answer. A run that only starts drift
+ * checks owes the Node nothing: just before it is recorded, the Node is cleared as `settleOwed` says,
+ * and no outcome of the push marks it, so no catch-up writes over an edit made since.
  */
 export async function applyLocked(
   c: ApplyContext,
@@ -316,6 +323,10 @@ export async function applyLocked(
       onRecording: (run) => {
         if (c.identity && plan.run.some((entry) => entry.operation.network === 'access')) {
           c.recovery?.remember(run, c.identity);
+        }
+        if (onlyStartsChecks(plan)) {
+          settleOwed(c, plan);
+          return;
         }
         markPlan(c, plan, () => {
           behind.mark(

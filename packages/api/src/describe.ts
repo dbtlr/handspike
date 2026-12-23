@@ -215,6 +215,17 @@ function traceLines(trace: RecipeTrace | undefined): string[] {
 const row = (each: PlanView['changes'][number]): string =>
   `  ${each.action} ${each.provider} ${each.item}: ${each.detail}`;
 
+// A Node that only lacks drift checks matches its configuration, and its plan must not read as work.
+function heading(node: string, changes: number, checks: number): string {
+  if (changes === 0) {
+    return checks === 0
+      ? `${node} matches its configuration; there is nothing to do.`
+      : `${node} matches its configuration. An apply only starts checking ${String(checks)} item(s) for drift, and changes none of them.`;
+  }
+  const also = checks === 0 ? '' : ` It also starts checking ${String(checks)} item(s) for drift.`;
+  return `${node}: ${String(changes)} change(s) to apply.${also}`;
+}
+
 /**
  * The plan as lines for a person: the changes that have an operation, the items it reports and
  * does not apply, such as an unmanaged item, the operations to send, and what is held. Every
@@ -232,10 +243,8 @@ export function describePlan(plan: PlanView): string[] {
     notApplied.splice(found, 1);
     return false;
   });
-  const lines =
-    applied.length === 0
-      ? [`${plan.node} matches its configuration; there is nothing to do.`]
-      : [`${plan.node}: ${String(applied.length)} change(s) to apply.`, ...applied];
+  const checks = plan.changes.filter(({ action }) => action === 'monitor').length;
+  const lines = [heading(plan.node, applied.length - checks, checks), ...applied];
   if (plan.recovery) {
     if (applied.length === 0) {
       lines[0] = 'No operations are planned. Releasing the hold still requires a reviewed digest.';
@@ -278,12 +287,22 @@ export function describePlan(plan: PlanView): string[] {
 }
 
 /**
- * The sentence that says why the apply pushed nothing to `node`. `hubVersion`, the Hub's own
- * version, lets it name both versions when the Agent is not at the Hub's.
+ * How an apply that did not get through leaves `node`: behind, so the Hub finishes it, with `then`
+ * saying when, or not behind, as after an apply that only starts drift checks, which nothing finishes.
+ */
+const leaves = (node: string, behind: boolean, then = ''): string =>
+  behind
+    ? `${node} is behind${then}.`
+    : `${node} is not behind, so nothing follows by itself. Plan and apply again.`;
+
+/**
+ * The sentence that says why the apply pushed nothing to `node`, and whether that left it `behind`.
+ * `hubVersion`, the Hub's own version, lets it name both versions when the Agent is not at the Hub's.
  */
 export function describeApplyRefusal(
   refusal: ApplyRefusal,
   node: string,
+  behind: boolean,
   hubVersion?: string,
 ): string {
   switch (refusal.kind) {
@@ -297,10 +316,10 @@ export function describeApplyRefusal(
       // names, so the versions are said to differ only without one.
       const differs = refusal.update === undefined ? `, not ${hub}` : '';
       const update = refusal.update === undefined ? '' : ` ${refusal.update}`;
-      return `The Agent of ${node} reports ${agent}${differs}; the Hub pushes it no run until it has brought it to its version.${update} ${node} is behind.`;
+      return `The Agent of ${node} reports ${agent}${differs}; the Hub pushes it no run until it has brought it to its version.${update} ${leaves(node, behind)}`;
     }
     case 'unanswered-run': {
-      return `A run for ${node} is already pending or working (${refusal.run}): its push got no answer. ${node} is behind, and the change follows once the run is settled.`;
+      return `A run for ${node} is already pending or working (${refusal.run}): its push got no answer. ${leaves(node, behind, ', and the change follows once the run is settled')}`;
     }
     case 'malformed': {
       return `The Hub cannot push this plan to ${node}: ${refusal.detail}`;
@@ -310,19 +329,19 @@ export function describeApplyRefusal(
     }
     case 'run-in-progress': {
       return refusal.carriedBy === 'hub'
-        ? `A run the Hub carries out itself for ${node} has not ended (${refusal.run}); node adopt ends it. ${node} is behind.`
-        : `A run for ${node} is already pending or working (${refusal.run}). ${node} is behind, and the change follows once it has ended.`;
+        ? `A run the Hub carries out itself for ${node} has not ended (${refusal.run}); node adopt ends it. ${leaves(node, behind)}`
+        : `A run for ${node} is already pending or working (${refusal.run}). ${leaves(node, behind, ', and the change follows once it has ended')}`;
     }
     case 'state-moved': {
       return `The state of ${node} changed since the plan was made; apply again to plan from its new state.`;
     }
     case 'agent-refused': {
-      return `The Agent of ${node} did not accept run ${refusal.run}: ${refusal.refusal}; none of it ran. ${node} is behind.`;
+      return `The Agent of ${node} did not accept run ${refusal.run}: ${refusal.refusal}; none of it ran. ${leaves(node, behind)}`;
     }
     case 'no-answer': {
       return refusal.outcome === 'withdrawn'
-        ? `The push of run ${refusal.run} to ${node} got no answer and was withdrawn; none of it ran. ${node} is behind.`
-        : `The push of run ${refusal.run} to ${node} got no answer, so the Hub cannot tell whether it arrived; it withdraws the run before it pushes again. ${node} is behind.`;
+        ? `The push of run ${refusal.run} to ${node} got no answer and was withdrawn; none of it ran. ${leaves(node, behind)}`
+        : `The push of run ${refusal.run} to ${node} got no answer, so the Hub cannot tell whether it arrived; it withdraws the run before it pushes again. ${leaves(node, behind)}`;
     }
     default: {
       return refusal satisfies never;
@@ -340,7 +359,7 @@ export function describeNotPushed(
   behind: BehindRecord | null,
   hubVersion?: string,
 ): string {
-  const message = describeApplyRefusal(refusal, node, hubVersion);
+  const message = describeApplyRefusal(refusal, node, behind !== null, hubVersion);
   return behind !== null && !message.includes(' is behind')
     ? `${message}\n${describeBehind(behind)}`
     : message;
@@ -382,11 +401,13 @@ export type RunEnding = {
 
 /**
  * How `record`, a run of `node` that ended, reads, when the plan held `held` operations back and left
- * `staged` more to a stage of a procedure, which leaves the Node no less up to date.
+ * `staged` more to a stage of a procedure, which leaves the Node no less up to date. `behind` is the
+ * Node's behind record once the run was pushed, which a run that only starts drift checks leaves out.
  */
 export function describeRunEnding(
   record: RunRecord,
   node: string,
+  behind: BehindRecord | null,
   held: number,
   staged = 0,
 ): RunEnding {
@@ -416,7 +437,7 @@ export function describeRunEnding(
     return {
       failure: {
         kind: 'not-completed',
-        message: `Run ${record.run} was lost; ${node} is behind.${lost?.detail === undefined ? '' : ` ${lost.detail}`}`,
+        message: `Run ${record.run} was lost; ${leaves(node, behind !== null)}${lost?.detail === undefined ? '' : ` ${lost.detail}`}`,
       },
       lines,
     };
@@ -427,11 +448,10 @@ export function describeRunEnding(
   }
   if (failed > 0 || skipped > 0) {
     if (unknown.length === 0) {
-      lines.push(
-        record.operations.some((op) => op.attended && op.status !== 'completed')
-          ? `${node} is behind. Attended operations need another operator apply. A later report can resume routine work.`
-          : `${node} is behind. A Hub serving with its Fleet configuration checkout pushes these again at a later report; without one, apply again.`,
-      );
+      const next = record.operations.some((op) => op.attended && op.status !== 'completed')
+        ? 'Attended operations need another operator apply. A later report can resume routine work.'
+        : 'A Hub serving with its Fleet configuration checkout pushes these again at a later report; without one, apply again.';
+      lines.push(behind === null ? leaves(node, false) : `${leaves(node, true)} ${next}`);
     }
     return {
       failure: {

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { DriftOutcome } from '@handspike/api/drift.js';
 import { canonicalJson } from '@handspike/api/json.js';
 import type { Kept, KeptThing } from '@handspike/engine/formula/drift.js';
-import { otherFileThing } from '@handspike/engine/formulas/files.js';
+import { otherFileThings } from '@handspike/engine/formulas/files.js';
 import { syncFolder } from '@handspike/service/durable.js';
 import { assertInstant, migrate, userVersion } from '@handspike/service/migrations.js';
 
@@ -255,8 +255,7 @@ function openedStore(database: Database): KeptStore {
   const apply = database.transaction((thing: string, kept: Kept, at: string) => {
     assertInstant('at', at);
     if (kept.kind !== 'none') {
-      const previous = otherFileThing(thing);
-      if (previous !== undefined) {
+      for (const previous of otherFileThings(thing)) {
         remove.run(previous);
       }
     }

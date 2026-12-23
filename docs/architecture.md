@@ -41,6 +41,9 @@ Planning a Node’s Fleet configuration is read-only. A reviewed digest binds
 the immediate push. If the Node is away during an apply, the Hub remembers
 that it is behind.
 Both the Node and the folder can change while it sleeps.
+An apply that only starts drift checks does not leave a Node behind, so no
+catch-up follows it and writes over a later edit.
+[Checks and later edits](../apps/agent/src/runs/files-round-trip.test.ts)
 
 A run can leave work that may still go on, such as a script that outlived the
 Agent. Its outcome is unknown, and the Hub starts no catch-up for the Node until

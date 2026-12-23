@@ -62,8 +62,15 @@ export const captured = (provider: string, data: object): JsonValue => ({
 });
 
 /** The files a report observes, by path, each with its text. */
-export const observedFiles = (files: Readonly<Record<string, string>>) => ({
+export const observedFiles = (
+  files: Readonly<Record<string, string>>,
+  /** The paths the Agent says it checks for drift, each for the text given. An older Agent says nothing. */
+  checks?: Readonly<Record<string, string>>,
+) => ({
   files: captured('files', {
+    ...(checks && {
+      checks: Object.entries(checks).map(([path, text]) => ({ path, sha256: sha256(text) })),
+    }),
     files: Object.entries(files).map(([path, text]) => ({
       executable: false,
       exists: true,

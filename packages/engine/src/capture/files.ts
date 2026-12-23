@@ -25,3 +25,14 @@ export type CapturedOwnedFile = CapturedFile & {
   executable?: boolean;
   mode?: number;
 };
+
+/**
+ * A drift check the Agent keeps for a file or a link, by its path, with what it checks for: a
+ * file's hash and mode, or a link's target. A check the Agent can no longer carry out has neither.
+ */
+export type CapturedFileCheck = {
+  path: string;
+  sha256?: string;
+  mode?: number | undefined;
+  targetHash?: string;
+};

@@ -12,6 +12,7 @@ const runOrder: readonly (readonly string[])[] = [
   ['packages.updates'],
   ['files.file'],
   ['files.link'],
+  ['files.retire'],
   ['handspike.binary'],
   ['settings.key'],
   ['scripts.move', 'scripts.step', 'scripts.outputs'],

@@ -229,8 +229,14 @@ A withdrawal is held when it takes away something a listing covers:
   all it lists yet. A renamed step that a stage lists is the exception: its
   old name goes with its new one, so this rule does not hold it.
 
-A Node that already matches a listed declaration has no operation for it, so
-nothing is held.
+A Node that already matches a listed file or link has no operation to hold. The
+one operation it can have starts or ends the
+[drift check](files-and-links.md#files-that-already-match) of a file or link
+that is already as declared. It changes nothing on the Node, so an apply sends
+it whether or not the stage has released the declaration, and the stage itself
+leaves it out. This exemption covers only files and links. A listed settings key
+or package that matches but has no drift check gets an operation that the stage
+holds, like any other change.
 
 A hold of this kind never marks a Node as behind, and never clears a Node
 that is behind. A Node that missed a stage stays behind until the folder's

@@ -286,7 +286,7 @@ export const applyForNode: ActionHandler<typeof nodeApplyCommand> = async (conte
       return;
     }
     failForSudo(sudoResult);
-    await finish(out, node, followed.record, answer.held);
+    await finish(out, node, followed.record, answer);
   } finally {
     database.close();
   }
@@ -297,10 +297,10 @@ async function finish(
   out: { info: (message: string) => Promise<void> },
   node: NodeIdentity,
   record: RunRecord,
-  held: Parameters<typeof splitHolds>[0],
+  { behind, held }: Pick<Extract<ApplyAnswer, { outcome: 'pushed' }>, 'behind' | 'held'>,
 ): Promise<void> {
   const { owed, staged } = splitHolds(held);
-  const ending = describeRunEnding(record, node, owed.length, staged.length);
+  const ending = describeRunEnding(record, node, behind, owed.length, staged.length);
   await out.info(ending.lines.join('\n'));
   if (ending.failure?.kind === 'not-completed') {
     throw new RunNotCompletedError(ending.failure.message);

@@ -7,9 +7,9 @@ import type { BehindReason } from '../database/behind.js';
 import { networkHold } from '../database/network-hold.js';
 import { runStore } from '../database/runs.js';
 import { lastReports } from '../database/stores.js';
-import { applyLocked, markPlan, settleRuns, stateMoved } from './apply.js';
+import { applyLocked, markPlan, settleOwed, settleRuns, stateMoved } from './apply.js';
 import type { ApplyContext } from './apply.js';
-import { nothingOwed, planNode, workOf } from './plan.js';
+import { nothingOwed, onlyStartsChecks, planNode, workOf } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
 // The report path of the apply: after the Hub records a report from a Node that is
@@ -173,6 +173,11 @@ export function applyFinisher(c: FinisherContext): Finisher {
       markPlan(c, plan, () => {
         behind.mark(node, 'incomplete', detail, unknown.run, c.now(), needsSudo, workOf(plan));
       });
+      return;
+    }
+    // Drift checks to start are no work the Node is owed, and only an operator's apply sends them alone.
+    if (onlyStartsChecks(plan)) {
+      settleOwed(c, plan);
       return;
     }
     const ended = inWait(node, report, heardAt);

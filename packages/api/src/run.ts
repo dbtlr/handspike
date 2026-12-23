@@ -52,6 +52,7 @@ export type RunOperation = z.infer<typeof runOperationSchema>;
 const startsNoProgram: ReadonlySet<string> = new Set([
   'files.file',
   'files.link',
+  'files.retire',
   'packages.updates',
   'scripts.move',
   'settings.key',
