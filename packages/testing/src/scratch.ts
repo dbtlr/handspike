@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { onTestFinished } from 'vite-plus/test';
@@ -30,3 +30,9 @@ export function makeScratchDirectory(prefix: string): string {
   made.push(directory);
   return directory;
 }
+
+/** The names of the files directly in `folder`, without its folders. */
+export const filesIn = (folder: string): string[] =>
+  readdirSync(folder, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name);

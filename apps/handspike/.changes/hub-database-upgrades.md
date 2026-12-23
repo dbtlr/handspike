@@ -1,0 +1,3 @@
+- Fix a newer `handspike-hub` that changed the database of a running older Hub before it refused. `serve` and every other command now change the database only while no Hub serves it, and otherwise refuse and change nothing.
+- Fix a backup that a Hub upgrade makes, `hub.db.pre-<n>`, which could lack what another process wrote just before the upgrade.
+- Flush each commit of the Hub's database to the drive on macOS, so that a power loss does not undo a pairing, a revocation or a run the Hub already acted on.

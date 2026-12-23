@@ -10,7 +10,9 @@
 // when another process migrated between the two reads. The runner then applies every later
 // migration inside one `BEGIN IMMEDIATE` transaction that reads `user_version` again and sets it
 // to each one's number, so a second process starting at the same moment waits rather than
-// applying them twice, and applying them again changes nothing. A database at a later version
+// applying them twice, and applying them again changes nothing. When another connection committed
+// between the backup and that transaction, the runner takes the backup again, so the backup lacks
+// nothing the migration found. A database at a later version
 // than the newest migration, at either read, is refused. A migration is never edited once
 // released: a change to the schema is a new migration with the next number.
 
@@ -138,6 +140,24 @@ function backUp(database: Database, list: readonly Migration[]): void {
   }
 }
 
+// SQLite's `data_version`, which changes when another connection commits.
+const dataVersion = (database: Database) =>
+  database.query<{ data_version: number }, []>('PRAGMA data_version').get()?.data_version;
+
+// Backs the database up and takes its write lock with nothing committed in between, unless another
+// process brought the database to the end of `list` meanwhile, which leaves nothing to back up.
+function lockBackedUp(database: Database, list: readonly Migration[]): void {
+  for (;;) {
+    const before = dataVersion(database);
+    backUp(database, list);
+    database.run('BEGIN IMMEDIATE');
+    if (dataVersion(database) === before || userVersion(database) >= list.length) {
+      return;
+    }
+    database.run('ROLLBACK');
+  }
+}
+
 /**
  * Applies every migration of `list` the database lacks, after a backup, and returns the numbers
  * it applied. Applying nothing writes nothing. Throws `DatabaseNewerError` when the database is
@@ -149,8 +169,7 @@ export function migrate(database: Database, list: readonly Migration[]): number[
   if (found === list.length) {
     return [];
   }
-  backUp(database, list);
-  database.run('BEGIN IMMEDIATE');
+  lockBackedUp(database, list);
   try {
     const held = userVersion(database);
     refuseNewer(database, held, list);

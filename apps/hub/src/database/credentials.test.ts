@@ -1,11 +1,11 @@
 import type { Database } from 'bun:sqlite';
-import { copyFileSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { credentialHash, parseCredential } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { entryDigest, reportSchema } from '@handspike/api/report.js';
-import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { filesIn, makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 
 import { confirmRestore, RestoreHoldError } from '../store/state.js';
@@ -230,7 +230,7 @@ test('the Hub credential is in the database, its log, and a backup only as ciphe
   const hubCredential = hubCredentials(database).get(nodeA) ?? 'none';
   expect(parseCredential(hubCredential)).toBe('hub');
   database.run('VACUUM INTO ?', [join(directory, 'backup.db')]);
-  for (const name of readdirSync(directory)) {
+  for (const name of filesIn(directory)) {
     expect(readFileSync(join(directory, name)).includes(hubCredential), name).toBe(false);
   }
 });

@@ -8,14 +8,17 @@ import { serveFolder, serveLockFile, serveSocketFile } from './paths.js';
 // The serving Hub's side of its local socket: the folder beside the database, the lock
 // that lets one Hub serve a database, and the socket a Hub command hands its work to.
 
-/** Another Hub holds the lock of the database's serve folder. */
+/**
+ * Another process holds the lock of the serve folder: a Hub that serves, or a command that changes a
+ * database in the folder. The lock does not say which.
+ */
 export class HubAlreadyServingError extends FatalError {
   static override readonly code = 'hub-already-serving';
   static override readonly exitCode = EX_TEMPFAIL;
 
   constructor(lock: string) {
     super(
-      `Another Hub serves this database: it holds the lock ${lock}. Stop that Hub, or give this one another --database.`,
+      `Another handspike-hub process holds the lock ${lock}: a Hub that uses this folder, or a command that is changing a database in it. This command did not change the database. Run it again in a moment. If it refuses again, stop the Hub that uses this folder, then run it again.`,
     );
     this.name = 'HubAlreadyServingError';
   }

@@ -1,12 +1,12 @@
 import { X509Certificate } from 'node:crypto';
-import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { sha256OfDer } from '@handspike/api/pairing.js';
 import { issueServingCertificate } from '@handspike/service/hub-identity.js';
 import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
-import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { filesIn, makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
 
@@ -46,7 +46,7 @@ test('the anchor’s private key is in no file of the Hub’s folder', async () 
   const anchor = await anchorOf();
   const body = anchor.key.split('\n').find((line) => line.length > 40 && !line.startsWith('-'));
   expect(body).toBeDefined();
-  for (const name of readdirSync(folder)) {
+  for (const name of filesIn(folder)) {
     const bytes = readFileSync(join(folder, name));
     expect(bytes.includes('PRIVATE KEY'), name).toBe(false);
     expect(bytes.includes(body ?? ''), name).toBe(false);

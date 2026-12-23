@@ -153,6 +153,12 @@ A running Hub needs no restart. A recovery key exported before the rotation no l
 
 Rotation changes the store key only. A Hub credential that may have leaked is replaced by [pairing its Node again with `--replace`](pairing.md#replace-a-pairing).
 
+## Upgrade the Hub
+
+Stop the running Hub before you use a newer `handspike-hub`, then start the new one. When a newer version changes the database, it first writes a copy beside it, `hub.db.pre-<n>`, that the earlier version can still read.
+
+While an earlier Hub serves the database, a newer `serve` refuses, and so does any newer command that would have to change the database. Neither changes it. While no Hub serves, the first newer command changes the database, and an earlier Hub then refuses to open it.
+
 ## Upgrade a Hub whose Nodes were paired by a bundle
 
 A Hub from before the store kept each Hub credential in its database in plain form. A Hub from before pairing requests paired each Node with a pairing bundle, whose credentials travelled without the Hub's encryption. The first start of the current version ends every such pairing: it deletes the hashes of every Agent and CLI credential and every Hub credential, and keeps each Node's recorded state and history.
@@ -160,13 +166,14 @@ A Hub from before the store kept each Hub credential in its database in plain fo
 1. Stop every program that reads the database, then start the Hub. It removes the old credentials from the database file and its log, and warns of each Node it holds no Hub credential for. When it cannot finish because another program has the database open, it refuses and says so: stop that program and start the Hub again.
 2. Pair each of those Nodes again, with no `--replace`, as [Pair a Node with the Hub](pairing.md) describes, or with `node adopt`. Until then the Hub refuses the Node's Agent and CLI, and pushes it no run. `node list` shows each such Node as `to pair again`.
 3. Export a recovery key.
-4. Delete the backups the upgrade made, every `hub.db.pre-<n>`, once every Node is paired again. Those files hold the old credentials, some in plain form.
+4. Delete the backups the upgrade made, every `hub.db.pre-<n>`, once every Node is paired again. Those files hold the old credentials, some in plain form. Also delete any folder named `hub.db.backup-*`, which an upgrade that was killed leaves behind, while no `handspike-hub` command runs. It can hold the same credentials.
 
 ## What each refusal means
 
 | Message | Cause | What to do |
 |---|---|---|
 | The Hub's store key file is missing | The database records a key, and no key file is beside it | Restore the recovery key, or reset the store |
+| Another handspike-hub process holds the lock | A Hub already uses this folder, or a command is changing a database in it | Run the command again in a moment. If it refuses again, stop the running Hub, then run it again |
 | The store key file holds another store's key | The key file is not the one this database's entries were encrypted under | Move that file away, then restore the recovery key or reset the store |
 | The Hub is in the restore hold | The database and the trust file disagree | Run `store confirm-restore`, revoke, start the Hub, then pair and plan as above |
 
