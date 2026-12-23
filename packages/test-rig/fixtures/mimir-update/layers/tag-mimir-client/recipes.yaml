@@ -1,0 +1,2 @@
+use:
+  mimir: { recipe: mimir-client, with: { version: '${mimir.version}' } }

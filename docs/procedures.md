@@ -701,6 +701,41 @@ A down runs in one of two ways:
 Write a down that is safe to run after an apply that failed part way, because
 a rollback runs the down of a failed step whose apply started.
 
+### Back up and restore a service that migrates its own data
+
+Many servers migrate their data when a new version starts, so the update and
+the migration are one step. When that step fails, the old version can refuse
+the data the new one left, even when only some of the migrations ran.
+Reinstalling the old version is then not enough. The
+[Mimir update](../packages/test-rig/fixtures/mimir-update/fleet/procedures/update-mimir.yaml)
+is a tested example that updates a server and then its clients. Its
+[rig proof](../packages/test-rig/README.md#prove-the-mimir-update-across-three-nodes)
+fails a real migration. It follows these rules:
+
+- **Restore the data and the version together,** in the down of the step that
+  starts the new version. Read the whole copy before the down removes
+  anything.
+- **Copy the data after the service stops,** in a step of the same stage. No
+  write is then lost between the copy and the update. Give that step the down
+  that starts the service again.
+- **Copy everything the clients depend on.** A service's own export can leave
+  things out. An export from Mimir holds no client pairing, so the example
+  copies the server's whole data volume.
+- **Give the backup a check when a run can be started again.** Without one, a
+  rerun after a stop copies the half-migrated data over the good copy. The
+  example copies again while the server answers with another version, and
+  keeps the copy when the server does not answer. The down renames the copy
+  once it is restored, because the server then writes newer data.
+- **Exit 1, not 3, when the service does not answer.** That is the state a
+  failed update leaves, and a down runs only after its check exits 0, 1 or 2.
+- **Name the new version in a fleet variable** when a rollout stage delivers
+  the clients. A rollout cannot use the procedure's inputs, and one variable
+  keeps the server and its clients on one version.
+
+A rollback by command after the procedure has completed also restores the
+copy. It discards what the service wrote since. The clients stay on the new
+version, which an old server can refuse, as Mimir's does.
+
 ### Choose what a failed step does
 
 `onFailure` in the procedure file takes `rollback` or `stop`:

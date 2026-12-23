@@ -1,13 +1,14 @@
 import type { MachineKind } from './machines.ts';
 import { shellWord } from './shipped.ts';
 
-// uv and rustup as an operator installs them on a test machine: the official release archive and
+// uv, rustup and Codex as an operator installs them on a test machine: the official release archive and
 // installer, pinned by version and digest, put into the account's home folder (`~/.local/bin` for
-// uv, `~/.cargo/bin` for rustup). The recipe checks in `docs/fleet-configuration.md` recognize the
+// uv and Codex, `~/.cargo/bin` for rustup). The recipe checks in `docs/fleet-configuration.md` recognize the
 // messages of exactly these versions. rustup installs no toolchain here: the fleet's recipe does.
 
 export const uvVersion = '0.14.0';
 export const rustupVersion = '1.29.4';
+export const codexVersion = '0.180.0';
 
 const uvDigests: Record<MachineKind, { asset: string; sha256: string }> = {
   linux: {
@@ -27,6 +28,17 @@ const rustupDigests: Record<MachineKind, { target: string; sha256: string }> = {
   },
   macos: {
     sha256: '217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8',
+    target: 'aarch64-apple-darwin',
+  },
+};
+
+const codexDigests: Record<MachineKind, { target: string; sha256: string }> = {
+  linux: {
+    sha256: '4ed8e88d543f90fb5d695303f739f3ec50a515cf1d8cf04f6c24e3d5c9b7409c',
+    target: 'aarch64-unknown-linux-musl',
+  },
+  macos: {
+    sha256: '831d567bcae971710c6f8ea876dc25c386d25b1f4c9149fad421e506ab5ade8a',
     target: 'aarch64-apple-darwin',
   },
 };
@@ -81,5 +93,32 @@ export function rustupInstallScript(kind: MachineKind): string {
     'chmod 700 rustup-init',
     './rustup-init -y --no-modify-path --default-toolchain none --profile minimal >/dev/null 2>&1',
     'rm rustup-init',
+  ].join('\n');
+}
+
+/** The pinned Codex release archive for a test machine. */
+export function codexRelease(kind: MachineKind) {
+  const { target, sha256 } = codexDigests[kind];
+  return {
+    program: `codex-${target}`,
+    sha256,
+    url: `https://github.com/openai/codex/releases/download/rust-v${codexVersion}/codex-${target}.tar.gz`,
+  };
+}
+
+/**
+ * Shell that installs the pinned Codex into `$HOME/.local/bin`, run in a folder of the test's own.
+ * It unpacks nothing unless the archive's digest matches. It signs in to no account.
+ */
+export function codexInstallScript(kind: MachineKind): string {
+  const { program, sha256, url } = codexRelease(kind);
+  return [
+    'set -e',
+    `curl --fail --silent --show-error --location --proto =https --output codex.tar.gz ${shellWord(url)}`,
+    `test "$(${sumOf(kind)} codex.tar.gz | cut -d ' ' -f 1)" = ${sha256} || { echo 'Codex archive digest differs' >&2; rm codex.tar.gz; exit 1; }`,
+    `tar -xzf codex.tar.gz ${program}`,
+    'mkdir -p "$HOME/.local/bin"',
+    `mv ${program} "$HOME/.local/bin/codex"`,
+    'rm codex.tar.gz',
   ].join('\n');
 }

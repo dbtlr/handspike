@@ -1,0 +1,4 @@
+name: node-b
+os: darwin
+checkInInterval: 10
+tags: [mimir-client]

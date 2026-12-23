@@ -1,0 +1,39 @@
+recipes:
+  # A Mimir CLI that the operator has paired, with its skills and its MCP entry in Codex. The skills
+  # and the entry take the CLI's path from its check, so they wait for the CLI.
+  mimir-client:
+    inputs: [version]
+    steps:
+      cli:
+        inputs: { VERSION: '${version}' }
+        outputs: [program]
+        check: |
+          program="$HOME/.local/bin/mimir"
+          test -x "$program" || exit 1
+          printf '%s' "$program" > "$HANDSPIKE_OUTPUTS/program" || exit 3
+          current=$("$program" version) || exit 3
+          test "$current" = "$VERSION" || exit 2
+        # The installer checks the program against the release's SHA256SUMS. The other two steps do the
+        # work of its post-install command.
+        apply: |
+          set -o pipefail
+          curl --fail --silent --show-error --location --proto =https \
+            "https://raw.githubusercontent.com/dbtlr/mimir/v$VERSION/install.sh" |
+            sh -s -- --dir "$HOME/.local/bin" --skip-post-install "$VERSION"
+      skills:
+        inputs: { PROGRAM: { step: cli, output: program } }
+        check: |
+          states=$("$PROGRAM" skills status --format jsonl --fields skill,state) || exit 3
+          test -n "$states" || exit 3
+          if printf '%s\n' "$states" | grep -qv '"state":"current"'; then exit 2; fi
+        apply: '"$PROGRAM" skills install'
+      mcp:
+        inputs: { PROGRAM: { step: cli, output: program } }
+        check: |
+          export PATH="$HOME/.local/bin:$PATH"
+          command -v codex > /dev/null || exit 3
+          entry=$(codex mcp get mimir --json) || exit 1
+          printf '%s\n' "$entry" | grep -qF "\"command\": \"$PROGRAM\"" || exit 2
+        apply: |
+          export PATH="$HOME/.local/bin:$PATH"
+          "$PROGRAM" mcp install --agent codex

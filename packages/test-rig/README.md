@@ -495,6 +495,33 @@ The test prints the key lines of its proof, each on a line that starts with `[ro
 
 The test removes the guest folder, `~/handspike-rollback`, at the end. Run `bun run rig:down` and close the tmux session afterward.
 
+### Prove the Mimir update across three Nodes
+
+The Mimir update test, `src/mimir-update.rig.test.ts`, proves a [procedure](../../docs/procedures.md) on real software: it updates a [Mimir](https://github.com/dbtlr/mimir) server and its clients from 0.33.0 to 0.34.0 with the files in `fixtures/mimir-update/`. `node-a` runs the server in Docker on the Debian guest, `node-c` is a client on the same guest, and `node-b` is a client on the macOS guest. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root.
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/mimir-update.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+The guests need access to the Debian archive, GitHub and the GitHub container registry, for Docker, the pinned Codex in `src/toolchains.ts`, both Mimir releases and both server images. The test does the operator's part first: it installs Docker and Codex, starts the server at 0.33.0, and installs and pairs both clients. One guest cannot reach the other, so an SSH forward on the Mac carries `node-b` to the server.
+
+The test prints the key lines of its proof, each on a line that starts with `[mimir update]`. The procedure's first stage updates the server in steps, and its last rolls out the recipe use that holds a client's CLI, skills and Codex MCP entry. The test checks that:
+
+1. With 0.33.0 declared and installed everywhere, the first run completes and does not restart the server.
+2. With 0.34.0 declared, both clients hold the change. A table planted in the server's database makes one of the new release's migrations fail. The procedure exits 65 and rolls back: the server answers as 0.33.0, and both clients still run 0.33.0 and read the board through their pairing.
+3. The same failure with `--on-failure stop` leaves the server down and its database half migrated. The next run keeps the copy made before that, fails again, and restores it.
+4. With the table gone and `node-b` cut off from the Hub and the server, the procedure exits 0 and names `node-b`. The server and `node-c` are on 0.34.0.
+5. When its connections return, `node-b` takes the CLI, the skills and the MCP entry with no other command.
+6. No client then has anything to plan, and another run does not restart the server.
+
+The test removes its guest folders and the server with its data at the end. Docker and its images stay on the Debian guest. Run `bun run rig:down` and close the tmux session afterward.
+
+`src/mimir-update.test.ts` runs in CI without a rig. It plans the same files, and runs the server's steps against a scripted `docker` and `curl`.
+
 ### Prove mixed-tool recipes
 
 The mixed recipe test, `src/mixed-recipes.rig.test.ts`, proves the [named recipe example](../../docs/fleet-configuration.md#compose-named-recipes) with real Git, uv, rustup and T3 Code, on each test machine. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. To run one guest, add `-t linux` or `-t macos`. The guests need the downloads of the workspace test, plus the pinned uv and rustup in `src/toolchains.ts` and a toolchain from the Rust release server.

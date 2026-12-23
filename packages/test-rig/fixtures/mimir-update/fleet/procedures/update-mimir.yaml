@@ -1,0 +1,83 @@
+# Updates the Mimir server on node-a, then every client. Set mimir.version in layers/base/variables.yaml
+# first. The operator has put the server's Compose file in ~/mimir, with MIMIR_VERSION in its .env.
+stages:
+  - name: server
+    on: { node: node-a }
+    steps:
+      # Downloaded while the server still runs, so a failed download stops nothing.
+      - name: image
+        inputs: { VERSION: '${mimir.version}' }
+        check: |
+          docker version > /dev/null || exit 3
+          docker image inspect "ghcr.io/dbtlr/mimir-host:$VERSION" > /dev/null || exit 1
+        apply: docker pull --quiet "ghcr.io/dbtlr/mimir-host:$VERSION"
+      # Stops the server and copies its data and its .env, which names the version that wrote the data.
+      # A server that answers has data newer than any copy, so it is copied again. One that does not
+      # answer may have been left half migrated by an earlier run, so the copy that run made is kept.
+      - name: backup
+        inputs: { VERSION: '${mimir.version}' }
+        check: |
+          command -v curl > /dev/null || exit 3
+          cd "$HOME/mimir" || exit 3
+          if health=$(curl --silent --fail --max-time 5 http://127.0.0.1:64647/health); then
+            printf '%s' "$health" | grep -qF "\"version\":\"$VERSION\"" || exit 2
+            exit 0
+          fi
+          test -d "backups/before-$VERSION" || exit 1
+        apply: |
+          set -eo pipefail
+          cd "$HOME/mimir"
+          curl --silent --fail --max-time 5 http://127.0.0.1:64647/health > /dev/null || {
+            echo 'The server does not answer and has no copy from an earlier run. Repair it first.' >&2
+            exit 1
+          }
+          new="backups/before-$VERSION.partial"
+          rm -rf "$new"
+          mkdir -p "$new"
+          chmod 700 backups "$new"
+          docker compose stop
+          cp .env "$new/env"
+          docker compose run --rm --no-deps -T --user 0 --entrypoint tar mimir \
+            -czf - -C /data . > "$new/data.tgz"
+          tar -tzf "$new/data.tgz" ./store.sqlite > /dev/null
+          rm -rf "backups/before-$VERSION"
+          mv "$new" "backups/before-$VERSION"
+        # The down of update has put the data and .env back. The copy is then spent: the server that
+        # starts here writes newer data.
+        down: |
+          set -e
+          cd "$HOME/mimir"
+          docker compose up --detach --wait --wait-timeout 120
+          rm -rf "backups/before-$VERSION.restored"
+          if test -d "backups/before-$VERSION"; then
+            mv "backups/before-$VERSION" "backups/before-$VERSION.restored"
+          fi
+      # The server migrates its data when it starts, and answers only once that has succeeded.
+      - name: update
+        inputs: { VERSION: '${mimir.version}' }
+        check: |
+          command -v curl > /dev/null || exit 3
+          health=$(curl --silent --fail --max-time 5 http://127.0.0.1:64647/health) || exit 1
+          printf '%s' "$health" | grep -qF "\"version\":\"$VERSION\"" || exit 2
+        apply: |
+          set -e
+          cd "$HOME/mimir"
+          test -d "backups/before-$VERSION"
+          printf 'MIMIR_VERSION=%s\n' "$VERSION" > .env
+          docker compose up --detach --wait --wait-timeout 120
+        # A server refuses data that a newer one has migrated, even in part, so the data and the version
+        # go back together. The copy is read to its end before anything is removed.
+        down: |
+          set -e
+          cd "$HOME/mimir"
+          copy="backups/before-$VERSION"
+          tar -tzf "$copy/data.tgz" > /dev/null
+          docker compose stop
+          cp "$copy/env" .env
+          docker compose run --rm --no-deps -T --user 0 --entrypoint sh mimir \
+            -c 'find /data -mindepth 1 -delete && tar -xzf - -C /data' < "$copy/data.tgz"
+  # Last, so that a client that is away takes the release when it returns.
+  - name: clients
+    on: { tag: mimir-client }
+    rollout:
+      - use: mimir
