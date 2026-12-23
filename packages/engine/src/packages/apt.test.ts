@@ -359,7 +359,7 @@ test('an install alongside a pin requires a verified single-package plan and pre
   m.state.index.set('example-cli', '18.2');
   const args = 'install --no-remove --trivial-only example-cli=18.2';
   const key = `apt-get -s ${args}`;
-  const run = () => aptAdapter.install(m.executor, 'example-cli=18.2', ['libexample']);
+  const run = () => aptAdapter.install(m.executor, 'example-cli=18.2', { aptPins: ['libexample'] });
   m.state.fail.set(
     key,
     okPolicy(
@@ -384,9 +384,154 @@ test('an apt pin absent from the Node cannot be installed by a different upgrade
     'apt-get -s install --only-upgrade --no-remove --trivial-only client=18.2',
     okPolicy('Inst client [18.1] (18.2 localhost [arm64])\nInst library (19 localhost [arm64])\n'),
   );
-  expect(await aptAdapter.upgrade(m.executor, 'client=18.2', ['library'])).toMatchObject({
-    ok: false,
-  });
+  expect(
+    await aptAdapter.upgrade(m.executor, 'client=18.2', { aptPins: ['library'] }),
+  ).toMatchObject({ ok: false });
   expect(m.changesSince()).toEqual([]);
   expect(m.state.packages.has('library')).toBe(false);
+});
+
+/** A client whose next version makes apt move its library to `to`, beside an unrelated package. */
+function clientMachine(to: string) {
+  const m = machine();
+  m.install('client', '18.1');
+  m.install('library', '18.1', { mark: 'auto' });
+  m.install('other', '1');
+  m.state.index.set('client', '18.2').set('library', to);
+  m.state.moves.set('client=18.2', new Map([['library', to]]));
+  return m;
+}
+
+test.each([
+  ['19', { within: '>=18 <19' }, 'move library from 18.1 to 19, outside >=18 <19'],
+  ['18.2', {}, 'move library from 18.1 to 18.2, which has no permission to change automatically'],
+] as const)(
+  'an upgrade that moves a declared library to %s against %o is held before a write',
+  async (to, permission, reason) => {
+    const m = clientMachine(to);
+    expect(
+      await aptAdapter.upgrade(m.executor, 'client=18.2', {
+        aptPeers: [{ name: 'library', ...permission }],
+      }),
+    ).toEqual({ ok: false, detail: expect.stringContaining(reason) });
+    expect(m.changesSince()).toEqual([]);
+  },
+);
+
+test('a permitted move goes ahead at the version apt simulated, and peers that stay are named at theirs', async () => {
+  const m = clientMachine('18.2');
+  expect(
+    await aptAdapter.upgrade(m.executor, 'client=18.2', {
+      aptPeers: [
+        { name: 'library:arm64', within: '>=18 <19' },
+        { name: 'other' },
+        { name: 'missing', within: 'latest' },
+      ],
+    }),
+  ).toMatchObject({ ok: true });
+  expect(m.changesSince()).toEqual([
+    'apt-get install --only-upgrade --no-remove client=18.2 library=18.2 other=1',
+  ]);
+  expect(m.state.packages.get('library')).toMatchObject({ version: '18.2', mark: 'auto' });
+});
+
+test('an upgrade is held when naming a declared package would replace it with another build of its version', async () => {
+  const m = clientMachine('18.2');
+  m.state.rebuilt.add('other');
+  expect(
+    await aptAdapter.upgrade(m.executor, 'client=18.2', {
+      aptPeers: [{ name: 'library', within: 'latest' }, { name: 'other' }],
+    }),
+  ).toEqual({
+    ok: false,
+    detail:
+      'apt cannot change client: it would also replace other 1 with another build of that version',
+  });
+  expect(m.changesSince()).toEqual([]);
+});
+
+test('an upgrade is held, naming the packages, when apt refuses them at their simulated versions', async () => {
+  const m = clientMachine('18.2');
+  m.state.fail.set('apt-get -s install --only-upgrade --no-remove client=18.2 other=1', {
+    code: 100,
+    stdout: '',
+    stderr: '',
+  });
+  expect(
+    await aptAdapter.upgrade(m.executor, 'client=18.2', { aptPeers: [{ name: 'other' }] }),
+  ).toEqual({ ok: false, detail: 'apt cannot change client together with other=1' });
+  expect(m.changesSince()).toEqual([]);
+});
+
+test('an upgrade is held when naming the declared packages drops a change apt planned', async () => {
+  const m = clientMachine('18.2');
+  m.state.fail.set(
+    'apt-get -s install --only-upgrade --no-remove client=18.2 other=1',
+    okPolicy('Inst client [18.1] (18.2 localhost [arm64])\n'),
+  );
+  expect(
+    await aptAdapter.upgrade(m.executor, 'client=18.2', { aptPeers: [{ name: 'other' }] }),
+  ).toEqual({
+    ok: false,
+    detail: 'apt cannot change client: its plan no longer changes library',
+  });
+  expect(m.changesSince()).toEqual([]);
+});
+
+test('an upgrade names a missing declared package at the version it installs, or excludes it when the index offers it', async () => {
+  const m = clientMachine('18.2');
+  m.state.packages.delete('library');
+  m.state.index.set('extra', '5').set('leftover', '1');
+  m.install('leftover', '1', { status: 'config-files', want: 'deinstall' });
+  const run = () =>
+    aptAdapter.upgrade(m.executor, 'client=18.2', {
+      aptPeers: [
+        { name: 'library', within: '>=18 <19' },
+        { name: 'extra' },
+        { name: 'leftover' },
+        { name: 'unknown' },
+      ],
+    });
+  expect(await run()).toMatchObject({ ok: true });
+  expect(m.changesSince()).toEqual([
+    'apt-get install --only-upgrade --no-remove client=18.2 library=18.2 extra- leftover-',
+  ]);
+  expect(m.state.packages.get('library')).toMatchObject({ version: '18.2', mark: 'auto' });
+  expect(m.state.packages.has('extra')).toBe(false);
+});
+
+test('an undeclared dependency may move with an upgrade', async () => {
+  const m = clientMachine('19');
+  expect(
+    await aptAdapter.upgrade(m.executor, 'client=18.2', {
+      aptPeers: [{ name: 'other' }],
+    }),
+  ).toMatchObject({ ok: true });
+  expect(m.state.packages.get('library')?.version).toBe('19');
+});
+
+test('a fresh install checks what it moves without naming other packages, which would mark them manual', async () => {
+  const m = clientMachine('18.2');
+  m.state.packages.delete('client');
+  const install = (within: string) =>
+    aptAdapter.install(m.executor, 'client=18.2', { aptPeers: [{ name: 'library', within }] });
+  expect(await install('<18.2')).toMatchObject({ ok: false });
+  expect(m.changesSince()).toEqual([]);
+  expect(await install('<19')).toMatchObject({ ok: true });
+  expect(m.changesSince()).toEqual(['apt-get install --no-remove client=18.2']);
+  expect(m.state.packages.get('library')).toMatchObject({ version: '18.2', mark: 'auto' });
+});
+
+test('a simulation that fails, or names a declared package without a version, permits no write', async () => {
+  const m = clientMachine('18.2');
+  const run = () =>
+    aptAdapter.upgrade(m.executor, 'client=18.2', {
+      aptPeers: [{ name: 'library', within: 'latest' }],
+    });
+  const key = 'apt-get -s install --only-upgrade --no-remove client=18.2';
+  m.state.fail.set(key, { code: 100, stdout: '', stderr: '' });
+  expect(await run()).toMatchObject({ ok: false });
+  m.state.fail.set(key, okPolicy('Inst client [18.1] (18.2 localhost [arm64])\nInst library\n'));
+  expect(await run()).toMatchObject({ ok: false });
+  expect(m.changesSince()).toEqual([]);
 });

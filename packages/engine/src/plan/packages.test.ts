@@ -594,3 +594,74 @@ test('operator changes and automatic grants protect the same other apt pins', as
     aptPins: ['libother'],
   });
 });
+
+test('the update policy carries the permission of every other declared apt package, and an apply their ranges', async () => {
+  const cli = { ...deb({ name: 'example-cli', version: '>=18 <19' }), autoUpdate: true };
+  const items = [
+    cli,
+    { ...deb({ name: 'libauto', version: 'latest' }), autoUpdate: true },
+    deb({ name: 'libranged', version: '>=3 <4' }),
+    deb({ name: 'liblatest', version: 'latest' }),
+    deb({ name: 'libany' }),
+    deb({ name: 'libpinned', version: '18.1' }),
+    deb({ name: 'libgone', state: 'absent' }),
+  ];
+  const changes = await plan(
+    'debian',
+    items,
+    aptObservation(items, { native: 'arm64', checks: [], rows: [aptRow('libgone')] }),
+  );
+  expect(changes[0]?.op?.inputs).toMatchObject({
+    aptPeers: [
+      { name: 'example-cli', within: '>=18 <19' },
+      { name: 'libany' },
+      { name: 'libauto', within: 'latest' },
+      { name: 'libgone' },
+      { name: 'liblatest' },
+      { name: 'libranged' },
+    ],
+  });
+  expect(changes[0]?.detail).toContain(
+    'hold an apt upgrade that would change libany, libgone, liblatest, libranged',
+  );
+  expect(changes.find((c) => c.item === 'example-cli')?.op?.inputs).toMatchObject({
+    aptPins: ['libpinned'],
+    aptPeers: [{ name: 'libranged', within: '>=3 <4' }],
+  });
+  expect(changes.find((c) => c.item === 'libranged')?.op?.inputs).toMatchObject({
+    aptPeers: [{ name: 'example-cli', within: '>=18 <19' }],
+  });
+  expect(changes.find((c) => c.item === 'libgone')?.op?.inputs).not.toHaveProperty('aptPeers');
+});
+
+test('no apply of another package may move an apt package that changes the network, whatever its version', async () => {
+  const items = [
+    deb({ name: 'app', version: '>=1 <2' }),
+    deb({ name: 'libranged', version: '>=3 <4' }),
+    deb({ name: 'ufw', version: '>=1 <2' }),
+    deb({ name: 'nftables', version: 'latest' }),
+    deb({ name: 'openvpn' }),
+    { ...deb({ name: 'example-vpn', version: '>=1 <2' }), changesNetwork: true },
+  ];
+  const changes = await plan('debian', items, aptObservation(items, { checks: [], rows: [] }));
+  const peersOf = (name: string) => changes.find((c) => c.item === name)?.op?.inputs;
+  expect(peersOf('app')).toMatchObject({
+    aptPeers: [
+      { name: 'example-vpn' },
+      { name: 'libranged', within: '>=3 <4' },
+      { name: 'nftables' },
+      { name: 'openvpn' },
+      { name: 'ufw' },
+    ],
+  });
+  // Its own operation is approved as a network change, and can still move the others in their ranges.
+  expect(peersOf('ufw')).toMatchObject({
+    aptPeers: expect.arrayContaining([{ name: 'app', within: '>=1 <2' }]),
+  });
+});
+
+test('a policy that upgrades no apt package keeps the shape it had', async () => {
+  const items = [{ ...node, autoUpdate: true }, deb({ name: 'libranged', version: '>=3 <4' })];
+  const changes = await plan('debian', items, aptObservation(items, { checks: [], rows: [] }));
+  expect(changes[0]?.op?.inputs).not.toHaveProperty('aptPeers');
+});

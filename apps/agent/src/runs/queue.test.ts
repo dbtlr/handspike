@@ -1452,6 +1452,7 @@ test('an incoming run waits behind an independent write, and the next due pass w
       kind: 'record',
       recorded: {
         aptElevation: 'user',
+        aptPeers: [],
         intervalSeconds: 1,
         itemFormulaVersion: packageFormula.version,
         items: [
@@ -1666,6 +1667,7 @@ test('a previously delegated upgrade stays paused offline across restart until r
         kind: 'record',
         recorded: {
           aptElevation: 'user',
+          aptPeers: [],
           intervalSeconds: 1,
           itemFormulaVersion: packageFormula.version,
           items: [

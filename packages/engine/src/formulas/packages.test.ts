@@ -1493,3 +1493,22 @@ test('apt keeps peer pins in the actual solver request and refuses a conflicting
   expect(m.state.packages.get('libexample')).toMatchObject({ version: '18.1', mark: 'auto' });
   expect(keptApt(m)[0]?.item).toEqual(declaration);
 });
+
+test('an apply follows the range of a declared library its upgrade would move, and records only the declaration', async () => {
+  const m = aptMachine();
+  m.install('example-cli', '18.1');
+  m.install('libexample', '18.1', { mark: 'auto' });
+  m.state.index.set('example-cli', '18.2').set('libexample', '19');
+  m.state.moves.set('example-cli=18.2', new Map([['libexample', '19']]));
+  const declaration = deb({ name: 'example-cli', version: '>=18 <19' });
+  const run = (within: string) =>
+    m.run({ ...declaration, aptPeers: [{ name: 'libexample', within }] });
+  expect(await run('>=18 <19')).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('libexample from 18.1 to 19, outside >=18 <19'),
+  });
+  expect(m.state.packages.get('example-cli')?.version).toBe('18.1');
+  expect(await run('>=18 <20')).toMatchObject({ status: 'completed' });
+  expect(m.state.packages.get('libexample')).toMatchObject({ version: '19', mark: 'auto' });
+  expect(keptApt(m)[0]?.item).toEqual(declaration);
+});

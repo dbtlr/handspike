@@ -39,7 +39,12 @@ function fixture(apt?: ReturnType<typeof scriptedApt>, formulas = builtInFormula
   const mise = scriptedMise(paths.folder);
   const executor = scriptedExecutor(paths.folder, apt?.programs ?? { '/bin/sh': mise.sh });
   const clock = (seconds: number) => () => new Date(Date.parse(now) + seconds * 1000);
-  const approve = (items: unknown[], intervalSeconds = 86400, aptElevation = 'sudo') =>
+  const approve = (
+    items: unknown[],
+    intervalSeconds = 86400,
+    aptElevation = 'sudo',
+    aptPeers: unknown[] | undefined = [],
+  ) =>
     kept.apply(
       policyId,
       {
@@ -48,6 +53,7 @@ function fixture(apt?: ReturnType<typeof scriptedApt>, formulas = builtInFormula
         kind: 'record',
         recorded: updatePolicy.parse({
           aptElevation,
+          aptPeers,
           intervalSeconds,
           itemFormulaVersion: packageFormula.version,
           items,
@@ -445,4 +451,71 @@ test('a previously delegated VPN upgrade stays held on restart while unrelated u
       subject: 'packages.item:apt:tailscale',
     }),
   );
+});
+
+/** An `example` whose 18.2 makes apt move a declared library from 18.1 to `to`. */
+function withLibrary(to: string) {
+  const apt = scriptedApt();
+  apt.install('example', '18.1');
+  apt.install('libexample', '18.1', { mark: 'auto' });
+  apt.state.published.set('example', '18.2').set('libexample', to);
+  apt.state.moves.set('example=18.2', new Map([['libexample', to]]));
+  return apt;
+}
+const versions = (apt: ReturnType<typeof scriptedApt>) =>
+  ['example', 'libexample'].map((name) => apt.state.packages.get(name)?.version);
+
+test.each([
+  ['19', { within: '>=18 <19' }, 'outside >=18 <19'],
+  ['18.2', {}, 'no permission to change automatically'],
+])(
+  'a scheduled upgrade that moves a declared library to %s against %o is held across restarts',
+  async (to, permission, reason) => {
+    const apt = withLibrary(to);
+    const { approve, check, restart, entries } = fixture(apt);
+    approve([aptItem], 60, 'user', [
+      { name: 'example', within: '>=18 <19' },
+      { name: 'libexample', ...permission },
+    ]);
+    restart();
+    await check(60);
+    expect(entries().map((e) => e.payload)).toMatchObject([
+      { candidate: '18.2', event: 'held', reason: expect.stringContaining(reason) },
+    ]);
+    expect(apt.changesSince()).toEqual(['apt-get update --error-on=any']);
+    expect(versions(apt)).toEqual(['18.1', '18.1']);
+  },
+);
+
+test('a scheduled upgrade goes ahead when the declared library it moves stays within its permission', async () => {
+  const apt = withLibrary('18.2');
+  const { approve, check, entries } = fixture(apt);
+  approve([aptItem], 60, 'user', [{ name: 'libexample', within: '>=18 <19' }]);
+  await check(60);
+  expect(entries().map((e) => e.payload)).toMatchObject([
+    { event: 'started' },
+    { event: 'completed', to: ['18.2'] },
+  ]);
+  expect(versions(apt)).toEqual(['18.2', '18.2']);
+});
+
+test('a policy kept from before it listed the other apt packages holds apt upgrades until the next apply', async () => {
+  const apt = withLibrary('18.2');
+  const { approve, check, entries, kept, restart } = fixture(apt);
+  approve([aptItem], 60, 'user');
+  const row = kept()
+    .all()
+    .find(({ thing }) => thing === policyId)!;
+  const { aptPeers: _peers, ...recorded } = appliedPolicy([row])!;
+  kept().apply(
+    policyId,
+    { formula: row.formula, formulaVersion: row.formulaVersion, kind: 'record', recorded },
+    now,
+  );
+  restart();
+  await check(60);
+  expect(entries().map((e) => e.payload)).toMatchObject([
+    { event: 'held', reason: expect.stringContaining('apply') },
+  ]);
+  expect(versions(apt)).toEqual(['18.1', '18.1']);
 });

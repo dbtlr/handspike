@@ -79,7 +79,9 @@ handspike never lets apt remove a package as a side effect. An install or upgrad
 
 ## Delegate upgrades only when requested
 
-Only `autoUpdate: true` on `latest` or a range grants permission after an operator applies the recipe. A short mise selector such as `"22"` qualifies. A pin or an explicit equality term such as `=22.4.1` cannot opt in. Inclusive bounds such as `>=18 <=18.9` can. The Agent never installs a missing item independently. Default apt elevation still requires one-run approval, except on a Node with full passwordless sudo, where the Agent upgrades on schedule.
+Only `autoUpdate: true` on `latest` or a range grants permission after an operator applies the recipe. A short mise selector such as `"22"` qualifies. A pin or an explicit equality term such as `=22.4.1` cannot opt in. Inclusive bounds such as `>=18 <=18.9` can. The Agent never starts the installation of a missing item. A scheduled apt upgrade can still install a declared package as a dependency when that package's own permission allows the version. Default apt elevation still requires one-run approval, except on a Node with full passwordless sudo, where the Agent upgrades on schedule.
+
+A scheduled apt upgrade is held when apt would also move another declared package out of its range, or one without `autoUpdate: true`. When two apt packages must advance together, give both a range or `latest` and `autoUpdate: true`. Undeclared dependencies may move: declare one with a range to limit it. An operator's apply enforces the ranges and pins, not the opt-ins.
 
 Set the interval on the Node in whole seconds. This example checks every six hours. Omit the field for daily checks.
 

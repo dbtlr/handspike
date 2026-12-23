@@ -30,6 +30,10 @@ const current = { status: 'current' } as const;
 const unknown = { status: 'unknown' } as const;
 export const authorizationHold = 'needs sudo, apply with one-run authorization';
 
+/** The applied policy is from before it listed what other declared apt packages allow. */
+const unlistedHold =
+  'the applied update policy does not list the other declared apt packages, apply the new policy';
+
 async function miseUpgrade(ctx: FormulaContext, item: MiseItem): Promise<Reading> {
   const { install, mise } = await observeMise(ctx, item, false);
   if (!install || !mise.versions.length) {
@@ -154,12 +158,15 @@ async function aptUpgrade(
       reason: apt.held ? 'apt-mark hold' : 'dpkg was interrupted',
     };
   }
-  if (canRefresh && item.aptPins?.length && apt.update.status === 'eligible' && apt.update.target) {
+  if (canRefresh && apt.update.status === 'eligible' && apt.update.target) {
+    if (!item.aptPeers) {
+      return { ...evidence, status: 'held', reason: unlistedHold };
+    }
     const plan = await aptAdapter.transaction(
       ctx.executor,
       `${item.name}=${apt.update.target}`,
       true,
-      item.aptPins,
+      item,
     );
     if ('hold' in plan) {
       return { ...evidence, status: 'held', reason: plan.hold };

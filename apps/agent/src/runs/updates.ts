@@ -54,7 +54,11 @@ export async function checkPackages({
     executor: discoveryExecutor(executor),
     previous,
   });
-  for (const item of selectedItems(policy)) {
+  for (const selected of selectedItems(policy)) {
+    const item =
+      selected.manager === 'apt'
+        ? { ...selected, aptPeers: policy.aptPeers?.filter(({ name }) => name !== selected.name) }
+        : selected;
     if (stopping()) {
       return;
     }

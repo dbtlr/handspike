@@ -572,6 +572,10 @@ offers a client upgrade that would also upgrade a pinned library, then
 one that works with the installed library. The Agent must hold the first,
 install the second while disconnected and preserve the library's version
 and automatic mark. The activity log must show one attempt after replay.
+The case then declares the library with a range. Without `autoUpdate: true`
+on the library, the Agent must hold a client upgrade that would move it.
+With `autoUpdate: true`, both must advance together while disconnected, and a
+client upgrade that needs a library outside the range must be held.
 
 For each of the two macOS guests use the same command with
 `src/mise.rig.test.ts -t 'macos guest.*automatic mise'` and then
