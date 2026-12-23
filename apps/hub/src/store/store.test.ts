@@ -3,7 +3,6 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
-  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -11,7 +10,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { filesIn, makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
 
 import { openDatabase } from '../database/open.js';
@@ -104,7 +103,7 @@ test('opening a new database makes its store key and trust file, readable only b
     expect(statSync(file).mode & 0o777).toBe(0o600);
   }
   expect(readTrustFile(trustFilePath(path))).toMatchObject({ count: 0, kind: 'read' });
-  expect(readdirSync(folder).toSorted()).toEqual([
+  expect(filesIn(folder).toSorted()).toEqual([
     'hub.db',
     'hub.db-shm',
     'hub.db-wal',
@@ -138,11 +137,11 @@ test('a stored value is in no file beside the key: not the database, its log, or
   hubStore(database).remove('tls-anchor');
   hubStore(database).put('hub-credential/node-a', synthetic);
   backUp(database, 'backup.db');
-  for (const name of readdirSync(folder)) {
+  for (const name of filesIn(folder)) {
     expect(readFileSync(join(folder, name)).includes(synthetic), name).toBe(false);
   }
   database.close();
-  for (const name of readdirSync(folder)) {
+  for (const name of filesIn(folder)) {
     expect(readFileSync(join(folder, name)).includes(synthetic), name).toBe(false);
   }
 });

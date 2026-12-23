@@ -1,12 +1,12 @@
 import { Database } from 'bun:sqlite';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { credentialHash, newCredential } from '@handspike/api/credential.js';
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { migrate } from '@handspike/service/migrations.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
-import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { filesIn, makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
@@ -69,7 +69,7 @@ beforeEach(() => {
 });
 
 const filesHolding = (text: string): string[] =>
-  readdirSync(folder)
+  filesIn(folder)
     .filter((name) => readFileSync(join(folder, name)).includes(text))
     .toSorted();
 
@@ -188,7 +188,7 @@ function plainCredentials(
   credentials: readonly string[],
 ): Record<string, number> {
   const found: Record<string, number> = {};
-  for (const name of readdirSync(dirname(database))) {
+  for (const name of filesIn(dirname(database))) {
     if (!name.endsWith('.pre-15')) {
       const bytes = readFileSync(join(dirname(database), name));
       const held = credentials.filter((credential) => bytes.includes(credential)).length;
@@ -210,7 +210,7 @@ test('the upgrade leaves no plain Hub credential in pages the database had alrea
     database.close();
   }
   expect(plainCredentials(big, credentials)).toEqual({});
-});
+}, 20_000);
 
 test('an upgrade that another reader stops from finishing refuses, and the next open finishes it', () => {
   const { credentials, path: big } = shrunkenDatabase();

@@ -21,7 +21,7 @@ import { agentConnections } from '../database/agent-connections.js';
 import { authenticateWith, nodeCredentials } from '../database/credentials.js';
 import { inventoryRecorder } from '../database/inventory.js';
 import { nodesToPairAgain } from '../database/node-list.js';
-import { databaseReadiness, openDatabase } from '../database/open.js';
+import { databaseReadiness, openToServe } from '../database/open.js';
 import { pairingRequests } from '../database/pairing-requests.js';
 import { runsToEnd } from '../database/procedures.js';
 import { reportRecorder } from '../database/reports.js';
@@ -29,7 +29,7 @@ import { fleetAnswerSource } from '../fleet-answer.js';
 import { hubApp } from '../http/app.js';
 import { inventoryRefresher } from '../inventory/refresh.js';
 import { localApp } from '../local/app.js';
-import { claimServeFolder, listenLocally } from '../local/listener.js';
+import { listenLocally } from '../local/listener.js';
 import type { LocalListener } from '../local/listener.js';
 import { networkRecovery } from '../network/recovery.js';
 import { recoveryLogin } from '../network/ssh.js';
@@ -197,8 +197,8 @@ async function untilAborted(signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Opens the database, which migrates it, and then takes the lock of the `serve` folder beside it,
- * so a second Hub on the same database fails naming the lock before it listens. It
+ * Takes the lock of the `serve` folder beside the database and then opens the database, which
+ * migrates it, so a second Hub on the same database fails naming the lock and changes nothing. It
  * holds as unanswered each pending run, one whose push has no recorded
  * outcome, of a Node no live pusher holds the push lock of, serves the Hub's HTTP API over it, and stops both when
  * the run's signal aborts. It serves only TLS: it makes the Hub's trust anchor the first
@@ -241,16 +241,9 @@ export const serveHub: ActionHandler<typeof serveCommand> = async ({
   const names = servingNames(options.name, hostname);
   const databasePath = databasePathFrom(host, options.database);
   const checkout = await fleetCheckoutFrom(host, options.fleet);
-  const database = openDatabase(databasePath);
-  // One Hub serves a database: the lock is taken before the Hub listens anywhere, and
-  // held until the database is closed. Opening the database above has already migrated it.
-  let claimed;
-  try {
-    claimed = claimServeFolder(databasePath);
-  } catch (error) {
-    database.close();
-    throw error;
-  }
+  // One Hub serves a database: its lock is taken before the database is migrated, and held until
+  // the database is closed.
+  const { claimed, database } = openToServe(databasePath);
   try {
     if (options.database === undefined) {
       // The default folder is the Hub's own, but when it is the folder of the service's log,

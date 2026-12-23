@@ -1,13 +1,14 @@
 import { Database } from 'bun:sqlite';
-import { chmodSync, existsSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { DatabaseNewerError, userVersion } from '@handspike/service/migrations.js';
+import { DatabaseNewerError, migrate, userVersion } from '@handspike/service/migrations.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { afterEach, beforeEach, expect, onTestFinished, test } from 'vite-plus/test';
 
-import { latestMigration } from './migrations.js';
-import { databaseReadiness, openDatabase } from './open.js';
+import { claimServeFolder, HubAlreadyServingError } from '../local/listener.js';
+import { latestMigration, migrations } from './migrations.js';
+import { databaseReadiness, openDatabase, openToServe } from './open.js';
 
 let directory = '';
 
@@ -118,6 +119,88 @@ test('opens in write-ahead log mode with a busy timeout', () => {
   const database = opened(join(directory, 'hub.db'));
   expect(database.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
   expect(database.query('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 });
+});
+
+// Makes a database that an earlier Hub left one migration behind this one.
+function olderDatabase(path: string): Database {
+  const database = new Database(path, { create: true, strict: true });
+  open.push(database);
+  database.run('PRAGMA journal_mode = WAL');
+  migrate(database, migrations.slice(0, -1));
+  return database;
+}
+
+const backupsIn = (folder: string): string[] =>
+  readdirSync(folder).filter((name) => name.includes('.pre-') || name.includes('.backup-'));
+
+test('commits and checkpoints reach the drive, as those of the Agent do', () => {
+  const database = opened(join(directory, 'hub.db'));
+  // SQLite answers 2 for FULL.
+  expect(database.query('PRAGMA synchronous').get()).toEqual({ synchronous: 2 });
+  expect(database.query('PRAGMA fullfsync').get()).toEqual({ fullfsync: 1 });
+  expect(database.query('PRAGMA checkpoint_fullfsync').get()).toEqual({ checkpoint_fullfsync: 1 });
+});
+
+test.each([
+  ['a command', () => openDatabase(join(directory, 'hub.db'), { create: false })],
+  [
+    'a store command',
+    () => openDatabase(join(directory, 'hub.db'), { create: false, store: 'unchecked' }),
+  ],
+  ['a second serve', () => openToServe(join(directory, 'hub.db'))],
+])('%s of a newer Hub changes nothing in a database an older Hub serves', (_name, act) => {
+  const path = join(directory, 'hub.db');
+  const live = olderDatabase(path);
+  const serving = claimServeFolder(path);
+  onTestFinished(serving.release);
+  writeFileSync(serving.socket, '');
+  expect(act).toThrow(HubAlreadyServingError);
+  expect(userVersion(live)).toBe(latestMigration - 1);
+  expect(backupsIn(directory)).toEqual([]);
+});
+
+test('a command brings an older database to its version while no Hub serves, and frees the lock', () => {
+  const path = join(directory, 'hub.db');
+  olderDatabase(path);
+  expect(userVersion(opened(path))).toBe(latestMigration);
+  claimServeFolder(path).release();
+});
+
+test('a Hub that starts while a command changes the database waits for it and then serves', async () => {
+  const path = join(directory, 'hub.db');
+  olderDatabase(path);
+  // Another process, since the wait blocks this one. It holds the lock with no socket, as a command does.
+  const holder = Bun.spawn(
+    [
+      process.execPath,
+      '-e',
+      `import { claimServeFolder } from ${JSON.stringify(join(import.meta.dirname, '../local/listener.ts'))};
+       const claimed = claimServeFolder(${JSON.stringify(path)});
+       console.log('held');
+       setTimeout(claimed.release, 500);`,
+    ],
+    { stdout: 'pipe' },
+  );
+  await holder.stdout.getReader().read();
+  const { claimed, database } = openToServe(path);
+  open.push(database);
+  onTestFinished(claimed.release);
+  expect(databaseReadiness(database)).toBeUndefined();
+});
+
+test('a command works beside a Hub that serves a database at its version', () => {
+  const path = join(directory, 'hub.db');
+  const { claimed, database } = openToServe(path);
+  open.push(database);
+  onTestFinished(claimed.release);
+  expect(databaseReadiness(opened(path))).toBeUndefined();
+});
+
+test('a serve that cannot open its database frees the lock', () => {
+  const path = join(directory, 'hub.db');
+  opened(path).run(`PRAGMA user_version = ${latestMigration + 1}`);
+  expect(() => openToServe(path)).toThrow(DatabaseNewerError);
+  claimServeFolder(path).release();
 });
 
 test('a database newer than the Hub refuses, naming both versions and the backup this Hub reads', () => {

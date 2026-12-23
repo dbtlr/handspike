@@ -913,7 +913,7 @@ test('a second serve on the same database fails, naming the lock, and the first 
   });
   expect(await hub.run({ process: second })).toBe(75);
   expect(second.stderr.text).toContain(join(home, 'serve', 'serve.lock'));
-  expect(second.stderr.text).toContain('Another Hub serves this database');
+  expect(second.stderr.text).toContain('Another handspike-hub process holds the lock');
   expect((await toSocket(database, '/nowhere')).status).toBe(404);
 });
 

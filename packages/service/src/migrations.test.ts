@@ -3,7 +3,7 @@ import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
+import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import {
   assertInstant,
@@ -185,6 +185,29 @@ test('a second process that starts after the first migrated applies nothing', ()
   migrate(first, twoMigrations);
   expect(migrate(second, twoMigrations)).toEqual([]);
   expect(userVersion(second)).toBe(2);
+});
+
+test('a row another connection commits after the backup is in the backup', () => {
+  const database = connect();
+  database.run('PRAGMA journal_mode = WAL');
+  migrate(database, twoMigrations.slice(0, 1));
+  const other = connect();
+  const begin = database.run.bind(database);
+  let committed = false;
+  // The other connection commits once the copy is made, just before the runner takes the write lock.
+  vi.spyOn(database, 'run').mockImplementation((sql, ...rest) => {
+    if (sql === 'BEGIN IMMEDIATE' && !committed) {
+      committed = true;
+      other.run('INSERT INTO one VALUES (7)');
+    }
+    return begin(sql, ...rest);
+  });
+  expect(migrate(database, twoMigrations)).toEqual([2]);
+  expect(files()).toEqual(['state.db', 'state.db.pre-2']);
+  const backup = new Database(`${path}.pre-2`, { strict: true });
+  open.push(backup);
+  expect(userVersion(backup)).toBe(1);
+  expect(backup.query('SELECT x FROM one').all()).toEqual([{ x: 7 }]);
 });
 
 test('a failing migration changes nothing', () => {
