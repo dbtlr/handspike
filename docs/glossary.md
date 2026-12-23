@@ -83,7 +83,7 @@ A token that identifies the Agent, the CLI or the Hub for a particular pairing.
 _Avoid_: Key, password
 
 **Revocation**:
-Ending a Node’s pairing on the Hub. SSH access is separate.
+Ending a Node’s pairing on the Hub, with the work it authorized. SSH access is separate.
 _Avoid_: Unpairing, deregistration
 
 **Store**:

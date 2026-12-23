@@ -16,6 +16,7 @@ import Package from '../../package.json' with { type: 'json' };
 import { hub } from '../application.js';
 import { at } from '../apply/fixture.js';
 import { openDatabase } from '../database/open.js';
+import { pairForTest } from '../database/pairing-fixture.js';
 import { procedureStore } from '../database/procedures.js';
 import { serveLocallyForTest } from '../local/fixture.js';
 import { procedureCheckout, readyNode, updateProcedure } from '../procedures/fixture.js';
@@ -709,4 +710,33 @@ test('interrupting rollback stops the following only', async () => {
   );
   expect(JSON.parse(mock.stdout.text).outcome).toBe('running');
   expect(procedureStore(database).latestRollback('update-service')?.state).toBe('running');
+});
+
+test('--machine is asked for once a Node was paired again, and goes to the plan and the start alike', async () => {
+  const checkout = await interruptedService();
+  pairForTest(database, nodeA, at(0));
+  const asked = await planBack(checkout);
+  expect(asked.said).toContain('--machine node-a=same or --machine node-a=new');
+  const plan = ['procedure', 'plan', 'update-service', '--rollback', '--fleet', checkout];
+  const same = await run([...plan, '--machine', 'node-a=same']);
+  expect(same.code).toBe(0);
+  expect(same.said).toContain('node-a: still the same machine');
+  for (const [given, message] of [
+    [['--machine', 'node-a=other'], 'Give each machine as node=same or node=new.'],
+    [
+      ['--machine', 'node-a=same', '--machine', 'node-a=new'],
+      '--machine gives node-a more than once',
+    ],
+  ] as const) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one command after another.
+    const refused = await run([...plan, ...given]);
+    expect(refused.code).toBe(2);
+    expect(refused.said).toContain(message);
+  }
+
+  const start = ['procedure', 'rollback', 'update-service', '--digest', same.result().digest];
+  const without = await run(start);
+  expect(without.code).toBe(EX_TEMPFAIL);
+  expect(without.said).toContain('or --machine differs');
+  expect((await run([...start, '--machine', 'node-a=same'])).code).toBe(0);
 });

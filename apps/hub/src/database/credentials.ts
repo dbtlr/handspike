@@ -10,6 +10,8 @@ import { EX_DATAERR, FatalError } from '@loomcli/core';
 
 import { needRaise, recordRaising } from '../store/state.js';
 import { hubCredentials } from './hub-credentials.js';
+import { endPairing } from './set-aside.js';
+import type { SetAside } from './set-aside.js';
 
 // The Hub's record of the Nodes it has paired and their credentials.
 // A pairing records a Node's three credentials in one transaction;
@@ -37,12 +39,15 @@ export type PairedNode = {
   readonly revokedAt: string | undefined;
 };
 
-export type RevokeOutcome = 'revoked' | 'already-revoked';
+export type RevokeOutcome =
+  | { readonly outcome: 'revoked'; readonly setAside: SetAside }
+  | { readonly outcome: 'already-revoked' };
 
 export type NodeCredentials = {
   /**
    * Revokes `node` at `now`: deletes its Agent and CLI credential hashes and its Hub credential,
-   * and records when, keeping the Node's state and history. A Node already revoked is
+   * and records when, keeping the Node's state and history. The work its pairing authorized ends with
+   * it (`./set-aside.ts`). A Node already revoked is
    * `already-revoked` and changes nothing. Throws `UnknownNodeError` for a Node the Hub never paired.
    */
   revoke: (node: NodeIdentity, now: string) => RevokeOutcome;
@@ -91,14 +96,15 @@ export type AgentAndCliHashes = {
  * Writes a pairing of `node` at `now` inside the caller's transaction: records the Node, or pairs
  * again one already paired or revoked, and replaces the hashes of its Agent and CLI credentials with
  * `hashes` and its Hub credential with `hubCredential`. The Node's earlier credentials stop working at
- * once. The transaction is one of `recordRaising`, because a pairing raises the trust count.
+ * once, and the work they authorized ends (`./set-aside.ts`), which it gives for a Node the Hub held.
+ * The transaction is one of `recordRaising`, because a pairing raises the trust count.
  */
 export type WritePairing = (
   node: NodeIdentity,
   hashes: AgentAndCliHashes,
   hubCredential: string,
   now: string,
-) => void;
+) => SetAside | undefined;
 
 export function pairingWriter(database: Database): WritePairing {
   const hub = hubCredentials(database);
@@ -106,17 +112,22 @@ export function pairingWriter(database: Database): WritePairing {
     `INSERT INTO node (identity, paired_at, revoked_at) VALUES (?, ?, NULL)
      ON CONFLICT (identity) DO UPDATE SET paired_at = excluded.paired_at, revoked_at = NULL`,
   );
+  const isHeld = database.query('SELECT 1 FROM node WHERE identity = ?');
   const deleteHashes = database.query('DELETE FROM credential WHERE node = ?');
   const insertHash = database.query(
     'INSERT INTO credential (hash, node, kind, issued_at) VALUES (?, ?, ?, ?)',
   );
   return (node, hashes, hubCredential, now) => {
     needRaise(database);
+    // A revocation ended the work already, but the Hub could still note some for the Node since.
+    const setAside =
+      isHeld.get(node) === null ? undefined : endPairing(database, node, 'replaced', now);
     recordNode.run(node, now);
     deleteHashes.run(node);
     insertHash.run(hashes.agentCredentialSha256, node, 'agent', now);
     insertHash.run(hashes.cliCredentialSha256, node, 'cli', now);
     hub.put(node, hubCredential);
+    return setAside;
   };
 }
 
@@ -152,13 +163,13 @@ export function nodeCredentials(database: Database): NodeCredentials {
       throw new UnknownNodeError(node);
     }
     if (row.revoked_at !== null) {
-      return 'already-revoked';
+      return { outcome: 'already-revoked' };
     }
     needRaise(database);
     deleteHashes.run(node);
     hub.remove(node);
     markRevoked.run(now, node);
-    return 'revoked';
+    return { outcome: 'revoked', setAside: endPairing(database, node, 'revoked', now) };
   };
 
   return {

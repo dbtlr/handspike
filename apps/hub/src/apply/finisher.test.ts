@@ -14,14 +14,16 @@ import { behindStore } from '../database/behind.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
+import type { ProcedureStageRef } from '../database/procedures.js';
 import { runStore } from '../database/runs.js';
-import { observedFiles } from '../rollouts/fixture.js';
+import { allFormulas, observedFiles } from '../rollouts/fixture.js';
 import { recordMissed } from '../rollouts/missed.js';
 import { runPusher } from '../runs/push.js';
 import { scriptedCalls } from '../runs/scripted-calls.js';
 import { applyPlan } from './apply.js';
 import { applyFinisher } from './finisher.js';
-import { at, nodeACheckout, nodeReporter } from './fixture.js';
+import { at, nodeACheckout, nodeReporter, writeCheckout } from './fixture.js';
 import { planNode } from './plan.js';
 import { takePushLock } from './push-lock.js';
 
@@ -188,10 +190,11 @@ function endedRun(
   endedAt = at(4),
   unknown = false,
   sent = operation,
+  procedure?: ProcedureStageRef,
 ): RunIdentity {
   const run = newRunIdentity();
   const runs = runStore(database);
-  runs.recordPending(nodeA, run, reporter.log, [sent], at(2));
+  runs.recordPending(nodeA, run, reporter.log, [sent], at(2), false, [], procedure);
   runs.recordAccepted(
     nodeA,
     run,
@@ -530,6 +533,128 @@ test('an apply that only starts checks and is not sent leaves in place what an u
   clock = at(7 + halfInterval);
   expect(await operatorApplies(checkout)).toBe('pushed');
   expect(behind()).toBeUndefined();
+});
+
+// Whether the Hub by itself sends node-a the work of a last stage that the Node misses at `ms`.
+async function catchesUpAt(ms: number): Promise<boolean> {
+  clock = at(ms);
+  recordMissed(database, nodeA, { procedure: 'update', stage: 'clients' }, 'unreached', clock);
+  pushes = 0;
+  await finisher(nodeACheckout({ '.zshrc': 'b\n' })).afterReport(nodeA, reportOf());
+  return pushes === 1;
+}
+
+const needsRoot = () =>
+  writeCheckout({
+    'fleet/hosts/node-a.yaml': 'name: node-a\nos: debian\n',
+    'layers/base/scripts.yaml': 'setup: {elevation: root, check: exit 1, apply: exit 0}\n',
+  });
+
+test.each([
+  ['nothing to send', 'nothing-to-do', () => nodeACheckout()],
+  ['everything held', 'all-held', needsRoot],
+])(
+  'an operator’s apply that finds %s ends what an unknown outcome holds',
+  async (_, outcome, checkout) => {
+    endedRun('failed', at(4), true, script);
+    clock = at(5 + halfInterval);
+    reportOf({ formulas: allFormulas });
+    expect(await operatorApplies(checkout())).toBe(outcome);
+    expect(await catchesUpAt(6 + 2 * halfInterval)).toBe(true);
+  },
+);
+
+test('a report that finds nothing owed does not end what an unknown outcome holds', async () => {
+  markBehind();
+  endedRun('failed', at(4), true, script);
+  clock = at(5 + halfInterval);
+  await finisher(nodeACheckout()).afterReport(nodeA, reportOf());
+  expect(behind()).toBeUndefined();
+  expect(await catchesUpAt(6 + 2 * halfInterval)).toBe(false);
+});
+
+/** A run or a rollback of `procedure` whose one stage, of steps or a rollout, works on node-a. */
+function procedureStage(
+  procedure: string,
+  { kind = 'run', rollout = false }: { kind?: 'run' | 'rollback'; rollout?: boolean } = {},
+): ProcedureStageRef {
+  const store = procedureStore(database);
+  const run = newProcedureRunIdentity();
+  const digest = 'd'.repeat(64);
+  if (kind === 'rollback') {
+    const { attempt } = store.latest(procedure)!;
+    const nodes = [{ downs: [], left: [], node: nodeA }];
+    store.recordRollback(
+      { attempt, digest, identity: run, stages: [{ name: 'only', nodes }] },
+      at(1),
+    );
+    store.stop(run, 'It stopped.', at(5));
+    return { run, stage: 0 };
+  }
+  const stage = { name: 'only', nodes: [{ node: nodeA, steps: [] }], rollout };
+  store.record(
+    {
+      digest,
+      from: undefined,
+      identity: run,
+      inputs: {},
+      onFailure: 'stop',
+      procedure,
+      stages: [stage],
+    },
+    at(1),
+  );
+  store.stop(run, 'It stopped.', at(5));
+  return { run, stage: 0 };
+}
+
+const step = { ...operation, formula: 'procedures.step', id: 'procedures.step:fix.only.act' };
+
+test.each([
+  ['steps', false],
+  ['a rollout', true],
+])(
+  'a later procedure with a stage of %s does not end the unknown outcome of an apply',
+  async (_, rollout) => {
+    endedRun('failed', at(4), true, script);
+    const sent = rollout ? operation : step;
+    endedRun('completed', at(5), false, sent, procedureStage('ping', { rollout }));
+    expect(await catchesUpAt(6 + 2 * halfInterval)).toBe(false);
+    expect(behind()?.detail).toContain('The outcome of scripts.step:setup');
+  },
+);
+
+test.each([
+  ['a step', 'run', step, false],
+  ['a step', 'rollback', step, false],
+  ['a rollout part', 'run', script, true],
+] as const)(
+  'the unknown outcome of %s of a procedure ends with a later %s of it, and with no other procedure',
+  async (_, kind, sent, rollout) => {
+    endedRun('failed', at(4), true, sent, procedureStage('fix', { rollout }));
+    endedRun('completed', at(5), false, step, procedureStage('ping'));
+    expect(await catchesUpAt(6 + 2 * halfInterval)).toBe(false);
+    endedRun('completed', at(6), false, step, procedureStage('fix', { kind }));
+    expect(await catchesUpAt(7 + 4 * halfInterval)).toBe(true);
+  },
+);
+
+test('an unknown outcome from before a new pairing holds until an operator applies under it', async () => {
+  const run = newRunIdentity();
+  const runs = runStore(database);
+  runs.recordPending(nodeA, run, reporter.log, [script], at(2));
+  const place = { digest: 'e'.repeat(64), log: reporter.log, sequence: 900 };
+  runs.recordAccepted(nodeA, run, place, 'push', at(3));
+  database.query("UPDATE run_operation SET status = 'working' WHERE run = ?").run(run);
+  // The same machine may still run the script, whose outcome the end of the pairing made unknown.
+  clock = at(20);
+  pairForTest(database, nodeA, clock);
+  reporter = nodeReporter(database, nodeA, () => clock);
+  reportOf();
+  expect(await catchesUpAt(21 + 2 * halfInterval)).toBe(false);
+  expect(behind()?.detail).toContain(`in run ${run} is unknown`);
+  expect(await operatorApplies(nodeACheckout())).toBe('nothing-to-do');
+  expect(await catchesUpAt(22 + 4 * halfInterval)).toBe(true);
 });
 
 test.each([

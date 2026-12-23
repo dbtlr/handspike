@@ -4,12 +4,20 @@ import type { NodeIdentity } from '@handspike/api/identity.js';
 import { loadProcedure } from '@handspike/engine/fleet/procedures.js';
 import { loadFleet } from '@handspike/engine/fleet/repo.js';
 
-import { isRolledBack, stagesReleased, stepsInPlace } from '../database/attempts.js';
-import type { ProcedureRunIdentity, StepInPlace } from '../database/attempts.js';
+import { attemptWork, isRolledBack, stagesReleased } from '../database/attempts.js';
+import type { ProcedureRunIdentity, RecordedMachine, StepInPlace } from '../database/attempts.js';
 import { procedureStore } from '../database/procedures.js';
 import type { NewRollback, ProcedureRunRecord } from '../database/procedures.js';
 import { composeDowns, redactedByName } from './downs.js';
 import type { ComposedDowns, LeftStep } from './downs.js';
+import {
+  decidedMachines,
+  describeDecided,
+  describeUndecided,
+  undecidedNodes,
+  withoutEarlierMachines,
+} from './machines.js';
+import type { MachineChoices } from './machines.js';
 import {
   downOperations,
   networkProblem,
@@ -18,6 +26,7 @@ import {
 } from './operations.js';
 import {
   boundDowns,
+  boundMachines,
   describeDowns,
   describeLeft,
   describeWarnings,
@@ -33,8 +42,8 @@ import { describeInputs } from './status.js';
 
 // The plan of a rollback that an operator starts: the downs of what the procedure's latest attempt has
 // in place, from the procedure's file as it stands and the input values the Hub kept. Its digest binds
-// those values, those downs and the run or rollback recorded last, so an approval is good for one
-// start. It binds nothing else the Hub observes of a Node.
+// those values, those downs, the pairing of each Node the operator said a machine of, and the run or
+// rollback recorded last, so an approval is good for one start. It binds nothing else the Hub observes of a Node.
 
 /** The rollback of a procedure's latest attempt, as the record and the folder have it now. */
 export type ComposedRollback = {
@@ -48,6 +57,10 @@ export type ComposedRollback = {
   readonly downs: ComposedDowns;
   /** What the attempt had in place when this was composed. */
   readonly inPlace: readonly StepInPlace[];
+  /** What the operator said of Nodes paired again since the attempt worked on them. */
+  readonly machines: readonly RecordedMachine[];
+  /** The Nodes it would send a down to that the operator has yet to decide on. */
+  readonly undecided: readonly NodeIdentity[];
   /** Every stage in the order it rolls back, with what the rollback leaves in place. */
   readonly stages: NewRollback['stages'];
 };
@@ -76,11 +89,12 @@ export type RollbackPlan = {
 /**
  * Composes the rollback of the latest attempt of `procedure`. Throws for one that never ran, is still
  * going or was rolled back, for input values the store no longer holds, for a folder that cannot be
- * read, and for an attempt with no down to run.
+ * read, for an attempt with no down to run, and for a choice in `choices` that nothing asks for.
  */
 export async function composeRollback(
   { checkout, database }: Pick<PlanSettings, 'checkout' | 'database'>,
   procedure: string,
+  choices?: MachineChoices,
 ): Promise<ComposedRollback> {
   const store = procedureStore(database);
   const latest = store.latest(procedure);
@@ -115,12 +129,17 @@ export async function composeRollback(
     ...kept,
   ]);
   const { attempt } = latest;
-  const inPlace = stepsInPlace(database, attempt);
+  const work = attemptWork(database, attempt);
+  const { inPlace } = work;
+  const machines = decidedMachines(database, work, choices);
   const fleet = await loadFleet(checkout);
-  const downs = await composeDowns({ checkout, fleet, inputs, procedure: file }, inPlace);
+  const downs = await composeDowns(
+    { checkout, fleet, inputs, procedure: file },
+    withoutEarlierMachines(inPlace, machines),
+  );
   if (downs.stages.length === 0) {
     throw new ProcedureRefusedError(
-      `The latest attempt of ${procedure} has no step in place that declares a down, so there is nothing to roll back.`,
+      `The latest attempt of ${procedure} has no step in place that declares a down${machines.some(({ machine }) => machine === 'new') ? ', except on a machine that was replaced' : ''}, so there is nothing to roll back.`,
     );
   }
   const after = before?.identity ?? latest.identity;
@@ -129,6 +148,7 @@ export async function composeRollback(
     attempt,
     digest: sha256({
       after,
+      ...boundMachines(machines),
       inputs: Object.fromEntries(inputs),
       procedure,
       rollback: boundDowns(downs.stages),
@@ -137,17 +157,19 @@ export async function composeRollback(
     inPlace,
     inputs,
     latest,
+    machines,
     stages: rollbackStages({
       approved: earlierSteps(downs),
       inPlace,
       order: file.stages.map(({ name }) => name),
       released: stagesReleased(database, attempt),
     }),
+    undecided: undecidedNodes(rollbackNodes({ downs }), work, machines),
   };
 }
 
 /** The downs of `composed` by stage and Node. */
-const nodesOf = ({ downs }: ComposedRollback) =>
+const nodesOf = ({ downs }: Pick<ComposedRollback, 'downs'>) =>
   downs.stages.flatMap(({ name: stage, nodes }) =>
     nodes.map(({ downs: each, node }) => ({
       node,
@@ -168,15 +190,15 @@ export function checkRollback(database: Database, composed: ComposedRollback): v
   }
 }
 
+/** The Nodes it would send a down to. */
+export const rollbackNodes = (composed: Pick<ComposedRollback, 'downs'>): NodeIdentity[] =>
+  nodesOf(composed).map(({ node }) => node);
+
 /** What keeps the rollback from starting on the Nodes it would send a down to. */
 export const rollbackStartProblems = (
   context: Pick<PlanSettings, 'database' | 'version'>,
   composed: ComposedRollback,
-): string[] =>
-  startProblems(
-    context,
-    nodesOf(composed).map(({ node }) => node),
-  );
+): string[] => startProblems(context, rollbackNodes(composed));
 
 const isRelease = (left: LeftStep | LeftRelease): left is LeftRelease => left.why === 'released';
 
@@ -192,8 +214,9 @@ const leftOf = ({ downs, stages }: ComposedRollback): RollbackPlan['left'] =>
 export async function planRollback(
   { checkout, database, version }: PlanSettings,
   procedure: string,
+  choices?: MachineChoices,
 ): Promise<RollbackPlan> {
-  const composed = await composeRollback({ checkout, database }, procedure);
+  const composed = await composeRollback({ checkout, database }, procedure, choices);
   checkRollback(database, composed);
   const { endedAt, state } = composed.latest;
   if (state === 'running' || endedAt === undefined) {
@@ -207,6 +230,8 @@ export async function planRollback(
     procedure,
     stages: showDowns(database, composed.downs.stages),
     warnings: [
+      ...describeUndecided(composed.undecided),
+      ...describeDecided(composed.machines),
       ...rollbackStartProblems({ database, version }, composed),
       ...nodesOf(composed).flatMap(({ node, steps }) =>
         sudoProblems(database, node, steps, 'down'),

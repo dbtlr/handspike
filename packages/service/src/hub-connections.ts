@@ -48,6 +48,8 @@ export type ConnectionRecord = {
 export type CallOptions = {
   /** Limit a network check or release to the connection that justified it. */
   readonly connection?: string;
+  /** Limit a call to a connection opened with this Agent credential. */
+  readonly pairing?: CredentialHash;
   readonly timeoutMs: number;
   /**
    * Close the connection when no answer comes in time, which ends every other call outstanding
@@ -222,6 +224,14 @@ export function hubConnections({
     },
     open(socket) {
       const { node } = socket.data;
+      // A pairing can end between the check of the upgrade and now. The credential is read first, so
+      // that of the next pairing is never presented to a connection of the one before, and a connection
+      // that is refused here ends no other.
+      const credential = credentialFor(node);
+      if (accepts !== undefined && !accepts(socket.data)) {
+        socket.close(unauthenticatedCloseCode, unauthenticatedCloseReason);
+        return;
+      }
       const old = links.get(node);
       if (old) {
         terminate(old.socket);
@@ -240,7 +250,6 @@ export function hubConnections({
       };
       links.set(node, link);
       record?.opened(connection, node);
-      const credential = credentialFor(node);
       if (credential === undefined) {
         return;
       }
@@ -338,6 +347,9 @@ export function hubConnections({
     }
     if (options.connection !== undefined && options.connection !== link.connection) {
       return { kind: 'not-reached', reason: 'The verified Agent connection was replaced.' };
+    }
+    if (options.pairing !== undefined && options.pairing !== link.socket.data.credentialHash) {
+      return { kind: 'not-reached', reason: 'The Node was paired again before the call.' };
     }
     if (!link.open) {
       return { kind: 'not-reached', reason: "The Node's Agent connection is not open for calls." };

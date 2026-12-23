@@ -322,7 +322,8 @@ export default defineConfig({
         // install write a marker file, and reads what the step wrote. The recipe jobs round trip
         // checks which files stood in the home when the schedule was installed. The recipe moves
         // round trip writes the fleet's extracted recipe and changes files in the home by hand. The
-        // recipe removal round trip writes Node-scope uses and reads what the downs left.
+        // recipe removal round trip writes Node-scope uses and reads what the downs left. The pairing
+        // end round trip moves the Agent's state and home aside, as a new machine has neither.
         // Their shared fixture makes the home. The test of the Agent's start leaves files in a home
         // as a crash does.
         files: [
@@ -343,6 +344,7 @@ export default defineConfig({
           'apps/agent/src/runs/rollback-round-trip.test.ts',
           'apps/agent/src/runs/restore-round-trip.test.ts',
           'apps/agent/src/runs/network-hold-round-trip.test.ts',
+          'apps/agent/src/runs/pairing-end-round-trip.test.ts',
           'apps/agent/src/runs/mixed-stages-round-trip.test.ts',
           'apps/agent/src/runs/rollout-round-trip.test.ts',
           'apps/agent/src/runs/keys-round-trip.test.ts',

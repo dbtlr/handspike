@@ -10,20 +10,21 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
-import { writeCheckout } from '../apply/fixture.js';
+import { nodeReporter, writeCheckout } from '../apply/fixture.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
-import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
+import { newProcedureRunIdentity, procedureStore, runsToEnd } from '../database/procedures.js';
 import { releaseStore } from '../database/releases.js';
+import { runStore } from '../database/runs.js';
 import { recordMissed } from '../rollouts/missed.js';
 import { readKeyFile, storeKeyPath } from '../store/key-file.js';
 import { nextKeyPath } from '../store/state.js';
@@ -337,6 +338,12 @@ test('confirm-restore stops a procedure and a rollback that the copy says still 
     },
     at(3),
   );
+  // A run that the copy says is still going, whose Agent is told to start no more of it.
+  const reporter = nodeReporter(before, nodeA, () => at(3));
+  reporter.report();
+  const sent = newRunIdentity();
+  const place = { run: procedure, stage: 0 };
+  runStore(before).recordPending(nodeA, sent, reporter.log, [], at(3), false, [], place);
   const rollback = newProcedureRunIdentity();
   const digest = 'd'.repeat(64);
   procedureStore(before).recordRollback(
@@ -352,6 +359,8 @@ test('confirm-restore stops a procedure and a rollback that the copy says still 
     expect(procedureStore(database).running()).toEqual([]);
     expect(procedureStore(database).getRollback(rollback)?.state).toBe('stopped');
     expect(procedureStore(database).get(procedure)?.reason).toContain('restored from a copy');
+    expect(procedureStore(database).unsettled(nodeA)).toBe(sent);
+    expect(runsToEnd(database)(nodeA)).toEqual([sent]);
   } finally {
     database.close();
   }

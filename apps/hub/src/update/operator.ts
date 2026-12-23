@@ -64,6 +64,9 @@ const notStarted = (node: NodeIdentity, outcome: BringOutcome): string | undefin
     case 'to-pair-again': {
       return `The Hub holds no Hub credential for ${node}: pair it again with node approve or node adopt, and the Hub then brings it to its version.`;
     }
+    case 'paired-again': {
+      return `${node} was paired again while a step ran, so the Hub starts over with the Agent that is paired now.`;
+    }
     case 'under-way': {
       return `The steps that bring ${node} to the Hub's version are under way; wait for them to end.`;
     }

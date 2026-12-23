@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { newPairingCode } from '@handspike/api/pairing.js';
@@ -53,12 +53,29 @@ for (const kind of ['linux', 'macos'] as const) {
       const database = join(scratch, 'hub', 'hub.db');
       const fleet = join(scratch, 'fleet');
       mkdirSync(join(fleet, 'fleet', 'hosts'), { recursive: true });
+      mkdirSync(join(fleet, 'fleet', 'procedures'), { recursive: true });
+      mkdirSync(join(fleet, 'layers', 'base'), { recursive: true });
+      const os = kind === 'macos' ? 'darwin' : 'debian';
+      writeFileSync(join(fleet, 'fleet', 'hosts', 'node-a.yaml'), `name: node-a\nos: ${os}\n`);
+      writeFileSync(join(fleet, 'layers', 'base', 'packages.yaml'), 'inventory: false\n');
+      // The first step stays in place when the second stops the procedure.
+      writeFileSync(
+        join(fleet, 'fleet', 'procedures', 'update.yaml'),
+        `onFailure: stop
+stages:
+  - name: only
+    on: {node: node-a}
+    steps:
+      - {name: make, apply: echo managed > service-data, down: rm service-data}
+      - {name: stop, apply: exit 1}
+`,
+      );
       const address = gatewayOf(machine);
 
       // The Hub: its `serve`, run from the checkout, on the loopback, its certificate naming the
       // Mac's address on the rig network, where the relay serves the guest.
       const serving = hubServing(database, address, onEnd);
-      const startHub = async () => serving.start(['bun', hubMain]);
+      const startHub = async () => serving.start(['bun', hubMain], ['--fleet', fleet]);
       // One of the Hub's own commands, as an operator runs it on the Hub's machine.
       const hubCommand = async (argv: readonly string[]): Promise<CommandResult> =>
         runOnMac(['bun', hubMain, ...argv, '--database', database]);
@@ -221,6 +238,17 @@ for (const kind of ['linux', 'macos'] as const) {
       await expect.poll(latestReportAt, { timeout: 30_000 }).toBeGreaterThan(agentStoppedAt);
       expect(await pendingRequests()).toEqual([]);
 
+      // A procedure stops with the work of its first step in place on the Node.
+      const procedure = async (...argv: string[]) => hubCommand(['procedure', ...argv]);
+      const digestOf = async (...more: string[]) => {
+        const planned = await procedure('plan', 'update', '--fleet', fleet, ...more);
+        expect(planned.code, planned.stderr).toBe(0);
+        return (JSON.parse(planned.stdout) as { digest: string }).digest;
+      };
+      const attempt = await procedure('run', 'update', '--digest', await digestOf());
+      expect(attempt.code, attempt.stderr).toBe(65);
+      expect((await guest.run('test -f home-a/service-data')).code).toBe(0);
+
       // A rebuilt machine has fresh Agent and CLI state but asks for the same Node name.
       // Ordinary approval must leave the original pairing usable.
       const rebuilt: Side = { name: 'rebuilt', node: sideA.node };
@@ -233,6 +261,7 @@ for (const kind of ['linux', 'macos'] as const) {
 
       const replacement = await approve(rebuilt.node, replacementCode, ['--replace']);
       expect(replacement.code).toBe(0);
+      expect(replacement.stderr).toContain('Kept what these procedures did on node-a: update.');
       expect(await listed()).toMatchObject({ pendingRequest: false, state: 'paired' });
       const previous = await guest.run(`${sideEnv(sideA)} ./handspike state`);
       expect(previous.code).toBe(77);
@@ -248,17 +277,56 @@ for (const kind of ['linux', 'macos'] as const) {
       await untilListed('ready');
       expect((await guest.run(`${sideEnv(rebuilt)} ./handspike state`)).code).toBe(0);
 
+      // The earlier machine's down never runs on this one: nothing starts until the operator says which
+      // machine it is, and a new one has nothing to roll back.
+      expect((await guest.run('echo own > home-rebuilt/service-data')).code).toBe(0);
+      const undecided = await digestOf('--rollback');
+      const rollback = await procedure('rollback', 'update', '--digest', undecided);
+      expect(rollback.code, rollback.stderr).toBe(75);
+      expect(rollback.stderr).toContain('--machine node-a=same or --machine node-a=new');
+      const onNew = ['plan', 'update', '--rollback', '--machine', 'node-a=new', '--fleet', fleet];
+      const nothing = await procedure(...onNew);
+      expect(nothing.code, nothing.stderr).toBe(65);
+      expect(nothing.stderr).toContain('nothing to roll back');
+      expect((await guest.run('cat home-rebuilt/service-data')).stdout).toBe('own\n');
+
+      // An apply made while the Agent is away is owed to this pairing, and ends with it.
+      expect(await replacementAgent.stop()).toBe(143);
+      mkdirSync(join(fleet, 'layers', 'base', 'files'), { recursive: true });
+      writeFileSync(join(fleet, 'layers', 'base', 'files', 'owed.txt'), 'owed\n');
+      const apply = async () => hubCommand(['node', 'apply', 'node-a', '--yes']);
+      const missed = await apply();
+      expect(missed.code, missed.stderr).toBe(75);
+      expect(await listed()).toMatchObject({ behind: true });
+      const next: Side = { name: 'next', node: sideA.node };
+      const nextCode = await pendingCode(next);
+      const again = await approve(next.node, nextCode, ['--replace']);
+      expect(again.code, again.stderr).toBe(0);
+      expect(again.stderr).toContain('node-a is no longer behind.');
+      expect((await guest.run(pairArgs(next, ' --no-wait'))).code).toBe(0);
+      const nextAgent = startAgent(next);
+      await untilListed('ready');
+      // Two more check-ins, each of which would have caught a behind Node up.
+      const readyAt = await latestReportAt();
+      await expect
+        .poll(latestReportAt, { interval: 500, timeout: 60_000 })
+        .toBeGreaterThan(readyAt + 10_000);
+      expect((await guest.run('test -e home-next/owed.txt')).code).toBe(1);
+      const delivered = await apply();
+      expect(delivered.code, delivered.stderr).toBe(0);
+      expect((await guest.run('cat home-next/owed.txt')).stdout).toBe('owed\n');
+
       // Revocation refuses the Node's credentials at once, and closes its connection by the next
       // check. An expired pairing request is left to the in-process round trip, which can move the
       // Hub's clock (apps/agent/src/actions/pair-round-trip.test.ts).
       expect((await hubCommand(['node', 'revoke', 'node-a'])).code).toBe(0);
       expect(await listed()).toMatchObject({ state: 'revoked' });
-      const revokedState = await guest.run(`${sideEnv(rebuilt)} ./handspike state`);
+      const revokedState = await guest.run(`${sideEnv(next)} ./handspike state`);
       expect(revokedState.code).not.toBe(0);
       await expect
         .poll(() => connections().at(-1)?.closed, { interval: 200, timeout: nextCheckMs })
         .toBe(1);
-      expect(await replacementAgent.stop()).toBe(143);
+      expect(await nextAgent.stop()).toBe(143);
     },
     20 * minute,
   );

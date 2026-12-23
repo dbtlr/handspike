@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 
+import { unauthenticated } from '@handspike/api/credential.js';
 import { runIdentitySchema } from '@handspike/api/identity.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { readBody } from '@handspike/api/read-body.js';
@@ -70,8 +71,12 @@ export type RequestSettings = {
 export type RequestHandlers = {
   /** `POST /api/v1/plan`, with the request's body as text. */
   readonly plan: (node: NodeIdentity, body: string) => Promise<Response>;
-  /** `POST /api/v1/apply`, with the request's body as text. */
-  readonly apply: (node: NodeIdentity, body: string) => Promise<Response>;
+  /**
+   * `POST /api/v1/apply`, with the request's body as text. `accepted` says whether the Hub still
+   * accepts the credential the request carried. Once it does not, the apply pushes and records
+   * nothing, and answers 401.
+   */
+  readonly apply: (node: NodeIdentity, body: string, accepted: () => boolean) => Promise<Response>;
   /** `GET /api/v1/runs/<run>`, with the path's run as it was sent. */
   readonly run: (node: NodeIdentity, run: string) => Response;
   /** `GET /api/v1/state`. */
@@ -82,7 +87,9 @@ export type RequestHandlers = {
  * The plan and the apply as the Hub's own `node apply` asks them over the serving Hub's local socket,
  * for the Node the command names: each as the CLI's request of that Node, without the grant check.
  */
-export type OperatorRequests = Pick<RequestHandlers, 'plan' | 'apply'>;
+export type OperatorRequests = Pick<RequestHandlers, 'plan'> & {
+  readonly apply: (node: NodeIdentity, body: string) => Promise<Response>;
+};
 
 /** The requests, and the wait for the applies in flight that the Hub does before it stops. */
 export type ServedRequests = RequestHandlers & {
@@ -194,8 +201,13 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       : planned;
   };
 
-  // `granted` is false for the operator's apply, which no grant limits.
-  const apply = async (node: NodeIdentity, text: string, granted: boolean): Promise<Response> => {
+  // `accepted` is absent for the operator's apply, which no credential carries and no grant limits.
+  const apply = async (
+    node: NodeIdentity,
+    text: string,
+    accepted?: () => boolean,
+  ): Promise<Response> => {
+    const granted = accepted !== undefined;
     if (stopped) {
       return stopping();
     }
@@ -226,6 +238,10 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       sudo: sudoPassword !== undefined,
     };
     const planned = await planFor(node, checkout, request);
+    // The plan took a while, and what follows can mark the Node behind without a push.
+    if (accepted?.() === false) {
+      return unauthenticated();
+    }
     if (planned.kind === 'refused') {
       return Response.json({
         behind: behindOf(node),
@@ -260,8 +276,9 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       return stopping();
     }
     const context: ApplyContext = {
-      // Asked again just before the push: `stop` may come while the Hub withdraws an unanswered run.
-      admit: () => !stopped,
+      // Asked again just before the push: `stop`, or the end of the pairing, may come while the Hub
+      // withdraws an unanswered run.
+      admit: () => !stopped && accepted?.() !== false,
       approveNetwork: body.value.approveNetwork,
       checkout,
       database,
@@ -273,6 +290,9 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
       ...(settings.formulas === undefined ? {} : { formulas: settings.formulas }),
     };
     const result = await applyPlan(context, plan, sudoPassword);
+    if (result.kind !== 'pushed' && accepted?.() === false) {
+      return unauthenticated();
+    }
     const behind = behindOf(node);
     if (result.kind === 'not-pushed' && result.refusal.kind === 'state-moved') {
       // A report landed after the digest check, so the plan compared is no longer the Node's: the
@@ -372,10 +392,10 @@ export function requestHandlers(settings: RequestSettings): ServedRequests {
   };
 
   return {
-    apply: async (node, text) => tracked(apply(node, text, true)),
+    apply: async (node, text, accepted) => tracked(apply(node, text, accepted)),
 
     operator: {
-      apply: async (node, text) => tracked(apply(node, text, false)),
+      apply: async (node, text) => tracked(apply(node, text)),
       plan: async (node, text) => plan(node, text, true),
     },
 

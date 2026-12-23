@@ -189,6 +189,14 @@ versions or candidate gives `hold-changed`. Repeated observations add nothing.
 `cleared` names the previous reason. A clearance alone does not mean an upgrade
 succeeded. Reading a plan and checking for local drift add no activity.
 
+## Follow a change of pairing
+
+When a Node is paired again or revoked, the Hub records one entry under the
+subject `pairing` with source `operator`. Its event is `replaced` or `revoked`.
+Its reason says [what the Hub set aside](pairing.md#what-a-new-pairing-or-a-revocation-sets-aside):
+the runs it stopped waiting for, by name, and each procedure it stopped or
+kept. A first pairing has no entry.
+
 ## Coverage and recovery
 
 The Hub starts the audit when it upgrades its database. It preserves earlier

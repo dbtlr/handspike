@@ -124,7 +124,8 @@ type Ended = { readonly behind: readonly NodeIdentity[]; readonly procedures: re
 // The copy may say that a procedure still runs which went on, or ended, after the copy was made. To
 // go on from it could run an action a second time under one approval. It may also say that a Node is
 // owed work the Hub has delivered since, and catch-up for that Node could send it an edit that no one
-// applied. So the Hub goes on with neither.
+// applied. So the Hub goes on with neither. An Agent that is still at work on a run of the copy starts no
+// more of it, and one that ended it since says so again.
 function endRestoredWork(database: Database, at: string): Ended {
   const store = procedureStore(database);
   const procedures = store.running().map((run) => {

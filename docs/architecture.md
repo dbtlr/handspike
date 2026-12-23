@@ -47,9 +47,11 @@ catch-up follows it and writes over a later edit.
 
 A run can leave work that may still go on, such as a script that outlived the
 Agent. Its outcome is unknown, and the Hub starts no catch-up for the Node until
-an operator applies again. A stage that the Node missed is no such apply. A cut-off
-file, link, setting or step move holds nothing, so catch-up looks at it and
-finishes it.
+an operator applies again, also when that apply finds nothing to send. When a
+procedure's run left it, a later run or rollback of the same procedure on that Node
+ends it too. Nothing else does: not a report, a missed stage, another procedure or
+a new pairing. A cut-off file, link, setting or step move holds nothing, so
+catch-up looks at it and finishes it.
 [Unknown outcomes](../apps/hub/src/apply/finisher.test.ts)
 
 On a later report the Hub plans again from the current folder and fresh
@@ -118,6 +120,18 @@ other Nodes, and only the operator on the Hub starts a procedure. A new way
 to ask for work must preserve those distinctions.
 [Request checks](../apps/handspike/src/hub/requests.test.ts)
 
+What a pairing authorized ends with it. When a Node is paired again or revoked,
+the Hub settles its open runs, stops the procedures that have it among their
+Nodes, and sends nothing that it was owed until an operator applies. The other
+Nodes of a procedure stopped so finish the step at work and start no other, and
+catch up on a last stage that was released. The Hub replaces no program over
+an SSH route on a machine that does not prove the current pairing. A request is checked
+again after its body arrives and as it takes effect. A new pairing can be a new
+machine or the same one with new credentials, and the Hub cannot tell which. It
+keeps what a procedure did there, and only the operator says whether a rerun or
+a rollback still applies.
+[Ended pairings with a Node](../apps/agent/src/runs/pairing-end-round-trip.test.ts) · [Requests in flight](../apps/hub/src/requests/held-requests.test.ts) · [Which machine it is](../apps/hub/src/procedures/machines.test.ts)
+
 The Agent works as the managed account. Discovering a need for sudo grants
 no permission to use it, and neither the Hub nor the Agent ever changes the
 managed account's sudo rules.
@@ -160,7 +174,7 @@ verify the result, with the same meaning for paths and operations locally
 and over SSH. A check that cannot run leaves the outcome unknown. So does a
 program that may still run past its time limit. After one in a pushed run, the
 rest of that run is skipped, and the Hub starts no catch-up until an operator
-applies again. The Agent's own work goes on under its own permission: scheduled
+applies again, or runs or rolls back the procedure that left it. The Agent's own work goes on under its own permission: scheduled
 upgrades, installed jobs and drift checks, which change nothing. An upgrade whose
 own outcome is unknown waits for an operator's apply. It does not hold the Hub's
 catch-up.

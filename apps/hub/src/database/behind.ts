@@ -57,8 +57,11 @@ export type BehindStore = {
    * of the Node is in progress.
    */
   clear: (node: NodeIdentity, plannedAt: string) => 'cleared' | 'kept';
-  /** Ends every mark, as a confirmed restore does, and names the Nodes that had one. */
-  forget: () => readonly NodeIdentity[];
+  /**
+   * Ends every mark, as a confirmed restore does, or the one of `node`, as the end of its pairing
+   * does, and names the Nodes that had one.
+   */
+  forget: (node?: NodeIdentity) => readonly NodeIdentity[];
   get: (node: NodeIdentity) => BehindRecord | undefined;
   /** Whether an apply owes `node` one of `staged`, the operations that wait for a stage now. */
   owes: (node: NodeIdentity, staged: readonly string[]) => boolean;
@@ -103,7 +106,9 @@ export function behindStore(database: Database): BehindStore {
   );
   const find = database.query<BehindRow, [string]>('SELECT * FROM node_behind WHERE node = ?');
   const remove = database.query('DELETE FROM node_behind WHERE node = ?');
-  const forget = database.query<{ node: string }, []>('DELETE FROM node_behind RETURNING node');
+  const forget = database.query<{ node: string }, [string | null]>(
+    'DELETE FROM node_behind WHERE ?1 IS NULL OR node = ?1 RETURNING node',
+  );
 
   // What the run of the mark completed is delivered, whatever an edit made of its declaration since.
   const owedOf = ({ owed, reason, run }: BehindRow): readonly string[] | undefined => {
@@ -135,9 +140,9 @@ export function behindStore(database: Database): BehindStore {
       assertInstant('plannedAt', plannedAt);
       return recordRaising(database, () => clear(node, plannedAt));
     },
-    forget: () =>
+    forget: (node) =>
       forget
-        .all()
+        .all(node ?? null)
         .map((row) => nodeIdentitySchema.parse(row.node))
         .toSorted(),
     get: (node) => {

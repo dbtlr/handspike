@@ -140,6 +140,8 @@ Hub can lack that record in these cases:
 
 - You restored the Hub's database from a copy made before the network change.
 - You paired the Node with a new Hub during the hold.
+- You paired the Node again with the same Hub, which
+  [drops the hold of the earlier pairing](pairing.md#what-a-new-pairing-or-a-revocation-sets-aside).
 - The Agent had to start a new log just as the change began.
 
 The Hub takes up the hold from the Agent's next report. Recover it with the

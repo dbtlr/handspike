@@ -104,6 +104,7 @@ test('a procedure run is recorded with its stages, their Nodes and steps, before
     from: undefined,
     identity: run.identity,
     inputs: { version: '2.4.0' },
+    machines: [],
     onFailure: 'stop',
     onFailureGiven: false,
     order: [],
@@ -219,6 +220,27 @@ test('the Hub names a run it gave up on for the Node to end until the Node has',
   expect(store.givenUp(first)).toBe(true);
   reporter.report({ extra: [failed(first), ended(first)] });
   expect(toEnd(nodeA)).toEqual([]);
+});
+
+test('a stop gives up on every run of the procedure that has not ended', () => {
+  const start = () => {
+    const run = newRun();
+    store.record(run, at(1));
+    return run;
+  };
+  const [stopped, left] = [start(), start()];
+  const done = sent(stopped);
+  reporter.report({ extra: [accepted(done), failed(done), ended(done)] });
+  const working1 = sent(stopped);
+  reporter.report({ extra: [accepted(working1), working(working1)] });
+  const unanswered = sent(stopped);
+  runStore(database).recordUnanswered(unanswered, at(2));
+  const pending = sent(stopped);
+  const other = sent(left);
+  store.stop(stopped.identity, 'x', at(3));
+  expect(runsToEnd(database)(nodeA)).toEqual([working1, unanswered, pending]);
+  expect(store.givenUp(done)).toBe(false);
+  expect(store.givenUp(other)).toBe(false);
 });
 
 test('the Hub gives up on no run that has ended', () => {

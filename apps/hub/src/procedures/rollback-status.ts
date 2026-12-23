@@ -86,6 +86,7 @@ function leftStatus(left: RecordedLeft, node: NodeIdentity): DownStatus[] {
     return [];
   }
   const reasons: Readonly<Record<typeof left.why, string>> = {
+    'new-machine': `${node} is a new machine since`,
     'no-down': 'it declares no down',
     'node-undeclared': `the Fleet configuration no longer declares ${node}`,
     'step-undeclared': 'the procedure no longer declares it',
@@ -185,6 +186,7 @@ const nodeWords: Readonly<Record<StageStatus['nodes'][number]['outcome'], string
   delivered: 'delivered, not rolled back',
   failed: 'did not complete',
   'left-in-place': 'left in place',
+  missed: 'missed the stage',
   'not-started': 'not started',
   running: 'rolling back',
   skipped: 'skipped',

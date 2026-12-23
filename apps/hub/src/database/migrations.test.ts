@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { join } from 'node:path';
 
-import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
 import { migrate, userVersion } from '@handspike/service/migrations.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
@@ -15,6 +15,7 @@ import { migrations } from './migrations.js';
 import { networkHold } from './network-hold.js';
 import { openDatabase } from './open.js';
 import { newProcedureRunIdentity, procedureStore } from './procedures.js';
+import { runStore } from './runs.js';
 import { stateShiftLog } from './stores.js';
 
 let directory = '';
@@ -38,7 +39,7 @@ test('each migration number equals its position', () => {
 test('a fresh database migrates to the latest version', () => {
   expect(migrate(database, migrations)).toEqual([
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-    27,
+    27, 28,
   ]);
   expect(userVersion(database)).toBe(migrations.length);
   const tables = database
@@ -107,7 +108,7 @@ function databaseWithRowsAtMigration2(): void {
 test('migration 3 keeps every entry, without a digest, and records each log as heard before reports', () => {
   databaseWithRowsAtMigration2();
   expect(migrate(database, migrations)).toEqual([
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
   ]);
   expect(
     database.query('SELECT node, log, sequence, digest FROM state_shift ORDER BY arrival').all(),
@@ -182,7 +183,7 @@ test('migration 6 adds the Node facts to a report row held before it, as NULL', 
      VALUES ('node-a', '2026-12-01T12:00:00.000Z', 'i', '0.1.0', 900, '[]', '[]')`,
   );
   expect(migrate(database, migrations)).toEqual([
-    6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
   ]);
   expect(database.query('SELECT home, platform FROM node_report').all()).toEqual([
     { home: null, platform: null },
@@ -277,7 +278,9 @@ function databaseWithABundlePairingAtMigration15(): void {
 
 test('migration 16 ends every pairing a bundle made, keeping each Node, its history, and the trust count', () => {
   databaseWithABundlePairingAtMigration15();
-  expect(migrate(database, migrations)).toEqual([16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
+  expect(migrate(database, migrations)).toEqual([
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+  ]);
   expect(database.query('SELECT * FROM credential').all()).toEqual([]);
   expect(database.query('SELECT name FROM store_entry ORDER BY name').all()).toEqual([
     { name: 'tls-anchor' },
@@ -312,7 +315,7 @@ function databaseWithNodesAtMigration16(): void {
 
 test('migration 17 drops the Agent address of every Node, keeping every row and every other column', () => {
   databaseWithNodesAtMigration16();
-  expect(migrate(database, migrations)).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
+  expect(migrate(database, migrations)).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]);
   expect(
     database
       .query<{ name: string }, []>("SELECT name FROM pragma_table_info('node')")
@@ -340,7 +343,7 @@ test('the Hub opens a database that held Agent addresses, and reads each Node', 
   database.close();
   const opened = openDatabase(join(directory, 'hub.db'));
   try {
-    expect(userVersion(opened)).toBe(27);
+    expect(userVersion(opened)).toBe(28);
     expect(nodeCredentials(opened).node(nodeIdentitySchema.parse('node-a'))).toMatchObject({
       pairedAt: t(0),
       revokedAt: undefined,
@@ -387,7 +390,7 @@ test('migration 18 preserves a reported log and resumes from its digest without 
   database.run('ALTER TABLE run_operation DROP COLUMN apply_started');
   const previous = stateShiftLog(database).list(node);
   expect(previous.length).toBeGreaterThan(0);
-  expect(migrate(database, migrations)).toEqual([18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
+  expect(migrate(database, migrations)).toEqual([18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]);
   expect(stateShiftLog(database).list(node)).toEqual(previous);
   expect(readActivity(database, node)).toEqual([]);
   const { answer } = reporter.report({
@@ -430,7 +433,7 @@ test('migration 19 keeps audit positions and appends job evidence after existing
     [node, t(0), t(0)],
   );
   const prior = readActivity(database, node);
-  expect(migrate(database, migrations)).toEqual([19, 20, 21, 22, 23, 24, 25, 26, 27]);
+  expect(migrate(database, migrations)).toEqual([19, 20, 21, 22, 23, 24, 25, 26, 27, 28]);
   const reporter = nodeReporter(database, node);
   reporter.report({
     extra: [
@@ -522,4 +525,54 @@ test('migration 27 keeps a network hold, and takes one whose run the Hub does no
   migrate(database, migrations);
   expect(networkHold(database, nodeIdentitySchema.parse('node-a'))).toEqual(before);
   database.run(insert, ['node-b', 'unknown']);
+});
+
+test('an unknown outcome from before migration 26 still holds, until an operator applies', () => {
+  migrate(database, migrations.slice(0, 25));
+  const run = newRunIdentity();
+  database.run("INSERT INTO node (identity, paired_at) VALUES ('node-a', ?)", [t(0)]);
+  database.run(
+    `INSERT INTO run (identity, node, log, outcome, recorded_at, recorded, settled_at, ended_at,
+       accepted_log, accepted_sequence, accepted_digest)
+     VALUES (?1, 'node-a', 'log', 'accepted', ?2, 1, ?2, ?3, 'log', 1, ?4)`,
+    [run, t(1), t(2), 'd'.repeat(64)],
+  );
+  database.run(
+    `INSERT INTO run_operation (run, position, operation, formula, formula_version, requires,
+       attended, barrier, status, detail, outcome_unknown, status_at)
+     VALUES (?, 0, 'scripts.step:setup', 'scripts.step', 2, '[]', 0, 0, 'failed', 'cut off', 1, ?)`,
+    [run, t(2)],
+  );
+  migrate(database, migrations);
+  const runs = runStore(database);
+  const node = nodeIdentitySchema.parse('node-a');
+  expect(runs.unknownOutcome(node)).toMatchObject({ operation: 'scripts.step:setup', run });
+  runs.settleUnknown(node, t(3));
+  expect(runs.unknownOutcome(node)).toBeUndefined();
+});
+
+test('migration 28 marks each run whose pairing ended, by the times the Hub recorded', () => {
+  migrate(database, migrations.slice(0, 27));
+  const insert = 'INSERT INTO node (identity, paired_at, revoked_at) VALUES (?, ?, ?)';
+  database.run(insert, ['node-a', t(5), null]);
+  database.run(insert, ['node-b', t(0), t(7)]);
+  for (const [index, [node, at]] of [
+    ['node-a', t(1)],
+    ['node-a', t(6)],
+    ['node-b', t(1)],
+  ].entries()) {
+    database.run(
+      `INSERT INTO run (identity, node, log, outcome, recorded_at, recorded)
+       VALUES (?, ?, 'log', 'pending', ?, ?)`,
+      [`run-${index}`, node!, at!, index + 1],
+    );
+  }
+  migrate(database, migrations);
+  expect(
+    database.query('SELECT identity, pairing_ended_at FROM run ORDER BY recorded').all(),
+  ).toEqual([
+    { identity: 'run-0', pairing_ended_at: t(5) },
+    { identity: 'run-1', pairing_ended_at: null },
+    { identity: 'run-2', pairing_ended_at: t(7) },
+  ]);
 });

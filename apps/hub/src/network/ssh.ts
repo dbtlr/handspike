@@ -1,7 +1,9 @@
+import type { Database } from 'bun:sqlite';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { access, stat, constants } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
+import type { NodeIdentity } from '@handspike/api/identity.js';
 import { pairingProof } from '@handspike/engine/formulas/adoption/pairing.js';
 
 import { verifyAdministrator } from '../access/administrator.js';
@@ -10,6 +12,7 @@ import { agentPaths } from '../adoption/adopt.js';
 import { accessRoute } from '../database/access-routes.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { sshRoutes } from '../database/ssh-routes.js';
+import type { SshConnection } from '../ssh/connection.js';
 import { knownHostsName, pinnedKeys, readKnownHosts } from '../ssh/known-hosts.js';
 import type { CheckSsh } from './recovery.js';
 
@@ -29,6 +32,23 @@ export async function localIdentity(cwd: string, given: string | undefined) {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Whether the machine that `connection` reaches holds the pairing the Hub has for `node` now, in the
+ * state folder of the Agent of `account`. An SSH route can lead to a machine that was replaced.
+ */
+export async function provesPairing(
+  database: Database,
+  node: NodeIdentity,
+  connection: SshConnection,
+  account: string,
+): Promise<boolean> {
+  const managed = await connection.executor(connection.copy === 'login' ? 'login' : { account });
+  const challenge = randomBytes(32).toString('hex');
+  const proof = await managed.pairingProof?.(agentPaths(managed).state, challenge);
+  const current = nodeCredentials(database).pairingHashes(node);
+  return current !== undefined && proof === pairingProof(challenge, node, current);
 }
 
 /** A new OpenSSH master, checked against the approved pins and this pairing. */
@@ -55,13 +75,12 @@ export function recoveryLogin(context: Omit<AdministratorContext, 'keyFile' | 's
       throw new Error('Missing adopted host keys.');
     }
     // Never create a key or a first-contact pin during recovery.
-    const login = account === managedAccount;
     const connection = await context.connect(
       { hostKeys, identity: address, port },
       { account, keyFile: join(dirname(knownHostsFile), 'id_ed25519') },
       {
         build: (target) => builds.present('agent', target),
-        copy: login ? 'login' : 'root',
+        copy: account === managedAccount ? 'login' : 'root',
         folder: join(connectionsFolder, randomUUID()),
         knownHostsFile,
         signal,
@@ -69,11 +88,7 @@ export function recoveryLogin(context: Omit<AdministratorContext, 'keyFile' | 's
       },
     );
     try {
-      const managed = await connection.executor(login ? 'login' : { account: managedAccount });
-      const challenge = randomBytes(32).toString('hex');
-      const proof = await managed.pairingProof?.(agentPaths(managed).state, challenge);
-      const current = nodeCredentials(database).pairingHashes(node);
-      if (!current || proof !== pairingProof(challenge, node, current)) {
+      if (!(await provesPairing(database, node, connection, managedAccount))) {
         throw new Error('The adopted account did not prove the current pairing.');
       }
     } finally {

@@ -1,4 +1,5 @@
 import type { CallName, Exchange } from '@handspike/api/connection.js';
+import type { CredentialHash } from '@handspike/api/credential.js';
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import type { AgentCalls } from '@handspike/service/hub-connections.js';
 
@@ -13,6 +14,8 @@ export type SentCall = {
   readonly body: unknown;
   readonly timeoutMs: number;
   readonly closeOnNoAnswer: boolean;
+  /** The pairing the call was limited to, when it was. */
+  readonly pairing?: CredentialHash;
 };
 
 export type ScriptedCalls = AgentCalls & {
@@ -59,6 +62,7 @@ export function scriptedCalls(script: {
         closeOnNoAnswer: options.closeOnNoAnswer === true,
         name,
         node,
+        ...(options.pairing !== undefined && { pairing: options.pairing }),
         timeoutMs: options.timeoutMs,
       };
       sent.push(call);

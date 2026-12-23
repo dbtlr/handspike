@@ -552,7 +552,7 @@ test('stop waits for an apply in flight, so its push records its outcome before 
   const agent = Promise.withResolvers<void>();
   agentAnswers = agent.promise;
   const handlers = handlersFor(checkoutWith(['apply']));
-  const applying = handlers.apply(nodeA, '{}');
+  const applying = handlers.apply(nodeA, '{}', () => true);
   await expect.poll(() => pushes).toBe(1);
   const stopping = handlers.stop();
   const early = await Promise.race([stopping, Bun.sleep(20).then(() => 'waiting')]);
@@ -570,7 +570,7 @@ test('stop waits for an apply in flight, so its push records its outcome before 
 test('stop waits for an apply in flight only for its bound', async () => {
   agentAnswers = Promise.withResolvers<void>().promise;
   const handlers = handlersFor(checkoutWith(['apply']));
-  void handlers.apply(nodeA, '{}');
+  void handlers.apply(nodeA, '{}', () => true);
   await expect.poll(() => pushes).toBe(1);
   await handlers.stop();
   expect(
@@ -583,7 +583,7 @@ test('stop waits for an apply in flight only for its bound', async () => {
 test('an apply that reaches the push after stop pushes nothing, records nothing, and answers 503 stopping', async () => {
   const handlers = handlersFor(checkoutWith(['apply']));
   // The apply is still reading the checkout when the Hub starts to stop.
-  const applying = handlers.apply(nodeA, '{}');
+  const applying = handlers.apply(nodeA, '{}', () => true);
   await handlers.stop();
   const response = await applying;
   expect(response.status).toBe(503);
@@ -614,7 +614,7 @@ test('an apply that waits on a withdrawal when stop is called pushes nothing, re
   const agent = Promise.withResolvers<void>();
   withdrawalAnswers = agent.promise;
   const handlers = handlersFor(checkoutWith(['apply']));
-  const applying = handlers.apply(nodeA, '{}');
+  const applying = handlers.apply(nodeA, '{}', () => true);
   await expect.poll(() => withdrawals).toBe(1);
   const stopping = handlers.stop();
   agent.resolve();
@@ -633,7 +633,7 @@ test('an apply that waits on a withdrawal when stop is called pushes nothing, re
 test('an apply handed in after stop pushes nothing and answers 503 stopping', async () => {
   const handlers = handlersFor(checkoutWith(['apply']));
   await handlers.stop();
-  const response = await handlers.apply(nodeA, '{}');
+  const response = await handlers.apply(nodeA, '{}', () => true);
   expect(response.status).toBe(503);
   expect(await response.text()).toBe('{"code":"stopping"}');
   expect(pushes).toBe(0);

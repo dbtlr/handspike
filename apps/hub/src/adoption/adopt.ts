@@ -24,6 +24,7 @@ import { hubRunStore } from '../database/hub-runs.js';
 import type { HubLogin, HubOperation, HubRunRecord } from '../database/hub-runs.js';
 import { adoptionBlock } from '../database/network-hold.js';
 import { pairingRequests } from '../database/pairing-requests.js';
+import type { SetAside } from '../database/set-aside.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
 import type { InspectionResult, SshAccount, SshConnect, SshConnection } from '../ssh/connection.js';
@@ -176,7 +177,7 @@ export async function adopt(
       routes.record(declaration.node, route, context.now());
     }
   });
-  const activation = { startsAtNextLogin: false };
+  const activation: Activation = { setAside: undefined, startsAtNextLogin: false };
   const steps = adoptionSteps(context, declaration, address, logins, activation);
   try {
     const record = await carryOutHubRun(
@@ -194,6 +195,7 @@ export async function adopt(
     return {
       ...record,
       inspection: logins.inspection(),
+      setAside: activation.setAside,
       startsAtNextLogin: activation.startsAtNextLogin,
     };
   } finally {
@@ -215,7 +217,12 @@ export const hubLoginAccount = (declaration: Pick<Declaration, 'account' | 'serv
 export type AdoptionRecord = HubRunRecord & {
   readonly inspection: InspectionResult;
   readonly startsAtNextLogin: boolean;
+  /** What the Hub set aside of the Node's earlier pairing, when this run paired it again. */
+  readonly setAside: SetAside | undefined;
 };
+
+/** What an adoption learns while it runs, for its record. */
+type Activation = { setAside: SetAside | undefined; startsAtNextLogin: boolean };
 
 /**
  * The folder of the adoption locks, beside the Hub's database: one per Node, `<node>.lock`, and one
@@ -392,7 +399,7 @@ function adoptionSteps(
   declaration: Declaration,
   address: string,
   logins: Logins,
-  activation: { startsAtNextLogin: boolean },
+  activation: Activation,
 ): HubRunStep[] {
   const managed = { account: declaration.account };
   const server = declaration.serverPattern;
@@ -536,7 +543,7 @@ function adoptionSteps(
         const hashes =
           held.kind === 'current'
             ? held.hashes
-            : await pairThroughExchange(context, executor, asked);
+            : await pairThroughExchange(context, executor, asked, activation);
         return {
           ...asked,
           agentCredentialSha256: hashes.agentCredentialSha256,
@@ -772,6 +779,7 @@ async function pairThroughExchange(
   context: AdoptionContext,
   executor: Executor,
   asked: Pick<PairingInputs, 'agent' | 'state' | 'hubOrigin'> & { readonly node: NodeIdentity },
+  activation: Activation,
 ): Promise<PairingHashes> {
   const answer = await askToPair(executor, asked);
   if (answer.kind === 'failed') {
@@ -799,6 +807,7 @@ async function pairThroughExchange(
         `The Hub did not approve the pairing request of ${asked.node}: the approval ended as ${approved.outcome}.`,
       );
     }
+    activation.setAside = approved.setAside;
   }
   const hashes = nodeCredentials(context.database).pairingHashes(asked.node);
   if (hashes === undefined) {

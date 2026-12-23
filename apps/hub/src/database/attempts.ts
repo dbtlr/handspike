@@ -11,6 +11,7 @@ import {
 import { z } from 'zod';
 
 import { hubStore } from '../store/store.js';
+import { pairingOf } from './pairing.js';
 
 // The attempts of a procedure: the runs and rollbacks from a first start until the procedure
 // completes or is rolled back. What an attempt left in place is read from its recorded runs on every
@@ -28,8 +29,30 @@ export type StepOnNode = {
   readonly step: string;
 };
 
+/** Whether a Node paired again after an attempt worked on it is the same machine, or a new one. */
+export const machineChoiceSchema = z.enum(['same', 'new']);
+export type MachineChoice = z.infer<typeof machineChoiceSchema>;
+
+/**
+ * What the operator said of a Node in the approval of a run or a rollback. `pairing` is the one it had
+ * then, the hash of its Agent's credential, or null while it was revoked.
+ */
+export const recordedMachines = z.array(
+  z.object({
+    machine: machineChoiceSchema,
+    node: nodeIdentitySchema,
+    pairing: z.string().nullable(),
+  }),
+);
+export type RecordedMachine = z.infer<typeof recordedMachines>[number];
+
 /** A step whose apply a run of the attempt started on a Node, and that no down has taken back. */
 export type StepInPlace = StepOnNode & {
+  /**
+   * Set when the pairing that the work was done under has ended, and the operator has not said since
+   * that the Node is the same machine.
+   */
+  readonly earlierPairing?: true;
   /** What the Hub does not know the outcome of: the step's apply, or a down of it that may have run. */
   readonly unknown?: 'apply' | 'down';
 };
@@ -82,6 +105,8 @@ export function latestAttempt(
 }
 
 type OperationRow = {
+  procedure_run: string;
+  earlier_pairing: number;
   kind: 'run' | 'rollback';
   procedure: string;
   stage: string;
@@ -96,7 +121,7 @@ type OperationRow = {
  * The work in place after one more run of a step's apply, or `undefined` for none. An operation that
  * works or was cut short may have started its apply, so it counts, with its outcome unknown.
  */
-function afterApply(before: StepInPlace | undefined, at: StepOnNode, row: OperationRow) {
+function afterApply(before: StepInPlace | undefined, at: StepInPlace, row: OperationRow) {
   if (row.status === 'working' || row.outcome_unknown === 1) {
     return { ...at, unknown: 'apply' as const };
   }
@@ -107,7 +132,7 @@ function afterApply(before: StepInPlace | undefined, at: StepOnNode, row: Operat
   return row.status === 'completed' && before !== undefined ? at : before;
 }
 
-function afterDown(before: StepInPlace | undefined, at: StepOnNode, row: OperationRow) {
+function afterDown(before: StepInPlace | undefined, at: StepInPlace, row: OperationRow) {
   if (before === undefined || row.status === 'completed') {
     return undefined;
   }
@@ -118,16 +143,39 @@ function afterDown(before: StepInPlace | undefined, at: StepOnNode, row: Operati
   return row.apply_started === 1 && before.unknown === 'down' ? at : before;
 }
 
-/** The steps whose work the attempt has in place now, by stage as its runs had them and by Node. */
-export function stepsInPlace(
-  database: Database,
-  attempt: ProcedureRunIdentity,
-): readonly StepInPlace[] {
+/** What an attempt left behind it: its work in place, and the Nodes that may be other machines now. */
+export type AttemptWork = {
+  /** The steps whose work it has in place now, by stage as its runs had them and by Node. */
+  readonly inPlace: readonly StepInPlace[];
+  /**
+   * The Nodes it worked on under a pairing that has ended, each until the operator says of the pairing
+   * it has now whether it is the same machine.
+   */
+  readonly pairedSince: ReadonlySet<NodeIdentity>;
+};
+
+/** What the attempt left behind it, read from its runs and rollbacks in the order they started. */
+export function attemptWork(database: Database, attempt: ProcedureRunIdentity): AttemptWork {
+  const starts = database
+    .query<{ identity: string; machines: string }, [string]>(
+      'SELECT identity, machines FROM procedure_run WHERE attempt = ? ORDER BY recorded',
+    )
+    .all(attempt);
+  const reached = Map.groupBy(
+    database
+      .query<{ node: string; pairing_ended: number; procedure_run: string }, [string]>(
+        `SELECT DISTINCT node, pairing_ended_at IS NOT NULL AS pairing_ended, procedure_run FROM run
+         JOIN procedure_run ON procedure_run.identity = run.procedure_run
+         WHERE attempt = ? AND outcome IN ('accepted', 'lost')`,
+      )
+      .all(attempt),
+    (row) => row.procedure_run,
+  );
   // Nothing tells whether a run recorded before attempts were started an apply.
   const rows = database
     .query<OperationRow, [string, string, string]>(
-      `SELECT kind, procedure, each.name AS stage, run.node, operation, status, apply_started,
-         outcome_unknown
+      `SELECT run.procedure_run, kind, procedure, each.name AS stage, run.node, operation, status,
+         apply_started, outcome_unknown, pairing_ended_at IS NOT NULL AS earlier_pairing
        FROM procedure_run
        JOIN procedure_stage AS each ON each.procedure_run = procedure_run.identity
        JOIN run ON run.procedure_run = each.procedure_run AND run.procedure_stage = each.stage
@@ -136,11 +184,32 @@ export function stepsInPlace(
        ORDER BY procedure_run.recorded, run.recorded, position`,
     )
     .all(attempt, procedureStep.name, procedureDown.name);
+  const byStart = Map.groupBy(rows, (row) => row.procedure_run);
   const inPlace = new Map<string, StepInPlace>();
-  for (const row of rows) {
+  const pairedSince = new Set<NodeIdentity>();
+  // A new machine has none of the work from before it was paired. The same one still has it all, which
+  // the operator says of one pairing: after the next, only the operator can tell again.
+  const decide = ({ machine, node, pairing }: RecordedMachine): void => {
+    const stands = pairing === (pairingOf(database, node) ?? null);
+    for (const [key, { earlierPairing, ...step }] of inPlace) {
+      if (step.node !== node || earlierPairing !== true) {
+        continue;
+      }
+      if (machine === 'new') {
+        inPlace.delete(key);
+      } else if (stands) {
+        inPlace.set(key, step);
+      }
+    }
+    if (machine === 'new' || stands) {
+      pairedSince.delete(node);
+    }
+  };
+  const fold = (row: OperationRow): void => {
     const { kind, procedure, stage } = row;
     const idOf = kind === 'run' ? procedureThing : procedureDownThing;
-    const at: StepOnNode = {
+    const at: StepInPlace = {
+      ...(row.earlier_pairing === 1 && { earlierPairing: true }),
       node: nodeIdentitySchema.parse(row.node),
       stage,
       step: row.operation.slice(idOf({ name: '', procedure, stage }).length),
@@ -153,9 +222,28 @@ export function stepsInPlace(
     } else {
       inPlace.set(key, after);
     }
+  };
+  for (const { identity, machines } of starts) {
+    for (const said of recordedMachines.parse(JSON.parse(machines))) {
+      decide(said);
+    }
+    for (const { node, pairing_ended: ended } of reached.get(identity) ?? []) {
+      if (ended === 1) {
+        pairedSince.add(nodeIdentitySchema.parse(node));
+      }
+    }
+    for (const row of byStart.get(identity) ?? []) {
+      fold(row);
+    }
   }
-  return [...inPlace.values()];
+  return { inPlace: [...inPlace.values()], pairedSince };
 }
+
+/** The steps whose work the attempt has in place now. */
+export const stepsInPlace = (
+  database: Database,
+  attempt: ProcedureRunIdentity,
+): readonly StepInPlace[] => attemptWork(database, attempt).inPlace;
 
 /** The rollout stages that runs of the attempt released, each with the Nodes the last one selected. */
 export function stagesReleased(
@@ -206,6 +294,25 @@ function rolledBack(database: Database, { attempt, identity, kind, state }: Late
     ),
   );
 }
+
+/** The procedures whose latest attempt has work in place on `node`, which a rollback could reach. */
+export const proceduresInPlace = (database: Database, node: NodeIdentity): readonly string[] =>
+  database
+    .query<{ procedure: string }, [string]>(
+      `SELECT DISTINCT procedure FROM procedure_run
+       JOIN run ON run.procedure_run = procedure_run.identity
+       WHERE run.node = ? ORDER BY procedure`,
+    )
+    .all(node)
+    .flatMap(({ procedure }) => {
+      const latest = latestOf(database, procedure)!;
+      const held =
+        !rolledBack(database, latest) &&
+        stepsInPlace(database, procedureRunIdentitySchema.parse(latest.attempt)).some(
+          (step) => step.node === node,
+        );
+      return held ? [procedure] : [];
+    });
 
 /** Whether `rollback` ended its attempt: it completed, or late reports settled its last downs. */
 export function isRolledBack(database: Database, rollback: ProcedureRunIdentity): boolean {

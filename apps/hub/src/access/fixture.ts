@@ -108,7 +108,7 @@ export async function accessFixture() {
         close: async () => {
           world.closed += 1;
         },
-        copy: 'root',
+        copy: options.copy ?? 'root',
         executor: async (as) => {
           if (as === 'root') {
             return root;

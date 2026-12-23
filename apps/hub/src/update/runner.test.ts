@@ -7,6 +7,7 @@ import {
   attemptIdentitySchema,
   instanceIdentitySchema,
   logIdentitySchema,
+  newAttemptIdentity,
   newInstanceIdentity,
   newRunIdentity,
   nodeIdentitySchema,
@@ -23,6 +24,7 @@ import { pushLockFolder, takePushLock } from '../apply/push-lock.js';
 import { behindStore } from '../database/behind.js';
 import { nodeCredentials } from '../database/credentials.js';
 import { hubCredentials } from '../database/hub-credentials.js';
+import { nodeStates } from '../database/node-list.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 import { reportRecorder } from '../database/reports.js';
@@ -633,6 +635,100 @@ test('a Node revoked while step 1 runs gets no step 2', async () => {
   expect(outcome).toEqual({ kind: 'skipped', reason: 'not-paired' });
   expect(reinstalled).toEqual([]);
   expect(attemptsOf().map((each) => [each.step, each.ended?.outcome])).toEqual([[1, 'failed']]);
+});
+
+test('a Node paired again while step 1 runs is not held for what its earlier Agent did', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  route();
+  replyTo = (call) => (call.name === 'status' ? statusOk : accepted(call, ['agent', 'cli']));
+  let paired = false;
+  duringWait = () => {
+    if (!paired) {
+      paired = true;
+      pairForTest(database, nodeA, at(clock));
+    }
+  };
+  const run = runner({ reinstall: unreachedMachine, updateCallBoundMs: minutes(1) });
+  expect(await run.bring(nodeA, 'schedule')).toEqual({ kind: 'skipped', reason: 'paired-again' });
+  expect(updateStore(database).get(nodeA)).toBeUndefined();
+  expect(attemptsOf().map((each) => [each.step, each.ended?.outcome])).toEqual([[1, 'stopped']]);
+  // The steps start over, and the earlier Agent's accepted update says nothing of the one paired now.
+  open = false;
+  expect(await run.bring(nodeA, 'schedule')).toEqual({ kind: 'skipped', reason: 'not-reported' });
+  clock += 1000;
+  report({ agent: oldVersion, cli: oldVersion });
+  expect(await run.bring(nodeA, 'schedule')).toMatchObject({ kind: 'offline' });
+  expect(updateStore(database).get(nodeA)?.notBack).toBeUndefined();
+});
+
+test.each([
+  ['at the Hub’s version', { agent: hubVersion, cli: hubVersion }],
+  ['at an earlier version', { agent: oldVersion, cli: oldVersion }],
+])(
+  'a machine paired in place of one %s gets no step before its first report, and then the update call',
+  async (_what, before) => {
+    report(before);
+    route();
+    clock += minutes(1);
+    pairForTest(database, nodeA, at(clock));
+    clock += 1000;
+    // The new Agent connects before it has reported.
+    connectionVersion = oldVersion;
+    replyTo = (call) => (call.name === 'status' ? statusOk : accepted(call, ['agent', 'cli']));
+    const reinstalled: string[] = [];
+    const run = runner({
+      reinstall: async (node) => {
+        reinstalled.push(node);
+        return { kind: 'placed' };
+      },
+    });
+    const warnings: string[] = [];
+    const scheduler = updateScheduler({
+      calls: connections,
+      database,
+      runner: run,
+      version: hubVersion,
+      warn: (message) => warnings.push(message),
+    });
+    await scheduler.afterOpenForCalls(nodeA);
+    await scheduler.sweep();
+    expect(nodeStates(database, at(clock)).get(nodeA)?.state).toBe('paired');
+    expect(updateStore(database).get(nodeA)).toBeUndefined();
+
+    report({ agent: oldVersion, cli: oldVersion });
+    duringWait = () => {
+      const attempt = updateCalls()[0]?.manifest?.attempt;
+      if (attempt !== undefined) {
+        connectionVersion = undefined;
+        report({ agent: hubVersion, cli: hubVersion }, [attempt]);
+      }
+    };
+    expect(await run.bring(nodeA, 'report')).toEqual({ kind: 'current', step: 1 });
+    expect(updateCalls()).toHaveLength(1);
+    expect(updateStore(database).get(nodeA)?.state).toBe('current');
+    expect([reinstalled, warnings]).toEqual([[], []]);
+  },
+);
+
+test('a machine whose build target adoption read gets the steps before its first report', async () => {
+  updateStore(database).recordTarget(nodeA, 'linux-x64', 'ssh', at(0));
+  connectionVersion = oldVersion;
+  replyTo = () => refused('wrong_platform');
+  await runner().bring(nodeA, 'schedule');
+  expect(updateCalls()).toHaveLength(1);
+});
+
+test('a step that a stopped Hub left under way is forgotten with the pairing it was of', async () => {
+  report({ agent: oldVersion, cli: oldVersion });
+  updateStore(database).startStep(nodeA, hubVersion, 1, newAttemptIdentity(), 'schedule', at(1));
+  clock += minutes(1);
+  pairForTest(database, nodeA, at(clock));
+  expect(await runner().bring(nodeA, 'schedule')).toEqual({
+    kind: 'skipped',
+    reason: 'not-reported',
+  });
+  expect(updateStore(database).get(nodeA)).toBeUndefined();
+  expect(attemptsOf()[0]?.ended?.outcome).toBe('stopped');
 });
 
 test("the behind detail never says an Agent at the Hub's version is not at it", async () => {

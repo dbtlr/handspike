@@ -50,7 +50,7 @@ import { checkPackages } from './updates.js';
 // cannot be appended does: the run is left unended, and the next start ends it from the log. The kept state is the Node's, not the log's, so an operation that finishes
 // after a move aside still keeps it.
 //
-// When an answer ends a run, because the procedure it belongs to stopped while the Node was away, the
+// When an answer ends a run, because the procedure it belongs to stopped before the run ended, the
 // operation that is working finishes, and every one not started is logged as skipped.
 //
 // When the loop moves the log aside, the Agent lets the operation or program call that is working
@@ -148,7 +148,7 @@ type HeldRun = {
 
 /** The detail of an operation the Agent skips because the Hub ended its run. */
 export const endedByHubDetail =
-  'The procedure stopped while the Node was away, so the Agent did not start this step.';
+  'The procedure stopped before this step started, so the Agent did not start it.';
 
 // Thrown from the runner's hooks to stop a run without logging anything more about it.
 class RunStoppedError extends Error {

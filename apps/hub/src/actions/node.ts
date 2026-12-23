@@ -8,9 +8,11 @@ import type { nodeRefuseCommand } from '../commands/node-refuse.js';
 import type { nodeRequestsCommand } from '../commands/node-requests.js';
 import type { nodeRevokeCommand } from '../commands/node-revoke.js';
 import { nodeCredentials } from '../database/credentials.js';
+import type { RevokeOutcome } from '../database/credentials.js';
 import { openExistingDatabase } from '../database/open.js';
 import { pairingRequests } from '../database/pairing-requests.js';
 import type { ApprovalOutcome, HeldUnderIdentity } from '../database/pairing-requests.js';
+import { describeSetAside } from '../database/set-aside.js';
 import { anchorSha256, storedTrustAnchor } from '../store/trust-anchor.js';
 import { databasePathFrom } from './serve.js';
 
@@ -99,8 +101,13 @@ export const approveNode: ActionHandler<typeof nodeApproveCommand> = async ({
   const replaced = outcome.replaced
     ? ' Its earlier credentials no longer work, and its Agent connection closes by the next check.'
     : '';
+  const setAside =
+    outcome.setAside === undefined ? [] : describeSetAside(args.node, outcome.setAside);
   await out.info(
-    `Approved the pairing request of ${args.node}: the Hub accepts its Agent and CLI.${replaced} The Agent's pair finishes the pairing when it next reads its pairing request.`,
+    [
+      `Approved the pairing request of ${args.node}: the Hub accepts its Agent and CLI.${replaced} The Agent's pair finishes the pairing when it next reads its pairing request.`,
+      ...setAside,
+    ].join('\n'),
   );
 };
 
@@ -197,15 +204,18 @@ export const revokeNode: ActionHandler<typeof nodeRevokeCommand> = async ({
   out,
 }) => {
   const database = openExistingDatabase(databasePathFrom(host, options.database));
-  let outcome: 'revoked' | 'already-revoked';
+  let revoked: RevokeOutcome;
   try {
-    outcome = nodeCredentials(database).revoke(args.node, new Date().toISOString());
+    revoked = nodeCredentials(database).revoke(args.node, new Date().toISOString());
   } finally {
     database.close();
   }
   await out.info(
-    outcome === 'revoked'
-      ? `Revoked ${args.node}: the Hub refuses its Agent and CLI, and no longer calls its Agent.`
+    revoked.outcome === 'revoked'
+      ? [
+          `Revoked ${args.node}: the Hub refuses its Agent and CLI, and no longer calls its Agent.`,
+          ...describeSetAside(args.node, revoked.setAside),
+        ].join('\n')
       : `${args.node} was already revoked; nothing changed.`,
   );
 };

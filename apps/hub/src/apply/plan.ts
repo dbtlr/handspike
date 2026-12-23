@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 
+import type { CredentialHash } from '@handspike/api/credential.js';
 import { describeHoldReason } from '@handspike/api/describe.js';
 import type { DriftReason } from '@handspike/api/drift.js';
 import { logIdentitySchema } from '@handspike/api/identity.js';
@@ -49,8 +50,10 @@ import { cliNext, sudoCommand } from '@handspike/service/sudo.js';
 
 import { behindStore } from '../database/behind.js';
 import type { AppliedWork } from '../database/behind.js';
+import { nodeCredentials } from '../database/credentials.js';
 import { readInventory } from '../database/inventory.js';
 import { networkChecksFor, plannedRecovery } from '../database/network-hold.js';
+import { pairingOf } from '../database/pairing.js';
 import { releaseStore } from '../database/releases.js';
 import type { StageRef } from '../database/releases.js';
 import { discoveredNeeds, isRetirement } from '../database/runs.js';
@@ -123,6 +126,8 @@ export type NodePlan = {
   readonly plannedAt: string;
   /** The Node's state the plan was made from: its current log and the last sequence folded in. */
   readonly basis: { readonly log: LogIdentity; readonly sequence: number };
+  /** The pairing the Node had then, as `pairingOf` names it: the plan is good for no other. */
+  readonly pairing: CredentialHash | undefined;
   readonly changes: readonly PlanRow[];
   /** The changes that have no operation: the Hub reports them and cannot apply them. */
   readonly cannotApply: readonly PlanRow[];
@@ -479,6 +484,8 @@ async function planFor(
   part?: StageRef,
   earlier: readonly StageRef[] = [],
 ): Promise<ReturnType<typeof refused> | PlannedWithParts> {
+  // Read before all the plan is made from, so that none of it is of a later pairing.
+  const pairing = pairingOf(database, node);
   let composed;
   try {
     // Planning adds package setup to the steps, which must not reach another plan of the reading.
@@ -504,7 +511,9 @@ async function planFor(
   const early = new Set(earlier.flatMap((stage) => gate.listed(stage).map(({ thing }) => thing)));
   const reported = lastReports(database).get(node);
   const stored = nodeStateStore(database).get(node);
-  if (reported === undefined || stored === undefined) {
+  // What a machine reported under an earlier pairing says nothing of the one paired now.
+  const pairedAt = nodeCredentials(database).node(node)?.pairedAt ?? '';
+  if (reported === undefined || stored === undefined || reported.heardAt < pairedAt) {
     return refused({ kind: 'never-reported' });
   }
   if (reported.home === undefined) {
@@ -886,6 +895,7 @@ async function planFor(
         },
       }),
       node,
+      pairing,
       plannedAt,
       recovery: plannedRecovery(database, node),
       run: split.run
@@ -1123,7 +1133,10 @@ async function againChanges(
 }
 
 /** The plan without the inputs of its operations, as `node plan` and the plan request give it. */
-export function planView({ missed: _missed, ...nodePlan }: NodePlan, next = cliNext): PlanView {
+export function planView(
+  { missed: _missed, pairing: _pairing, ...nodePlan }: NodePlan,
+  next = cliNext,
+): PlanView {
   return {
     ...nodePlan,
     ...(!nodePlan.sudo && nodePlan.held.some((entry) => entry.needsSudo)

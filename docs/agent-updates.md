@@ -23,7 +23,8 @@ update has not finished has an `update` with a `state` and a `detail`.
 | `operator` | An update failed. The Hub does not try this version again by itself. The Hub's log has a warning. | Read `detail`, then recover the Node. |
 
 `update` is `null` when the Node is at the Hub's version, or when the Hub has
-not started an update for it.
+not started an update for it. After a new pairing through `pair`, the Hub waits
+for the Agent's first report before it starts one.
 
 An update that waits for a run to end is not shown: `update` is `null` or
 keeps its last state. `handspike-hub node activity node-a` shows the run. If
@@ -34,7 +35,13 @@ the Node is disconnected, `handspike-hub node update node-a` starts them.
 
 An Agent that accepts an update restarts into the new build. If no report
 arrives within 15 minutes, or the bound that `serve --update-call-bound`
-names, the Hub marks the Node `operator`. The Hub cannot see the reason. A
+names, the Hub reinstalls over SSH when it holds an SSH route to the machine.
+Without a route, or when the reinstall fails too, it marks the Node `operator`.
+The Hub replaces no program and does not touch the Agent on a machine that does
+not prove the Node's current pairing, as when the route still leads to
+[a machine that was replaced](pairing.md#when-an-adopted-node-becomes-a-new-machine).
+The `detail` then says so.
+The Hub cannot see the reason. A
 laptop that went to sleep just after it accepted the update looks the same as
 a build that does not start.
 

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, expect, test } from 'vite-plus/test';
 import { nodeCredentials } from '../database/credentials.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { pairingOf } from '../database/pairing.js';
 import { reportRecorder } from '../database/reports.js';
 import { runStore } from '../database/runs.js';
 import { failAfterRaisePoint } from '../store/raise-points.fixture.js';
@@ -399,7 +400,7 @@ test('a Node revoked while the Hub withdraws a run gets no push after the withdr
   ).toEqual([[first?.run, 'withdrawn']]);
 });
 
-test('a Node revoked between two withdrawal attempts gets no further withdrawal', async () => {
+test('a Node revoked between two withdrawal attempts gets no further withdrawal, and its run is set aside', async () => {
   answers.run = ['hang'];
   answers.withdraw = [
     () => {
@@ -409,7 +410,7 @@ test('a Node revoked between two withdrawal attempts gets no further withdrawal'
     { body: {}, status: 500 },
   ];
   const result = await pusher({ withdrawAttempts: 3 }).pushRun(nodeA, operations);
-  expect(result).toMatchObject({ kind: 'pushed', outcome: 'unanswered' });
+  expect(result).toMatchObject({ kind: 'pushed', outcome: 'withdrawn' });
   expect(withdrawals()).toHaveLength(1);
 });
 
@@ -554,4 +555,28 @@ test('a push carrying a sudo password to a Node with no connection open for call
   const [run] = runs().list(nodeA);
   expect(run?.refusal).toContain('not open for calls');
   expect(JSON.stringify([result, run])).not.toContain('synthetic-sudo');
+});
+
+test('a push recorded under one pairing never goes to the Agent of the next', async () => {
+  answers.run = [{ body: { code: 'too_many_runs' }, status: 503 }];
+  const first = pairingOf(database, nodeA);
+  await pusher().pushRun(nodeA, operations);
+  // The connection takes only a call for the pairing it was opened with, and the call names it.
+  expect(sent()).toMatchObject([{ name: 'run', pairing: first }]);
+  pairForTest(database, nodeA, t(5));
+  await pusher().pushRun(nodeA, operations);
+  expect(sent().at(-1)).toMatchObject({ pairing: pairingOf(database, nodeA) });
+  expect(pairingOf(database, nodeA)).not.toBe(first);
+});
+
+test('a pairing that ends just before the push is recorded leaves no run behind it', async () => {
+  const result = await pusher().pushRun(nodeA, operations, {
+    admit: () => {
+      nodeCredentials(database).revoke(nodeA, t(5));
+      return false;
+    },
+  });
+  expect(result).toEqual({ kind: 'not-admitted' });
+  expect(sent()).toEqual([]);
+  expect(runStore(database).list(nodeA)).toEqual([]);
 });

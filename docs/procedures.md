@@ -604,8 +604,9 @@ as usual, and the next stage waits for it as step 2 describes.
 
 ### What stops a procedure
 
-A stopped procedure starts no further stage. Whatever stops it, the other
-Nodes of the stage finish their steps first. Its result names each stage and
+A stopped procedure starts no further stage. The other Nodes of the stage
+finish their steps first, unless a change of pairing or a failure of the Hub
+itself stops it. Its result names each stage and
 Node that completed, each that did not, and each whose outcome is unknown.
 A failed step can then start a rollback, as
 [When a failed step rolls back](#when-a-failed-step-rolls-back) describes. No
@@ -617,7 +618,8 @@ other stop does.
   Handspike [cannot stop everything it started](fleet-configuration.md#what-happens-at-the-limit),
   as when a step with `elevation: sudo` runs a slow command through sudo. The
   steps below it are skipped, and no rollback starts. Check the Node before
-  you start again.
+  you start again. The Hub starts no catch-up for the Node until you apply, or
+  until a later run or rollback of this procedure has ended there.
 - **A Node goes away.** A Node that disconnects during its stage has 10
   minutes to return. Its Agent finishes the step it was running and starts no
   other until the Hub hears from it. When the Node returns in time, the Hub
@@ -634,6 +636,13 @@ other stop does.
   work was done. An interrupted action cannot: its outcome is unknown, and
   neither the Agent nor the Hub runs it again. Check the Node before you
   start again.
+- **A Node is paired again or revoked.** The procedure stops at once, before it
+  sends anything more to any Node, and no rollback starts. Each other Node of
+  the stage finishes the step at work and skips the rest, also when it was away
+  and returns later. When the stage is a last rollout stage that has released
+  its declarations, the other Nodes that had not finished it are left to
+  [catch up](#how-a-rollout-stage-runs). The Node itself is not. Before you start
+  again, say [whether the Node is the same machine](#when-a-node-was-paired-again-since).
 - **The stage cannot be sent**, as steps 1 and 2 describe. A stage is not sent
   to a Node where another run has left an outcome unknown since the approval.
 - **A network check fails.** A step that sets `changesNetwork: true` is
@@ -671,6 +680,37 @@ the work back instead, [roll back by command](#roll-back-by-command).
 handspike-hub procedure plan update-service --with version=2.4.0 --from clients --fleet "$checkout"
 handspike-hub procedure run update-service --with version=2.4.0 --from clients --digest "$digest"
 ```
+
+### When a Node was paired again since
+
+A Node can be [paired again or revoked](pairing.md#what-a-new-pairing-or-a-revocation-sets-aside)
+after an attempt worked on it. The Hub cannot tell whether the machine is the
+same, with new credentials, or a new one under the same name. On a new machine,
+a down could remove something the procedure never made, and `--from` could skip
+a stage the machine never had. So neither a run that continues the attempt nor
+a rollback of it starts until you say which it is.
+
+The plan names each such Node under `Warnings`. Check the machine, then give
+`--machine` once for each Node, both to the plan and to the start:
+
+```sh
+handspike-hub procedure plan update-service --rollback --machine node-a=same --fleet "$checkout"
+handspike-hub procedure rollback update-service --machine node-a=same --digest "$digest"
+```
+
+- **`node-a=same`**: it is still the same machine. What the attempt did there is
+  in place, and a rollback takes it back.
+- **`node-a=new`**: it is another machine, it was set up afresh, or it is gone.
+  What the attempt did there is not on it. A rollback names that work and leaves
+  it alone, and takes back the rest. A run starts with nothing in place there.
+  With `--from`, the plan names the stages that the run leaves out, because the
+  new machine may never have had them.
+
+The digest binds each answer and the pairing it is about. Once a run or a
+rollback has started with it, the Hub keeps the answer with the attempt, and
+asks again only after another change of pairing.
+A Node that the run or the rollback has no work for needs no answer. Neither does
+a run that starts a new attempt.
 
 ## Roll back
 
@@ -855,6 +895,8 @@ A rollback leaves these in place and names each one:
 - A step that the procedure file no longer declares under the same stage and
   name.
 - A step on a Node that the Fleet configuration no longer declares.
+- A step from before the Node became
+  [a new machine](#when-a-node-was-paired-again-since).
 - What a rollout stage released, as
   [Rollout stages are not rolled back](#rollout-stages-are-not-rolled-back)
   describes.
@@ -970,6 +1012,8 @@ The plan warns about these, and you may still go ahead:
   rules are not known to allow it without a password, as for a step.
 - The attempt's latest run completed. The plan cannot show what has changed
   on the Nodes since.
+- A Node that was paired again or revoked since. The start is refused until you
+  [say whether it is the same machine](#when-a-node-was-paired-again-since).
 
 The plan refuses a rollback it cannot run, and changes nothing:
 
@@ -1122,7 +1166,10 @@ A rollout stage shows each listed declaration in place of a step. One that the
 stage could not bring about shows as `held`, with the reason. A Node the last
 stage finished without shows as `still has to catch up`, and as `caught up`
 once the folder's text for it is one the stage released and the Node matches
-that text:
+that text. A Node that was
+[paired again or revoked](pairing.md#what-a-new-pairing-or-a-revocation-sets-aside)
+before it caught up shows as `missed the stage, and is sent nothing until you
+apply`:
 
 ```text
 Stage clients: completed

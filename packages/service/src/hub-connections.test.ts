@@ -287,6 +287,40 @@ test('a call after a revocation is not reached, and closes the connection', asyn
   expect(fixture.links.connected(nodeA)).toBe(false);
 });
 
+test('a call for one pairing is not reached on a connection of another', async () => {
+  const served: string[] = [];
+  const fixture = await hub();
+  fixture.agent(async (call) => {
+    served.push(call.name);
+    return echo(call);
+  });
+  await expect.poll(() => fixture.links.openForCalls(nodeA)).toBe(true);
+  const call = async (credential: string) =>
+    fixture.links.call(nodeA, 'run', {}, { pairing: credentialHash(credential), timeoutMs: 1000 });
+  expect(await call(newCredential('agent'))).toEqual({
+    kind: 'not-reached',
+    reason: 'The Node was paired again before the call.',
+  });
+  expect(served).toEqual([]);
+  expect(await call(fixture.agentCredential)).toMatchObject({ kind: 'answer' });
+});
+
+test('a connection whose pairing ended as it opened gets no hello, and ends no other', async () => {
+  let accepts = true;
+  const fixture = await hub({ accepts: () => accepts });
+  fixture.agent(echo);
+  await expect.poll(() => fixture.links.openForCalls(nodeA)).toBe(true);
+  accepts = false;
+  const socket = openAgentSocket(fixture.peer, fixture.agentCredential, hubVersion);
+  const frames: unknown[] = [];
+  const closed = Promise.withResolvers<number>();
+  socket.addEventListener('message', ({ data }) => frames.push(data));
+  socket.addEventListener('close', ({ code }) => closed.resolve(code));
+  expect(await closed.promise).toBe(1008);
+  expect(frames).toEqual([]);
+  expect(fixture.events).toEqual(['opened node-a', 'ready']);
+});
+
 test('the check closes a connection whose credential the Hub no longer accepts', async () => {
   let accepted = true;
   const fixture = await hub({ accepts: () => accepted, checkEvery: 20 });

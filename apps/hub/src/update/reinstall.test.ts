@@ -2,10 +2,19 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { newAttemptIdentity, newRunIdentity, nodeIdentitySchema } from '@handspike/api/identity.js';
+import { credentialHash } from '@handspike/api/credential.js';
+import {
+  logIdentitySchema,
+  newAttemptIdentity,
+  newInstanceIdentity,
+  newRunIdentity,
+  nodeIdentitySchema,
+} from '@handspike/api/identity.js';
+import { reportSchema } from '@handspike/api/report.js';
 import type { RunResult } from '@handspike/engine/executor/executor.js';
 import { scriptedExecutor } from '@handspike/engine/executor/scripted.js';
 import type { Formula } from '@handspike/engine/formula/formula.js';
+import { pairingProof } from '@handspike/engine/formulas/adoption/pairing.js';
 import { label } from '@handspike/engine/formulas/adoption/service.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -18,14 +27,17 @@ import { hubCredentials } from '../database/hub-credentials.js';
 import { hubRunStore } from '../database/hub-runs.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
+import { reportRecorder } from '../database/reports.js';
 import { sshRoutes } from '../database/ssh-routes.js';
 import { updateStore } from '../database/updates.js';
+import { scriptedCalls } from '../runs/scripted-calls.js';
 import type { SshAccount, SshConnect } from '../ssh/connection.js';
 import { SshConnectionError } from '../ssh/errors.js';
 import { knownHostsLines, knownHostsName } from '../ssh/known-hosts.js';
 import { hubBuilds } from './builds.js';
 import { sshReinstall } from './reinstall.js';
 import type { ReinstallContext } from './reinstall.js';
+import { updateRunner } from './runner.js';
 
 // The reinstall over SSH through a stand-in SSH connection whose executors act on a
 // scratch folder: the binaries are copied by the real `handspike.binary`, the service is stopped by
@@ -75,7 +87,9 @@ function harness(
     running: target === 'linux-x64',
   };
 
-  const managed = scriptedExecutor(home, {
+  // The pairing that the Agent on the machine holds.
+  const paired = pairForTest(database, nodeA, '2026-12-09T12:00:00.000Z');
+  const programs = scriptedExecutor(home, {
     [join(home, '.local/bin/handspike-agent')]: (args) => {
       if (world.running) {
         return { code: 75, stderr: 'The state folder is held by a running Agent.', stdout: '' };
@@ -103,6 +117,14 @@ function harness(
       return world.running ? ok('active\n') : { code: 3, stderr: '', stdout: 'inactive\n' };
     },
   });
+  const managed = {
+    ...programs,
+    pairingProof: async (_state: string, challenge: string) =>
+      pairingProof(challenge, nodeA, {
+        agentCredentialSha256: credentialHash(paired.agentCredential),
+        hubCredentialSha256: paired.hubCredentialSha256,
+      }),
+  };
   const root = scriptedExecutor(join(scratch, 'root'));
   const connect: SshConnect = async (_machine, login, connectOptions) => {
     const copy = connectOptions.copy ?? 'root';
@@ -135,7 +157,6 @@ function harness(
     probe: async () => ({ found: { running: world.running }, known: true }),
   });
 
-  pairForTest(database, nodeA, '2026-12-09T12:00:00.000Z');
   const knownHostsFile = join(scratch, 'known_hosts');
   writeFileSync(knownHostsFile, '');
   if (options.routed !== false) {
@@ -333,6 +354,102 @@ test('a machine ssh cannot reach is unreached; a refused login is a failure', as
     await sshReinstall(refused.context)(nodeA, newAttemptIdentity(), new AbortController().signal),
   ).toMatchObject({ detail: expect.stringContaining('Permission denied'), kind: 'failed' });
 });
+
+test('a machine that does not prove the current pairing is left as it is, and counts as unreached', async () => {
+  const h = harness();
+  await h.pin();
+  // Another machine holds the pairing now, and the route still leads to this one.
+  pairForTest(h.database, nodeA, '2026-12-09T12:30:00.000Z');
+  const result = await sshReinstall(h.context)(
+    nodeA,
+    newAttemptIdentity(),
+    new AbortController().signal,
+  );
+  expect(result).toEqual({
+    detail:
+      'The machine at 192.0.2.10:22 did not prove the current pairing of node-a, so the Hub did not replace its programs or touch its Agent.',
+    kind: 'unreached',
+  });
+  expect(h.world.events).toEqual([]);
+  expect(managedFiles(h.home)).toEqual([]);
+  expect(updateStore(h.database).target(nodeA)).toBeUndefined();
+  expect(hubRunStore(h.database).list(nodeA)).toEqual([]);
+});
+
+test.each([
+  ['reported and went away', 'schedule', true],
+  ['reported and went away', 'operator', true],
+  ['has not reported', 'operator', false],
+] as const)(
+  'when the new machine %s, a step 2 of cause %s leaves the machine it replaced alone, and the new Agent is updated on its return',
+  async (_what, cause, reported) => {
+    const h = harness();
+    await h.pin();
+    const start = Date.UTC(2026, 11, 9, 13);
+    let clock = 0;
+    let open = false;
+    const now = () => new Date(start + clock).toISOString();
+    const report = () =>
+      reportRecorder(h.database, now)(
+        nodeA,
+        reportSchema.parse({
+          completedAttempts: [],
+          entries: [],
+          formulas: [],
+          instance: newInstanceIdentity(),
+          intervalSeconds: 900,
+          log: {
+            createdAt: now(),
+            identity: logIdentitySchema.parse('0b3f7c52-6a3e-4c1e-9d55-2f0f6a1b8c4d'),
+            origin: { kind: 'first-start' },
+          },
+          versions: { agent: '0.4.0', cli: '0.4.0', target: 'linux-x64' },
+        }),
+      );
+    pairForTest(h.database, nodeA, now());
+    clock += 1000;
+    if (reported) {
+      report();
+    }
+    const wait = async (ms: number) => {
+      clock += ms;
+    };
+    const calls = scriptedCalls({
+      agentVersion: () => (open ? '0.4.0' : undefined),
+      answer: () => ({ kind: 'no-answer', reason: 'It closed.' }),
+      open: () => open,
+      version: '0.5.2',
+      wait,
+    });
+    const runner = updateRunner({
+      builds: h.context.builds,
+      calls,
+      clock: () => clock,
+      database: h.database,
+      now,
+      pushLocks: join(h.home, '../push'),
+      reinstall: sshReinstall(h.context),
+      sleep: wait,
+      updateLocks: join(h.home, '../update'),
+      version: '0.5.2',
+    });
+    expect(await runner.bring(nodeA, cause)).toMatchObject({
+      failures: [expect.any(String), expect.stringContaining('did not prove the current pairing')],
+      kind: 'offline',
+    });
+    const updates = updateStore(h.database);
+    expect(updates.get(nodeA)?.state).toBe('offline');
+    expect(h.world.events).toEqual([]);
+    expect(managedFiles(h.home)).toEqual([]);
+    expect(updates.target(nodeA)?.source).toBe(reported ? 'report' : undefined);
+
+    open = true;
+    clock += 1000;
+    report();
+    await runner.bring(nodeA, 'report');
+    expect(calls.sent.some(({ name }) => name === 'update')).toBe(true);
+  },
+);
 
 test('a binary that cannot be placed leaves the Agent running and fails the reinstall', async () => {
   const h = harness();

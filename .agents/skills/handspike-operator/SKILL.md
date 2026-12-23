@@ -253,7 +253,7 @@ ordinary outage, use the steps below.
    Stopping the CLI stops following the run. The work can continue.
    Report an unknown outcome as unknown. After one in a script, a package
    or a job, the Hub starts no catch-up for the Node: check that nothing of
-   it still runs, then apply again. A cut-off file, link, setting or step
+   it still runs, then apply again, even when the plan is empty. A cut-off file, link, setting or step
    move is finished at a later report. The Agent's scheduled upgrades and
    installed jobs go on. An upgrade whose own outcome is unknown is held
    until you apply, and does not hold catch-up. Never repeat an action just
@@ -302,9 +302,20 @@ For a verified rebuild using the same Node name, start a fresh request on
 the rebuilt machine. The old pairing keeps working. Only when authorized to
 end that pairing, approve the verified request on the Hub with
 `handspike-hub node approve node-a --code "$code" --replace`. This ends the
-old credentials. Finish pairing and verify readiness again.
+old credentials and the work they authorized. Read what the command says it
+set aside. The Hub then sends the Node nothing until an operator applies, so
+finish pairing, verify readiness, recover any network hold that `node list`
+shows, and plan the Node.
+
+A rollback of a procedure that worked on the Node before, or a run that
+continues a stopped attempt of it, asks for
+`--machine node-a=same` or `--machine node-a=new`. Never guess. Use `same` only
+for the machine that did the work, with its files in place, and `new` for a
+rebuild. See [When a Node was paired again since](../../../docs/procedures.md#when-a-node-was-paired-again-since).
 
 To withdraw trust, an authorized operator can run
 `handspike-hub node revoke node-a`. For a revoked Node or a confirmed Hub
 store reset (`pair-again`), verify the intended peers and obtain approval
-to pair again. Neither case needs `--replace`.
+to pair again. Neither case needs `--replace`. A store reset alone does not
+end the old Agent and CLI credentials on the Hub. Revoke the Node when they may
+have leaked.

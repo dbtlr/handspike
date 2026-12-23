@@ -26,19 +26,27 @@ import type { ProcedureDownInputs, ProcedureStepInputs } from '@handspike/engine
 import { escapeControlCharacters } from '@loomcli/core';
 import { z } from 'zod';
 
-import { attemptToContinue, latestRecorded, stepsInPlace } from '../database/attempts.js';
-import type { ProcedureRunIdentity } from '../database/attempts.js';
+import { attemptToContinue, attemptWork, latestRecorded } from '../database/attempts.js';
+import type { AttemptWork, ProcedureRunIdentity, RecordedMachine } from '../database/attempts.js';
 import { networkChecksFor } from '../database/network-hold.js';
+import { isPaired } from '../database/pairing.js';
 import { procedureStore } from '../database/procedures.js';
 import type { ProcedureRunRecord, RecordedEarlier } from '../database/procedures.js';
 import { releaseStore } from '../database/releases.js';
 import { listedThings, sameStage } from '../rollouts/gate.js';
 import type { ListedThing } from '../rollouts/gate.js';
-import { isPaired } from '../rollouts/missed.js';
 import { composeDowns, redactedByName } from './downs.js';
 import type { ComposedDowns, LeftStep } from './downs.js';
 import { describeListed, listedNetworkProblem, missingSudo, previewPart } from './listed.js';
 import type { ShownListed } from './listed.js';
+import {
+  decidedMachines,
+  describeDecided,
+  describeUndecided,
+  undecidedNodes,
+  withoutEarlierMachines,
+} from './machines.js';
+import type { MachineChoices } from './machines.js';
 import {
   networkProblem,
   ProcedureRefusedError,
@@ -50,8 +58,9 @@ import { describeInputs } from './status.js';
 
 // The plan of a procedure run: the stages it covers, the Nodes each selects and each step as its
 // Node receives it. The digest binds only what the folder and the operator say, what a rollout stage
-// released last, what earlier runs of the attempt left in place, and the run or rollback of the
-// procedure recorded last, so an approval is good for one start. Nothing else the Hub observes of a
+// released last, what earlier runs of the attempt left in place, the pairing of each Node the operator
+// said a machine of, and the run or rollback of the procedure recorded last, so an approval is good for
+// one start. Nothing else the Hub observes of a
 // Node changes it.
 
 export type ProcedureRequest = {
@@ -62,6 +71,8 @@ export type ProcedureRequest = {
   readonly from: string | undefined;
   /** What the operator chose that a failed step does; the procedure's file says it when absent. */
   readonly onFailure?: FailureChoice | undefined;
+  /** What the operator said of Nodes paired again since the attempt that the run continues. */
+  readonly machines?: MachineChoices | undefined;
 };
 
 type NodeSteps = {
@@ -96,6 +107,10 @@ export type ComposedProcedure = {
   readonly after: ProcedureRunIdentity | undefined;
   /** What a rollback would do with the steps that earlier runs of the attempt left in place. */
   readonly earlier: ComposedDowns;
+  /** What the operator said of Nodes paired again since, which the digest binds. */
+  readonly machines: readonly RecordedMachine[];
+  /** The Nodes the run would act on that the operator has yet to decide on. */
+  readonly undecided: readonly NodeIdentity[];
   /** The steps with a down that a rollback could run, in a stage before a rollout stage. */
   readonly beforeRollout: readonly { readonly stage: string; readonly step: string }[];
   /** Every rollout stage of the fleet, as this reading of the folder has them. */
@@ -126,6 +141,10 @@ export const earlierSteps = ({ left, stages }: ComposedDowns): RecordedEarlier[]
   ),
   ...left.map((each) => ({ ...each, down: null })),
 ];
+
+/** What the operator said of machines, as a digest binds it: absent when there was nothing to say. */
+export const boundMachines = (machines: readonly RecordedMachine[]) =>
+  machines.length > 0 && { machines };
 
 /** The downs as a digest binds them: each as its Node receives it, with the mark the plan shows. */
 export const boundDowns = (stages: ComposedDowns['stages']) =>
@@ -202,13 +221,18 @@ function composeRollout(
 export async function composeProcedure(
   { checkout, database }: Pick<PlanSettings, 'checkout' | 'database'>,
   request: ProcedureRequest,
-  recorded?: Pick<ProcedureRunRecord, 'earlier' | 'identity'>,
+  recorded?: Pick<ProcedureRunRecord, 'earlier' | 'identity' | 'machines'>,
 ): Promise<ComposedProcedure> {
   const { from, inputs, procedure: name } = request;
   const continues = attemptToContinue(database, name);
   const after = latestRecorded(database, name, recorded?.identity);
-  const inPlace =
-    recorded?.earlier ?? (continues === undefined ? [] : stepsInPlace(database, continues));
+  // What a run still going was approved for is not asked again: it stops when a pairing it uses ends.
+  const work: AttemptWork =
+    recorded !== undefined || continues === undefined
+      ? { inPlace: [], pairedSince: new Set() }
+      : attemptWork(database, continues);
+  const machines = recorded?.machines ?? decidedMachines(database, work, request.machines);
+  const inPlace = recorded?.earlier ?? withoutEarlierMachines(work.inPlace, machines);
   const procedure = await loadProcedure(checkout, name);
   checkInputs(procedure.inputs, request);
   const names = procedure.stages.map((stage) => stage.name);
@@ -257,6 +281,7 @@ export async function composeProcedure(
   const digest = sha256({
     // Absent when nothing of the procedure is recorded.
     ...(after !== undefined && { after }),
+    ...boundMachines(machines),
     earlier: {
       downs: boundDowns(downs.stages),
       left: downs.left.map(({ node, stage, step }) => ({ node, stage, step })),
@@ -274,6 +299,7 @@ export async function composeProcedure(
       ),
     })),
   });
+  const reached = reachedNodes({ earlier: downs, onFailure, stages });
   return {
     after,
     beforeRollout: downsBeforeRollout(procedure, start, downs),
@@ -281,12 +307,29 @@ export async function composeProcedure(
     digest,
     earlier: downs,
     from: first.name,
+    machines,
     onFailure,
     order: names,
     rollouts,
     stages,
+    undecided: undecidedNodes(reached, work, machines),
   };
 }
+
+/**
+ * The Nodes a run can send work to: those of its stages and, when a failed step rolls back, those with
+ * a down to run for a step that earlier runs left in place.
+ */
+const reachedNodes = ({
+  earlier,
+  onFailure,
+  stages,
+}: Pick<ComposedProcedure, 'earlier' | 'onFailure' | 'stages'>): readonly NodeIdentity[] => [
+  ...stages.flatMap(({ nodes }) => nodes.map(({ node }) => node)),
+  ...(onFailure === 'rollback'
+    ? earlier.stages.flatMap(({ nodes }) => nodes.map(({ node }) => node))
+    : []),
+];
 
 function checkStage(
   database: Database,
@@ -477,13 +520,10 @@ export function startChecks(composed: ComposedProcedure): {
   readonly nodes: readonly NodeIdentity[];
   readonly mayMiss: ReadonlySet<NodeIdentity>;
 } {
-  const reached =
-    composed.onFailure === 'rollback'
-      ? composed.earlier.stages.flatMap(({ nodes }) => nodes.map(({ node }) => node))
-      : [];
+  const rolledBack = reachedNodes({ ...composed, stages: [] });
   return {
-    mayMiss: new Set([...mayMiss(composed)].filter((node) => !reached.includes(node))),
-    nodes: [...composed.stages.flatMap(({ nodes }) => nodes.map(({ node }) => node)), ...reached],
+    mayMiss: new Set([...mayMiss(composed)].filter((node) => !rolledBack.includes(node))),
+    nodes: reachedNodes(composed),
   };
 }
 
@@ -555,6 +595,8 @@ async function viewProcedure(
     }),
   );
   const going = stillGoing(database, request.procedure);
+  const skipped = composed.order.slice(0, composed.order.indexOf(composed.from));
+  const unplaced = composed.machines.filter(({ machine }) => machine === 'new');
   return {
     digest: composed.digest,
     from: composed.from,
@@ -577,6 +619,13 @@ async function viewProcedure(
     })),
     warnings: [
       ...(going === undefined ? [] : [going]),
+      ...describeUndecided(composed.undecided),
+      ...describeDecided(composed.machines),
+      ...(skipped.length > 0 && unplaced.length > 0
+        ? [
+            `This run leaves out ${skipped.join(', ')}, which may not have run on ${unplaced.map(({ node }) => node).join(', ')} since it became a new machine. To run them there, plan without --from.`,
+          ]
+        : []),
       ...startProblems({ database, version }, checked, absent),
       ...away,
       ...each.flatMap(({ node, steps }) => sudoProblems(database, node, steps)),
@@ -647,6 +696,7 @@ export const describeDowns = (stages: readonly ShownDowns[]): string[] =>
 /** Says where a step a rollback would leave in place is, and why. */
 export function describeLeft({ node, stage, step, why }: LeftStep): string {
   const reasons: Readonly<Record<LeftStep['why'], string>> = {
+    'new-machine': `${step} ran on the machine that ${node} was before`,
     'no-down': `${step} declares no down`,
     'node-undeclared': `${step} stays, because the Fleet configuration no longer declares ${node}`,
     'step-undeclared': `the procedure no longer declares ${step}`,

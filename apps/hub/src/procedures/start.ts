@@ -1,8 +1,11 @@
+import { nodeIdentitySchema } from '@handspike/api/identity.js';
 import { planDigestSchema } from '@handspike/api/requests.js';
 import { failureChoiceSchema } from '@handspike/engine/fleet/procedures.js';
 import { z } from 'zod';
 
+import { machineChoiceSchema } from '../database/attempts.js';
 import { procedureRunIdentitySchema } from '../database/procedures.js';
+import type { MachineChoices } from './machines.js';
 import type { ProcedureRequest } from './plan.js';
 
 // Starting a run or a rollback: what `procedure run` and `procedure rollback` hand the serving Hub, and
@@ -11,19 +14,33 @@ import type { ProcedureRequest } from './plan.js';
 /** A run under the approval `digest`. */
 export type StartRequest = ProcedureRequest & { readonly digest: string };
 
+// What the operator said of each Node paired again since the attempt worked on it.
+const machines = z.record(nodeIdentitySchema, machineChoiceSchema).optional();
+
 /** The body of a start: the procedure's name is in its path. */
 export const startRequestSchema = z.strictObject({
   digest: planDigestSchema,
   from: z.string().optional(),
   inputs: z.record(z.string(), z.string()),
+  machines,
   onFailure: failureChoiceSchema.optional(),
 });
 
 /** The rollback of the latest attempt of `procedure` under the approval `digest`. */
-export type RollbackRequest = { readonly digest: string; readonly procedure: string };
+export type RollbackRequest = {
+  readonly digest: string;
+  readonly machines?: MachineChoices | undefined;
+  readonly procedure: string;
+};
 
 /** The body of a rollback's start. The Hub has the input values, so it takes none. */
-export const rollbackRequestSchema = z.strictObject({ digest: planDigestSchema });
+export const rollbackRequestSchema = z.strictObject({ digest: planDigestSchema, machines });
+
+/** The choices that a body's `machines` carries. */
+export const machineChoicesOf = (given: z.output<typeof machines> = {}): MachineChoices =>
+  new Map(
+    Object.entries(given).map(([node, machine]) => [nodeIdentitySchema.parse(node), machine]),
+  );
 
 const problems = z.array(z.string());
 

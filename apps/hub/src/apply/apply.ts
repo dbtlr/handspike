@@ -5,6 +5,7 @@ import { recordApplyHolds } from '../database/activity.js';
 import { behindStore } from '../database/behind.js';
 import type { BehindReason } from '../database/behind.js';
 import { networkChecksFor, networkDetail, networkHold } from '../database/network-hold.js';
+import { pairingOf } from '../database/pairing.js';
 import { releaseStore } from '../database/releases.js';
 import { runStore } from '../database/runs.js';
 import { nodeStateStore } from '../database/stores.js';
@@ -41,7 +42,7 @@ export type ApplyRefusal =
   | { readonly kind: 'push-under-way' }
   /** A run of the Node has not ended: the Agent's, or one the Hub carries out itself. */
   | RunInProgress
-  /** The Node's state changed since the plan, so the plan no longer describes it. */
+  /** The Node's state or its pairing changed since the plan, so the plan no longer describes it. */
   | { readonly kind: 'state-moved' }
   | { readonly kind: 'agent-refused'; readonly run: RunIdentity; readonly refusal: string }
   | {
@@ -145,7 +146,14 @@ export async function applyPlan(
         );
       }
     }
-    return await applyLocked(c, plan, sudoPassword);
+    const result = await applyLocked(c, plan, sudoPassword);
+    if (result.kind === 'nothing-to-do' || result.kind === 'all-held') {
+      // No run shows that the operator applied, which ends what an unknown outcome holds.
+      whilePaired(c, plan, () => {
+        runStore(c.database).settleUnknown(node, c.now());
+      });
+    }
+    return result;
   } finally {
     lock.release();
   }
@@ -166,9 +174,24 @@ function notPushed(
   const behind = behindStore(c.database);
   if (!onlyStartsChecks(plan)) {
     const work = workOf(plan);
-    behind.mark(plan.node, reason, behindDetail(refusal), run, c.now(), false, work);
+    whilePaired(c, plan, () => {
+      behind.mark(plan.node, reason, behindDetail(refusal), run, c.now(), false, work);
+    });
   }
   return { behind: behind.get(plan.node) !== undefined, kind: 'not-pushed', refusal };
+}
+
+const pairingChanged = (c: Pick<ApplyContext, 'database'>, { node, pairing }: NodePlan): boolean =>
+  pairingOf(c.database, node) !== pairing;
+
+// Records what `plan` leaves the Node owed, in one transaction, and nothing once the pairing it was made
+// under has ended: the next pairing owes nothing of it.
+function whilePaired(c: Pick<ApplyContext, 'database'>, plan: NodePlan, record: () => void): void {
+  recordRaising(c.database, () => {
+    if (!pairingChanged(c, plan)) {
+      record();
+    }
+  });
 }
 
 function behindDetail(refusal: ApplyRefusal): string {
@@ -204,9 +227,9 @@ export function basisMoved(
   return state?.log !== basis.log || (state.sequence ?? 0) !== basis.sequence;
 }
 
-/** Whether the Node's stored state is no longer the one `plan` was made from. */
+/** Whether the Node's stored state, or its pairing, is no longer the one `plan` was made from. */
 export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): boolean {
-  if (basisMoved(c.database, plan.node, plan.basis)) {
+  if (pairingChanged(c, plan) || basisMoved(c.database, plan.node, plan.basis)) {
     return true;
   }
   if (
@@ -226,7 +249,7 @@ export function stateMoved(c: Pick<ApplyContext, 'database'>, plan: NodePlan): b
 
 /** A decision that marks the Node behind also records the holds the plan found. */
 export function markPlan(c: ApplyContext, plan: NodePlan, mark: () => void) {
-  recordRaising(c.database, () => {
+  whilePaired(c, plan, () => {
     recordApplyHolds(c.database, plan, c.now());
     mark();
   });
@@ -241,6 +264,9 @@ export function settleOwed(c: ApplyContext, plan: NodePlan): 'cleared' | 'kept' 
   const { node, plannedAt } = plan;
   const behind = behindStore(c.database);
   return recordRaising(c.database, () => {
+    if (pairingChanged(c, plan)) {
+      return 'kept';
+    }
     const owes = (plan.missed?.owed.length ?? 0) > 0 || behind.owes(node, workOf(plan).staged);
     const result = owes ? 'kept' : behind.clear(node, plannedAt);
     if (result === 'cleared' || plan.held.length > 0) {

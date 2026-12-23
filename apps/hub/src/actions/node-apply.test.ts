@@ -374,7 +374,11 @@ test('node apply skips the grant check and nothing else: a Node the CLI may not 
   const checkout = nodeACheckout({ '.zshrc': 'export A=1\n' });
   const served = serving(checkout);
   const plan = (await (await served.requests.plan(nodeA, '')).json()) as { digest: string };
-  const refused = await served.requests.apply(nodeA, JSON.stringify({ digest: plan.digest }));
+  const refused = await served.requests.apply(
+    nodeA,
+    JSON.stringify({ digest: plan.digest }),
+    () => true,
+  );
   expect(refused.status).toBe(403);
   const { code, mock } = await run(['node', 'apply', 'node-a', '--yes']);
   expect(code, mock.stderr.text).toBe(0);

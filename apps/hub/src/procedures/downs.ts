@@ -22,6 +22,9 @@ export type ComposedDown = Pick<StepInPlace, 'unknown'> & {
   readonly shown: ProcedureDownInputs;
 };
 
+/** A step in place, with `why` set for one that a rollback leaves alone whatever the folder declares. */
+type HeldStep = StepInPlace & { readonly why?: RecordedLeft['why'] };
+
 /** A step whose work a rollback would leave in place. */
 export type LeftStep = StepOnNode & {
   /** Whether the step has no check; absent when the folder no longer declares the step. */
@@ -92,7 +95,7 @@ export function downsOf(steps: readonly ProcedureStepInputs[]): Map<string, Proc
 function whyLeft(
   { stages }: Procedure,
   host: Host | undefined,
-  at: StepOnNode,
+  at: HeldStep,
 ): Pick<LeftStep, 'action' | 'why'> | undefined {
   const stage = stages.find(({ name }) => name === at.stage);
   const step =
@@ -100,6 +103,9 @@ function whyLeft(
       ? undefined
       : stage.steps.find(({ name }) => name === at.step);
   const action = step && { action: step.check === undefined };
+  if (at.why === 'new-machine') {
+    return { ...action, why: at.why };
+  }
   if (host === undefined) {
     return { ...action, why: 'node-undeclared' };
   }
@@ -111,7 +117,8 @@ function whyLeft(
 
 /**
  * Composes the down of every step of `inPlace` that `procedure` declares one for, filled in with
- * `inputs`, and names each step that has none to run. Throws for a down that cannot be filled in.
+ * `inputs`, and names each step that has none to run or that it leaves alone. Throws for a down that
+ * cannot be filled in.
  */
 export async function composeDowns(
   {
@@ -125,13 +132,14 @@ export async function composeDowns(
     readonly inputs: ReadonlyMap<string, string>;
     readonly procedure: Procedure;
   },
-  inPlace: readonly StepInPlace[],
+  inPlace: readonly HeldStep[],
 ): Promise<ComposedDowns> {
   const hosts = new Map(fleet.hosts.map((host) => [host.name, host]));
   const order = procedure.stages.map(({ name }) => name);
   const left = inPlace
-    .flatMap(({ node, stage, step }) => {
-      const why = whyLeft(procedure, hosts.get(node), { node, stage, step });
+    .flatMap((held) => {
+      const { node, stage, step } = held;
+      const why = whyLeft(procedure, hosts.get(node), held);
       return why === undefined ? [] : [{ ...why, node, stage, step }];
     })
     .toSorted((a, b) => order.indexOf(b.stage) - order.indexOf(a.stage));
