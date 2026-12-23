@@ -194,6 +194,12 @@ changes anything at the path, and the error says that the volume cannot replace 
 file safely. Planning again does not help. Move the file to a volume that can, or
 stop declaring it. Creating and removing an entry need no exchange.
 
+**A replaced file keeps only its content and permissions.** The new file and the backup
+have neither the extended attributes nor the access control list of the old one, which on
+macOS include Finder tags, and neither says so. The backup of a file removed with
+`state: absent` lacks them too, and it is then the only copy. To keep such metadata, do not declare
+the file.
+
 If the entry changed, the operation fails and asks for a fresh plan. The executor
 restores an unexpected entry if it can do so without overwriting another save.
 If it cannot restore the entry, it keeps it separately from the run's backup and

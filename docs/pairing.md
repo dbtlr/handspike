@@ -91,6 +91,8 @@ If the first command already returned `paired`, it finished an earlier approval.
 | revoked | `revoked` | A Node an operator revoked |
 | unpaired | `unpaired` | Nothing: the Fleet configuration declares the identity, and nothing has paired it |
 
+`node list` reads what the Hub last recorded. When the Hub is not running, a Node can still show `ready` although no connection is open, because a Hub that ends without closing its connections leaves them recorded as open until the next one starts. Check first that the Hub runs.
+
 A Node whose Agent starts at its account's next login stays `paired` until that first report. Do not pair it again for that.
 
 ## Refuse a pairing request you did not expect
