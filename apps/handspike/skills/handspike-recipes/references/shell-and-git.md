@@ -74,7 +74,7 @@ shell:
 ```
 
 - **Add a piece** in three places: the variable in each template, its empty default in the base scope, and its text in the scope that supplies it. Without the default, the plan of every Node that lacks the piece fails.
-- **Withdraw a piece** by deleting its text. The next apply writes the file without it. A Node that loses the tag loses the piece the same way.
+- **Withdraw a piece** by deleting its variable from the scope that supplies it, with any parent key that leaves empty. The next apply writes the file without it. A Node that loses the tag loses the piece the same way.
 - **Give each tag its own variable.** Two tags that fill one variable with different text fail the plan.
 - **Escape `${NAME}` in the template only**, as `$${NAME}`. In a variable's text it stays as written, and `$NAME` never needs an escape.
 - **Put a long piece in its own file** under the scope's `files/`, and make the variable's text the line that loads it. When the piece is withdrawn, that file stays but nothing loads it.
@@ -152,13 +152,14 @@ git-config:
 
 - **What drifts.** A changed fleet file and a missing load line are drift. Nothing else in the main file is: lines that a tool or a person adds stay, are never reported, and are the place for anything private, such as a token.
 - **Order.** The line goes at the end of the main file. A line that someone adds below it runs later and can override the fleet's, and the check cannot see that. It also cannot see a line above that returns early.
-- **Bash login file.** Bash reads only the first of `.bash_profile`, `.bash_login` and `.profile` that exists. The step uses the same one, and never creates a file that would hide another. When a tool creates an earlier one, the check fails and the next apply adds the line there.
-- **Interactive login bash.** Debian's default `.profile` loads `.bashrc`. macOS has no such default and its terminals open login shells, so the `os-darwin` entry loads `bashrc` from the login file. A shell can then load `bashrc` twice, so write pieces that can run again.
-- **Withdraw.** Deleting an entry leaves the line, which goes on loading the fleet's file. To stop the loading, declare that file `state: absent` in `files.yaml` and drop its content. The line does nothing without it.
+- **Bash login file.** Bash reads only the first of `.bash_profile`, `.bash_login` and `.profile` that exists. The step uses the same one, and never creates a file that would hide another. When a tool creates an earlier one, the check fails and the next apply adds the line there. On Debian that new file can cut login bash off from `.profile`, and so from `bashrc`, which no check sees. Give such a Node the `bash-login-interactive` entry in its own scope.
+- **Zsh folder.** The zsh entries assume that `ZDOTDIR` is unset. Where an account sets it, zsh never reads `~/.zshrc`, and the check cannot tell. Restate `zsh` and `zsh-login` in that Node's scope with `main` in that folder, such as `.config/zsh/.zshrc`.
+- **Interactive login bash.** Debian's default `.profile` loads `.bashrc`, before the `login.sh` line at its end. So an interactive piece must not depend on what a login piece sets: when it needs a folder on `PATH`, it adds the folder itself. macOS has no such default and its terminals open login shells, so the `os-darwin` entry loads `bashrc` from the login file. A shell can then load `bashrc` twice, so write pieces that can run again.
+- **Withdraw.** Deleting an entry leaves the line, which goes on loading the fleet's file. To stop the loading, declare that file `state: absent` in `files.yaml` and drop its content. The line does nothing without it. That stops every shell whose entry loads the file. To stop one shell alone, delete its entry, and its line on the Node by hand.
 
 ### Git keys
 
 - **Add a key** with one entry. Quote a value such as `"false"`, because an entry takes text only. Compose values by scope as for any repeat: a narrower scope replaces an entry as a whole.
 - **Only declared keys change.** Everything else that `git config --global` and `gh` write stays. The step compares text, so it rewrites `yes` where the entry says `true`.
 - **One value per key.** The apply replaces every value of the key. Leave a key that holds several, such as `credential.helper`, to the tool that writes it.
-- **Withdraw or remove.** Deleting an entry, or setting it to `null`, leaves the value. `state: absent` removes the key, whatever its value is by then.
+- **Withdraw or remove.** Deleting an entry, setting it to `null` or taking its tag from a Node leaves the value. `state: absent` removes the key, whatever its value is by then, from the file that `git config --global` uses. When `~/.gitconfig` exists, a value in `~/.config/git/config` stays in effect, and the check does not see it.

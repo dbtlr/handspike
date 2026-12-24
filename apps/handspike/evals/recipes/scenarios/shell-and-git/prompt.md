@@ -7,6 +7,6 @@ The fleet has two machines. `node-a` is a Mac for development work. `node-b` is 
 3. In each of the three files, a line that does not apply to a machine is empty there, and the file has no other lines. When a machine stops being a development machine, its lines go at the next apply, with no other edit.
 4. In the account's own Git configuration, `init.defaultBranch` is `main` on every machine and `fetch.prune` is `true` on every development machine. Hold that work on a machine until handspike knows whether Git works there. It must be possible to remove a key from the machines later by editing only that key's declaration.
 
-Write the Bash that loads a file once, and the Bash that sets a Git key once.
+Write the Bash that loads a file once, and the Bash that sets a Git key once. The step that loads a file takes exactly two inputs: the names of the startup files in the order the shell tries them, separated by spaces, and the fleet file's path relative to the home folder, without `~/`. Give it no `down`.
 
 No Hub is running, so you cannot run a plan. Write the files, then list each file you wrote.
