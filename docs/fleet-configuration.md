@@ -323,10 +323,16 @@ time in the pass. A stalled check must leave later check-ins able to run.
 A script that runs as the managed account searches the Agent's `PATH` and then
 `~/.local/bin`. So it finds every program that a
 [`program:NAME` fact](machine-inspection.md#select-checks) reports. When both
-hold a program, the script takes the copy on the Agent's `PATH`. The other
-commands Handspike runs as the account take the one in `~/.local/bin`. To choose
-a copy in a script, give its full path. A home directory whose path holds a colon
-adds no folder, because `PATH` would read it as two.
+hold a program, the script takes the copy on the Agent's `PATH`. A program that
+Handspike itself looks up by name as the account comes from `~/.local/bin` first.
+A home directory whose path holds a colon adds no folder, because `PATH` would
+read it as two.
+
+To choose a copy in a script, give its full path or put its folder at the start of
+`PATH`. A folder that a script adds to the end is searched after `~/.local/bin`.
+In the same way, `command -v tool || echo /folder/tool` gives the copy in
+`~/.local/bin` when there is one, and `. file` finds a `file` there before one
+in the working folder. Write `. ./file`.
 
 A script that runs as root gets the `PATH` that sudo sets. Where the sudo rules
 set no `secure_path`, as on macOS by default, sudo passes on the caller's `PATH`
