@@ -1,0 +1,1 @@
+- Find programs in `~/.local/bin` from Bash that runs as the managed account, in steps and procedures. Before, a `program:NAME` fact could report a program there that the step then could not find. The folder is searched last, so a script that finds a program on the Agent's `PATH` today still runs the same copy.

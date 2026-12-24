@@ -97,7 +97,17 @@ kill -KILL -- "-$timer" 2>/dev/null
 
 // A shell gives 128 or more for a program that a signal ended. The launcher never exits so for the
 // script, so such an exit says that the launcher itself died and stopped nothing.
-const asUser = `${launch}
+//
+// A `program:` fact also looks in ~/.local/bin, so the script must find what is there. It goes last,
+// so that it replaces no program the Agent's PATH holds. The entry is added here and not to every
+// isolated run, because a sudo without secure_path would pass it on to a root script. A home that
+// holds a colon would read as two entries.
+const asUser = `
+case $HOME in
+  *:*) ;;
+  *) case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$PATH:$HOME/.local/bin";; esac;;
+esac
+${launch}
 [ "$code" -lt 128 ] || exit 125
 exit "$code"
 `;

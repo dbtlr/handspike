@@ -84,7 +84,7 @@ The check is the drift test. It runs again at later check-ins, so it must change
 
 Translate each command's failure into an explicit exit, as `|| exit 3` does above. A stray 1 or 2 from a failing command would read as absent or outdated. After apply the check must exit 0, and after down it must exit 1, or the step fails.
 
-Each body runs in non-login Bash, from the managed account's home folder, with only the declared inputs and `HANDSPIKE_STATE`, the step's declared state: `present` or `absent`. A check in a drift pass gets `present`. A step with nothing to do on some Nodes, such as one a variable turns off, can exit 0 when `HANDSPIKE_STATE` is `present` and 1 when it is `absent`, so it settles under either declaration without running its apply or down. A `user` or `sudo` body gets the Agent's `PATH`. A `root` body runs through sudo, which sets root's own environment, `HOME` and `PATH` included, so reach the managed account's files there through the working directory, not `$HOME`. The Bash source is literal: handspike substitutes variables in `inputs`, never in the bodies.
+Each body runs in non-login Bash, from the managed account's home folder, with only the declared inputs and `HANDSPIKE_STATE`, the step's declared state: `present` or `absent`. A check in a drift pass gets `present`. A step with nothing to do on some Nodes, such as one a variable turns off, can exit 0 when `HANDSPIKE_STATE` is `present` and 1 when it is `absent`, so it settles under either declaration without running its apply or down. A `user` or `sudo` body searches the Agent's `PATH` and then `~/.local/bin`, so it finds every program that a `program:NAME` fact reports. When both hold a program, the body takes the copy on the Agent's `PATH`, while handspike's own commands take the one in `~/.local/bin`. Give a program's full path to choose a copy, and also in a sudo call: on macOS, sudo passes the body's `PATH` on to root by default. A `root` body runs through sudo, whose rules on each Node decide its `HOME` and `PATH`, so reach the managed account's files there through the working directory, not `$HOME`. The Bash source is literal: handspike substitutes variables in `inputs`, never in the bodies.
 
 ## Pass outputs between steps
 
@@ -198,7 +198,7 @@ When the command is dynamic, omit the list and let the script check. Use `sudo -
 | `git` | The system Git reports a version. |
 | `xcode-tools` | The macOS developer tools include a compiler. |
 | `homebrew` | A Homebrew installation is present. |
-| `program:NAME` | An executable `NAME` is on the account's `PATH`. |
+| `program:NAME` | An executable `NAME` is in `~/.local/bin` or on the account's `PATH`. |
 | `writable:PATH` | The account can write to the directory: an absolute path or one under `~/`. |
 
 `layers/os-darwin/scripts.yaml`:

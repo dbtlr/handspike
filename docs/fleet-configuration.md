@@ -284,8 +284,8 @@ The Hub shows the checks and requires a reviewed digest. See
 A failed network check suspends later work until verification and fresh approval.
 
 The Agent runs each step's check, apply and optional down with non-login Bash
-by default as the managed account, from its home directory, with the Agent's `PATH` and
-explicit environment inputs. Bash source
+by default as the managed account, from its home directory, with explicit
+environment inputs and [the Agent's `PATH`](#where-a-script-finds-programs). Bash source
 stays literal. Validate Bash syntax before interpreting a check's exit code.
 Checks must be safe to repeat without changing the managed state.
 
@@ -317,6 +317,22 @@ Set `checkTimeoutSeconds` (default 30) and `changeTimeoutSeconds` (default 600)
 to positive whole seconds to change the limits. The change limit applies to
 each apply or down. A check during a drift pass also respects the remaining
 time in the pass. A stalled check must leave later check-ins able to run.
+
+#### Where a script finds programs
+
+A script that runs as the managed account searches the Agent's `PATH` and then
+`~/.local/bin`. So it finds every program that a
+[`program:NAME` fact](machine-inspection.md#select-checks) reports. When both
+hold a program, the script takes the copy on the Agent's `PATH`. The other
+commands Handspike runs as the account take the one in `~/.local/bin`. To choose
+a copy in a script, give its full path. A home directory whose path holds a colon
+adds no folder, because `PATH` would read it as two.
+
+A script that runs as root gets the `PATH` that sudo sets. Where the sudo rules
+set no `secure_path`, as on macOS by default, sudo passes on the caller's `PATH`
+instead. A root step then gets the Agent's `PATH` without the added folder. A sudo
+call inside a managed-account script passes on that script's `PATH`, which ends
+with `~/.local/bin`. Give the full path of a program that such a call runs.
 
 #### What happens at the limit
 
