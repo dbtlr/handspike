@@ -36,6 +36,40 @@ Numbers in names do not set the order of steps: an unquoted `10` can run before
 `08`. A step that needs another must take its output or, in a recipe, name a
 reference to it. To number steps for the reader, use names such as `step-01`.
 
+## Check a folder before you plan
+
+`node plan` needs the Hub's database and a Node that has reported. To check a
+folder before any Node has paired, or an edit before you plan it, run:
+
+```sh
+handspike-hub fleet check --fleet "$checkout"
+```
+
+The check needs only the `handspike-hub` program and the folder. It opens no
+database, calls no Hub or Node, and writes nothing. It composes every Node that
+the folder declares, plans each one as if it had reported nothing, and reads
+every procedure.
+
+- **Refusals** are what the Hub would refuse, each with its file where one file
+  holds it, and the Nodes and procedures it affects. The check gives the first
+  refusal of each Node and each procedure. Fix them and check again, because a
+  fix can uncover the next one.
+- **Warnings** are declarations that the Hub accepts and no Node gets as
+  declared: an apt package on a Mac, a file that is not UTF-8 text or is over
+  262144 bytes, a job for a named account without `availability: unattended`, a
+  `checkInInterval` or a set of sudo checks out of bounds, or a first apply with
+  more work than one run carries.
+- **Not checked** lists what the check left out. It reads the rollout stages of
+  procedures only once nothing else is refused.
+
+The check exits 0 when nothing is refused, also when it warns, and 65 when
+something is. The result is JSON on stdout.
+
+A folder that passes can still have work held, or a plan refused, for what only a
+Node can tell: its installed packages, facts, sudo rights and existing files. The
+check also takes any value for a procedure's inputs, and does not read the
+[server recipe](server-access.md). Review the plan before you apply.
+
 ## Select scopes with tags
 
 A Node declares its tags in `fleet/hosts/<name>.yaml`. For example, this Node

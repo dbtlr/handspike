@@ -1,7 +1,9 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
+import { hub } from '@handspike/hub/src/application.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { mockProcess } from '@loomcli/testing';
 import { expect, test } from 'vite-plus/test';
 
 import { effectiveRecipes } from '../evals/recipes/effective.js';
@@ -69,4 +71,9 @@ test.each(examples)('the example checkout in $name composes for each Node', asyn
   // A procedure the example declares must be one the Hub can plan on the example's own Nodes.
   const declared = [...files.keys()].filter((path) => path.startsWith('fleet/procedures/'));
   expect(Object.keys(await effectiveProcedures(checkout))).toHaveLength(declared.length);
+  // The step the skill names before planning passes it. It may warn, because a Node made up here can
+  // run another system than the example is for.
+  const checking = mockProcess({ argv: ['fleet', 'check', '--fleet', checkout] });
+  expect(await hub.run({ process: checking })).toBe(0);
+  expect(JSON.parse(checking.stdout.text)).toMatchObject({ refusals: [] });
 });

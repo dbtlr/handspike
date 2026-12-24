@@ -12,7 +12,7 @@ import { takePushLock } from '../apply/push-lock.js';
 import { agentConnections } from '../database/agent-connections.js';
 import { attemptWork, latestRecorded } from '../database/attempts.js';
 import type { RecordedMachine } from '../database/attempts.js';
-import { networkDetail, networkHold } from '../database/network-hold.js';
+import { networkChecksFor, networkDetail, networkHold } from '../database/network-hold.js';
 import { pairingOf } from '../database/pairing.js';
 import { newProcedureRunIdentity, procedureStore } from '../database/procedures.js';
 import type {
@@ -244,7 +244,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         steps,
         work: () => ({
           changes: plannedChanges(steps),
-          operations: stageOperations(database, node, steps),
+          operations: stageOperations(networkChecksFor(database, node), steps),
         }),
       })),
       ...(stage.rollout !== undefined && {
@@ -335,7 +335,7 @@ export function procedureRunner(settings: ProcedureRunnerSettings): ProcedureRun
         const steps = downs.map(
           (down) => composedDowns.find(({ inputs }) => inputs.name === down.name)!.inputs,
         );
-        const operations = downOperations(database, node, steps);
+        const operations = downOperations(networkChecksFor(database, node), steps);
         return {
           large: rollbackSizeProblem(name, node, operations),
           listed: [],

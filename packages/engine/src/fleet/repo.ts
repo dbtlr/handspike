@@ -12,9 +12,16 @@ export class InvalidFleetFileError extends FatalError {
   static override readonly code = 'invalid-fleet-file';
   static override readonly exitCode = EX_DATAERR;
 
+  /** The file, with the place in it where one is known. */
+  readonly file: string;
+  readonly problem: string;
+
   constructor(file: string, problems: readonly string[]) {
-    super(`${file} is invalid: ${problems.join('; ')}. Fix the file and run handspike again.`);
+    const problem = problems.join('; ');
+    super(`${file} is invalid: ${problem}. Fix the file and run handspike again.`);
     this.name = 'InvalidFleetFileError';
+    this.file = file;
+    this.problem = problem;
   }
 }
 
@@ -96,44 +103,66 @@ export type Fleet = {
   hosts: Host[];
 };
 
-/** Read every Node and check that its name matches the file declaring it. */
+async function readHost(repo: string, name: string): Promise<Host> {
+  const path = join(repo, 'fleet', 'hosts', `${name}.yaml`);
+  const shown = relative(repo, path);
+  let raw: unknown;
+  try {
+    raw = parseFleetYaml(await readFile(path, 'utf8'));
+  } catch (error) {
+    throw new InvalidFleetFileError(shown, [
+      error instanceof Error ? error.message : 'not valid YAML',
+    ]);
+  }
+  if (raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'roles')) {
+    rejectRole(shown);
+  }
+  const parsed = hostSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new InvalidFleetFileError(
+      shown,
+      parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`),
+    );
+  }
+  if (parsed.data.name !== name) {
+    throw new InvalidFleetFileError(shown, [
+      `name is "${parsed.data.name}" but the file is named "${name}"`,
+    ]);
+  }
+  return parsed.data;
+}
+
+/**
+ * Reads every Node's file and checks that its name matches, in order of name. A file it refuses
+ * does not hide the others: `errors` holds each one, by the name its file gives the Node.
+ */
+export async function readHosts(
+  repo: string,
+): Promise<{ hosts: Host[]; errors: { name: string; error: Error }[] }> {
+  const dir = join(repo, 'fleet', 'hosts');
+  const names = existsSync(dir)
+    ? (await readdir(dir))
+        .filter((file) => file.endsWith('.yaml'))
+        .toSorted()
+        .map((file) => file.slice(0, -'.yaml'.length))
+    : [];
+  const read = await Promise.allSettled(names.map(async (name) => readHost(repo, name)));
+  return {
+    errors: read.flatMap((each, index) =>
+      each.status === 'rejected' ? [{ error: each.reason as Error, name: names[index]! }] : [],
+    ),
+    hosts: read.flatMap((each) => (each.status === 'fulfilled' ? [each.value] : [])),
+  };
+}
+
+/** Read every Node, or throw what is wrong with the first file that holds none. */
 export async function loadFleet(repo: string): Promise<Fleet> {
   await rejectRoles(repo);
-  const dir = join(repo, 'fleet', 'hosts');
-  const files = existsSync(dir)
-    ? (await readdir(dir)).filter((f) => f.endsWith('.yaml')).toSorted()
-    : [];
-  const hosts = await Promise.all(
-    files.map(async (file) => {
-      const path = join(dir, file);
-      const shown = relative(repo, path);
-      let raw: unknown;
-      try {
-        raw = parseFleetYaml(await readFile(path, 'utf8'));
-      } catch (error) {
-        throw new InvalidFleetFileError(shown, [
-          error instanceof Error ? error.message : 'not valid YAML',
-        ]);
-      }
-      if (raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'roles')) {
-        rejectRole(shown);
-      }
-      const parsed = hostSchema.safeParse(raw);
-      if (!parsed.success) {
-        throw new InvalidFleetFileError(
-          shown,
-          parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`),
-        );
-      }
-      const expected = file.slice(0, -'.yaml'.length);
-      if (parsed.data.name !== expected) {
-        throw new InvalidFleetFileError(shown, [
-          `name is "${parsed.data.name}" but the file is named "${expected}"`,
-        ]);
-      }
-      return parsed.data;
-    }),
-  );
+  const { errors, hosts } = await readHosts(repo);
+  const [first] = errors;
+  if (first !== undefined) {
+    throw first.error;
+  }
   return { repo, hosts };
 }
 

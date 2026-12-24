@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 
 import type { NodeIdentity } from '@handspike/api/identity.js';
 import { maxRunBytes, maxRunOperations, runOperationSchema } from '@handspike/api/run.js';
-import type { RunOperation } from '@handspike/api/run.js';
+import type { NetworkChecks, RunOperation } from '@handspike/api/run.js';
 import { operation } from '@handspike/engine/formula/formula.js';
 import type { Operation } from '@handspike/engine/formula/formula.js';
 import { describeOperation } from '@handspike/engine/formula/run.js';
@@ -56,8 +56,7 @@ export function networkProblem(
 // A step or down that changes the network is an attended barrier followed by the Node's connection
 // checks.
 function sendable(
-  database: Database,
-  node: NodeIdentity,
+  checks: NetworkChecks,
   { changesNetwork, name, stage }: ProcedureStepInputs,
   planned: Operation,
 ): RunOperation {
@@ -66,7 +65,7 @@ function sendable(
     ...planned,
     attended: network,
     barrier: network,
-    ...(network && { network: networkChecksFor(database, node) }),
+    ...(network && { network: checks }),
   });
   if (!parsed.success) {
     throw new ProcedureRefusedError(
@@ -76,32 +75,33 @@ function sendable(
   return parsed.data;
 }
 
-/** The run a stage is on `node`: one operation for each step, each waiting for the one above it. */
+/**
+ * The run a stage is on a Node: one operation for each step, each waiting for the one above it.
+ * `checks` follow each step that changes the network, as `networkChecksFor` gives them.
+ */
 export function stageOperations(
-  database: Database,
-  node: NodeIdentity,
+  checks: NetworkChecks,
   steps: readonly ProcedureStepInputs[],
 ): RunOperation[] {
   return steps.map((step, index) => {
     const above = steps[index - 1];
     const requires = above === undefined ? [] : [procedureThing(above)];
-    return sendable(database, node, step, operation(procedureStep, step, requires));
+    return sendable(checks, step, operation(procedureStep, step, requires));
   });
 }
 
 /**
- * The run that rolls a stage back on `node`: one operation for each of `downs`, in the order given,
+ * The run that rolls a stage back on a Node: one operation for each of `downs`, in the order given,
  * each waiting for the one before it.
  */
 export function downOperations(
-  database: Database,
-  node: NodeIdentity,
+  checks: NetworkChecks,
   downs: readonly ProcedureDownInputs[],
 ): RunOperation[] {
   return downs.map((down, index) => {
     const before = downs[index - 1];
     const requires = before === undefined ? [] : [procedureDownThing(before)];
-    return sendable(database, node, down, operation(procedureDown, down, requires));
+    return sendable(checks, down, operation(procedureDown, down, requires));
   });
 }
 
@@ -111,7 +111,7 @@ const pushMargin = 4096;
 /** Says that `what` is more than one run carries to `node`, or `undefined` when it is not. */
 export function sizeProblem(
   what: string,
-  node: NodeIdentity,
+  node: string,
   operations: readonly RunOperation[],
 ): string | undefined {
   if (operations.length > maxRunOperations) {

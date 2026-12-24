@@ -63,8 +63,8 @@ const lists = ({ kind, name }: RolloutEntry, declaration: Declaration): boolean 
     ? declaration.uses.includes(name)
     : declaration.kind === kind && declaration.name === name;
 
-// A file by another ending would be no procedure, and hold nothing.
-async function refuseOtherEndings(repo: string) {
+/** Refuses a procedure's file by another ending, which would be no procedure and hold nothing. */
+export async function refuseOtherEndings(repo: string) {
   const files = await readdir(join(repo, procedureFolder)).catch(() => []);
   const other = files.find((file) => file.endsWith('.yml'));
   if (other !== undefined) {

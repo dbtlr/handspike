@@ -175,6 +175,7 @@ export default defineConfig({
           'apps/hub/src/apply/fixture.ts',
           'apps/hub/src/apply/push-lock.ts',
           'apps/hub/src/fleet-node.test.ts',
+          'apps/hub/src/actions/fleet-check.test.ts',
           'apps/hub/src/actions/node-plan.test.ts',
           'apps/hub/src/actions/node-access.test.ts',
           'apps/hub/src/actions/node-apply.test.ts',

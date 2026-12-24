@@ -62,8 +62,7 @@ test('the downs of an attempt run stage by stage in reverse, one operation for e
   const [onA, onB] = stages[1]!.nodes;
   expect(onB?.downs[0]?.inputs.inputs).toEqual({ PORT: '9090' });
   const operations = downOperations(
-    database,
-    nodeA,
+    'agent',
     onA!.downs.map(({ inputs }) => inputs),
   );
   expect(operations).toMatchObject([
