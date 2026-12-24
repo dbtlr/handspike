@@ -42,6 +42,7 @@ test('the skill holds examples in every file but the command references', () => 
     'references/procedures.md',
     'references/recipes.md',
     'references/scripts.md',
+    'references/shell-and-git.md',
     'references/workspaces.md',
   ]);
 });

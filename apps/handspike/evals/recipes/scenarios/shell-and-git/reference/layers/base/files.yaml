@@ -1,0 +1,3 @@
+'~/.config/fleet-shell/env.sh': { template: true }
+'~/.config/fleet-shell/zshrc': { template: true }
+'~/.config/fleet-shell/bashrc': { template: true }

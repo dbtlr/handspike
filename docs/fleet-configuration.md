@@ -131,6 +131,15 @@ The template flag applies to plain text. It can stand alone or accompany a mode.
 It inherits independently like a mode. A narrower scope can turn it off with
 `template: false`. A link or absence clears it.
 
+A narrower scope's file replaces a wider one whole. To build one file from pieces
+that several scopes supply, make it a template in the base scope with one variable
+per piece, each with an empty default. A scope adds its piece by setting the
+variable, and the piece goes when the scope no longer applies. The
+`handspike-recipes` skill shows this for shell startup files in
+[`references/shell-and-git.md`](../apps/handspike/skills/handspike-recipes/references/shell-and-git.md),
+with a line that loads the file from `~/.zshrc` or `~/.bashrc` and a step that
+sets single Git keys, so that both files stay open to other programs.
+
 ## Grant apply
 
 A scope can supply a list in `grants.yaml`. For example, `[apply]` gives each

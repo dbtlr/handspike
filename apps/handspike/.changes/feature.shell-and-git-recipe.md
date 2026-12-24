@@ -1,0 +1,1 @@
+- Add a worked example to `handspike-recipes` for shell startup files and Git settings. Several scopes build one file from pieces, one line in `~/.zshrc`, `~/.bashrc` and the login files loads it, and single Git keys are set beside what `git` and `gh` write.

@@ -1,0 +1,44 @@
+shell-file:
+  inputs: [main, load]
+  steps:
+    line:
+      inputs:
+        MAIN: { entry: main }
+        LOAD: { entry: load }
+      check: |
+        # The shell reads the first of these files that exists.
+        for name in $MAIN; do main="$HOME/$name"; test -e "$main" && break; done
+        test -f "$main" || exit 1
+        grep -Fxq -- "[ ! -f ~/$LOAD ] || . ~/$LOAD" "$main"
+        case $? in 0) exit 0 ;; 1) exit 1 ;; *) exit 3 ;; esac
+      apply: |
+        for name in $MAIN; do main="$HOME/$name"; test -e "$main" && break; done
+        # A last line without a newline would swallow the new one.
+        if test -s "$main" && test -n "$(tail -c 1 "$main")"; then echo >> "$main" || exit 1; fi
+        printf '%s\n' "[ ! -f ~/$LOAD ] || . ~/$LOAD" >> "$main"
+  entries:
+    zsh-login: { main: .zprofile, load: .config/fleet-shell/env.sh }
+    zsh: { main: .zshrc, load: .config/fleet-shell/zshrc }
+    bash-login: { main: .bash_profile .bash_login .profile, load: .config/fleet-shell/env.sh }
+    bash: { main: .bashrc, load: .config/fleet-shell/bashrc }
+git-config:
+  inputs: [key, value]
+  steps:
+    set:
+      needsFacts: [git]
+      inputs:
+        KEY: { entry: key }
+        VALUE: { entry: value }
+      check: |
+        current=$(git config --global --get "$KEY")
+        case $? in
+          0) test "$current" = "$VALUE" || exit 2 ;;
+          1) exit 1 ;;
+          *) exit 3 ;;
+        esac
+      apply: |
+        git config --global --replace-all "$KEY" "$VALUE"
+      down: |
+        git config --global --unset-all "$KEY"
+  entries:
+    default-branch: { key: init.defaultBranch, value: main }
