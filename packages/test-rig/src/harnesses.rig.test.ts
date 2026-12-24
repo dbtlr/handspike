@@ -35,6 +35,16 @@ const pluginList = z.array(
 );
 
 const plugin = 'sample@fleet-sample';
+const option = { description: 'An option', title: 'Option', type: 'string' };
+/** A plugin that its author disabled by default, with an option and a secret for a person to fill in. */
+const manifest = {
+  defaultEnabled: false,
+  description: 'Sample',
+  name: 'sample',
+  userConfig: { greeting: option, phrase: { ...option, sensitive: true } },
+  version: '1.0.0',
+};
+const savedOptions = { greeting: 'mine', phrase: 'synthetic-value' };
 const firstUrl = 'http://127.0.0.1:9/mcp';
 const secondUrl = 'http://127.0.0.1:9/mcp/v2';
 const ownUrl = 'http://127.0.0.1:9/own';
@@ -147,7 +157,7 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
           [
             'mkdir -p sample/.claude-plugin sample/skills/hello && cd sample && git init -q',
             'commit() { git add -A && git -c user.name=user -c user.email=user@example.com commit -qm "$1" && git rev-parse HEAD; }',
-            `echo '{"name":"sample","version":"1.0.0","description":"Sample"}' > .claude-plugin/plugin.json`,
+            `echo '${JSON.stringify(manifest)}' > .claude-plugin/plugin.json`,
             String.raw`printf -- '---\nname: hello\ndescription: Say hello\n---\none\n' > skills/hello/SKILL.md`,
             'commit one && echo two >> skills/hello/SKILL.md && commit two && pwd',
           ].join('\n'),
@@ -245,6 +255,15 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
           .trim()
           .split('\n')
           .at(-1);
+      /** The options a person saved for the plugin, the secret one included. */
+      const optionsStay = async () => {
+        const read = z.looseObject({
+          pluginConfigs: z.record(z.string(), z.looseObject({ options: z.unknown() })),
+        });
+        const { pluginConfigs } = read.parse(JSON.parse(await inHome('cat .claude/settings.json')));
+        expect(pluginConfigs[plugin]?.options).toMatchObject({ greeting: savedOptions.greeting });
+        expect(await inHome('cat .claude/.credentials.json')).toContain(savedOptions.phrase);
+      };
       /** The account's own settings and servers, which no apply may change. */
       const ownStays = async () => {
         const settingsText = await inHome('cat .claude/settings.json');
@@ -261,6 +280,7 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
         first,
         inHome,
         name,
+        optionsStay,
         ownStays,
         pin,
         planned,
@@ -299,6 +319,10 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
 
     await each(async (node) => {
       const { apply, checkedAt, drift, inHome, name, ownStays, planned, plugins, settled } = node;
+      await inHome(
+        `printf '%s' '${JSON.stringify(savedOptions)}' | claude plugin configure ${plugin} --values-stdin`,
+      );
+      await node.optionsStay();
       // What a person adds with the harness's own command is nobody's drift.
       await inHome(`claude mcp add --scope user --transport http added ${ownUrl}`);
       const seen = await checkedAt();
@@ -322,6 +346,7 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       await settled();
       await node.readsServer(firstUrl);
       await ownStays();
+      await node.optionsStay();
       expect(await plugins()).toEqual([{ enabled: true, version: '1.0.0' }]);
       expect(await inHome('claude mcp get added 2>&1 || true')).toContain(ownUrl);
       say(`${name}: a server someone added is not drift, and one apply corrected 4 outside edits`);
@@ -340,7 +365,10 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       await ownStays();
       expect(await plugins()).toEqual([{ enabled: true, version: '1.0.0' }]);
       expect(await skillText()).toBe('two');
-      say(`${name}: the new address reached all five, and the plugin moved to a new commit`);
+      await node.optionsStay();
+      say(
+        `${name}: the new address reached all five, and the plugin moved to a new commit with its saved options`,
+      );
     });
 
     const withoutServers = page('layers/base/keys.yaml').slice(

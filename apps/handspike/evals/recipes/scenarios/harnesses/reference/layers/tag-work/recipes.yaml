@@ -40,10 +40,16 @@ recipes:
         apply: |
           PATH="$HOME/.local/share/mise/shims:$PATH"
           id="$PLUGIN@fleet-$PLUGIN"
-          # An update compares versions, not commits, so an installed copy goes first.
-          "$PROGRAM" plugin uninstall --keep-data "$id" >/dev/null 2>&1
+          copy="$HOME/.claude/plugins/cache/fleet-$PLUGIN"
+          git --version >/dev/null || { echo 'Claude Code needs Git to download a plugin.' >&2; exit 3; }
           "$PROGRAM" plugin marketplace add "$HOME/.local/share/fleet-plugins/$PLUGIN" || exit 3
-          "$PROGRAM" plugin install "$id"
+          # Claude Code keeps a copy whose version did not change, so the copy goes first.
+          # An uninstall would also delete the options that a person saved for the plugin.
+          if test -e "$copy"; then rm -r "$copy" || exit 3; fi
+          "$PROGRAM" plugin install "$id" || exit 3
+          # Some plugins are disabled until someone enables them.
+          tr -d '[:space:]' < "$HOME/.claude/settings.json" | grep -Fq "\"$id\":true" ||
+            "$PROGRAM" plugin enable --scope user "$id"
         down: |
           PATH="$HOME/.local/share/mise/shims:$PATH"
           "$PROGRAM" plugin uninstall "$PLUGIN@fleet-$PLUGIN" || exit 3

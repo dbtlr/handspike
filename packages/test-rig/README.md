@@ -472,12 +472,12 @@ The harness test, `src/harnesses.rig.test.ts`, applies the `handspike-recipes` s
 )
 ```
 
-The test prints the key lines of its proof, each on a line that starts with `[harnesses]`. Each account starts with settings of its own for Claude Code and Codex, and with an MCP server of its own in both. The plugin comes from a Git repository on the guest with two commits of one version. The test checks on each Node that:
+The test prints the key lines of its proof, each on a line that starts with `[harnesses]`. Each account starts with settings of its own for Claude Code, a comment of its own in the Codex file, and an MCP server of its own in both. The plugin comes from a Git repository on the guest with two commits of one version. The test checks on each Node that:
 
 1. One apply installs Claude Code, Codex, OpenCode, Grok and Antigravity through mise, sets the keys and installs the plugin at the pinned commit. A second has nothing to do.
 2. Each of the five programs reports the MCP server, and the account's own settings and servers are still there.
 3. A server that someone adds is not drift. A changed server, a changed setting in a JSON and a TOML file and a disabled plugin are, and one apply corrects them.
-4. A new server address and a new commit of the same plugin version arrive with one apply.
+4. A new server address and a new commit of the same plugin version arrive with one apply. The option and the secret that a person saved for the plugin survive that, and the apply that enables it again.
 5. After the declarations go and the plugin is declared absent, the server is gone from all five harnesses, and the plugin and its marketplace from Claude Code. A second apply removes the marketplace file and leaves nothing to do. What the account added stays.
 
 The test removes the guest folder, `~/handspike-harnesses`, at the end. It leaves Git installed on Debian. Run `bun run rig:down` and close the tmux session afterward.

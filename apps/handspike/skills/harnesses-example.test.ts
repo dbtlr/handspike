@@ -1,4 +1,11 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { hostSchema } from '@handspike/engine/fleet/schema.js';
@@ -9,7 +16,7 @@ import { beforeEach, describe, expect, test } from 'vite-plus/test';
 import { skillExample } from './examples.js';
 
 // The plugin step of the skill's page on agent harnesses, run by the real Bash on records in the
-// form Claude Code 2.1.358 writes. The rig proof runs the same step with the real Claude Code.
+// form Claude Code 2.1.357 writes. The rig proof runs the same step with the real Claude Code.
 
 const example = skillExample('references/harnesses.md').files;
 const commit = '0123456789abcdef0123456789abcdef01234567';
@@ -119,14 +126,37 @@ describe('the plugin commands', () => {
   };
   const calls = () => readFileSync(join(home, 'calls'), 'utf8').trim().split('\n');
 
-  test('apply installs although there is nothing to uninstall first', async () => {
-    claude('uninstall');
+  const installs = [
+    `plugin marketplace add $HOME/.local/share/fleet-plugins/sample`,
+    `plugin install ${id}`,
+  ];
+  const called = () => calls().map((call) => call.replace(home, '$HOME'));
+
+  test('apply replaces the installed copy and never uninstalls', async () => {
+    claude();
+    enabled(true);
+    put('.claude/plugins/cache/fleet-sample/sample/1.0.0/old', '');
+    put('.claude/plugins/cache/fleet-other/other/1.0.0/kept', '');
     expect(await run('apply')).toBe(0);
-    expect(calls()).toEqual([
-      `plugin uninstall --keep-data ${id}`,
-      `plugin marketplace add ${home}/.local/share/fleet-plugins/sample`,
-      `plugin install ${id}`,
-    ]);
+    expect(called()).toEqual(installs);
+    expect(readdirSync(join(home, '.claude/plugins/cache'))).toEqual(['fleet-other']);
+  });
+
+  test('apply enables a plugin that its author disabled by default', async () => {
+    claude();
+    enabled(false);
+    expect(await run('apply')).toBe(0);
+    expect(called()).toEqual([...installs, `plugin enable --scope user ${id}`]);
+  });
+
+  test('apply without Git stops before it touches the installed copy', async () => {
+    claude();
+    put('.claude/plugins/cache/fleet-sample/sample/1.0.0/old', '');
+    put('.local/share/mise/shims/git', '#!/bin/sh\nexit 1\n');
+    chmodSync(join(home, '.local/share/mise/shims/git'), 0o755);
+    expect(await run('apply')).toBe(3);
+    expect(existsSync(join(home, 'calls'))).toBe(false);
+    expect(readdirSync(join(home, '.claude/plugins/cache'))).toEqual(['fleet-sample']);
   });
 
   test.each(['marketplace add', 'plugin install'])('apply fails when %s does', async (fails) => {

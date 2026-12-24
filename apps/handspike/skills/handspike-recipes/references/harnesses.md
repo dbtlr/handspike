@@ -97,21 +97,22 @@ Declare only the harnesses a Node uses, in a scope that reaches just those Nodes
 
 ### Settings
 
-- **One owner for updates.** The packages lane keeps each harness current here, so the update keys turn off the harness's own. Antigravity has no key for it: set `AGY_CLI_DISABLE_AUTO_UPDATE=true` in a [shell startup file](shell-and-git.md). mise can hold a new release back for some days: see `minimumReleaseAge` in [packages](packages.md#declare-packages).
+- **One owner for updates.** The packages lane upgrades each harness at an apply, so the update keys turn off the harness's own updates. Add `autoUpdate: true` to an item for upgrades between applies. Antigravity has no key for it: set `AGY_CLI_DISABLE_AUTO_UPDATE=true` in a [shell startup file](shell-and-git.md). mise can hold a new release back for some days: see `minimumReleaseAge` in [packages](packages.md#declare-packages).
 - **Lists that others add to.** Use `hold: contain` for permission rules and for hooks, such as `[hooks, PreToolUse]` in Claude Code. Scopes add entries, and an entry that a person or a tool adds stays.
 - **Paths in values.** A value that starts with `~/` is written as an absolute path, which Codex needs.
 
 ### MCP servers
 
-- **Declare the whole entry** under the server's name with `hold: enforce`. An outside edit to it is drift, and the servers beside it are not touched.
-- **Change** a server by editing its value. **Remove** it by deleting the declaration: the next operator apply removes the entry if handspike added it and nobody changed it since. An entry that was there first stays, so remove that one by hand.
+- **Declare the whole entry** under the server's name with `hold: enforce`. An outside edit to it is drift, and the servers beside it are not touched. When a person lets Codex remember its approval of one of the server's tools, Codex saves that inside the entry, and every apply to it fails until someone deletes the entry's `tools` tables.
+- **Add one by hand** with the harness's own command, such as `codex mcp add`. In a `config.toml` that handspike created, a `[mcp_servers.<name>]` table typed in an editor makes the file invalid, and Codex then refuses to start.
+- **Change** a server by editing its value. **Withdraw** it by deleting the declaration: the next operator apply takes the entry out if handspike added it and nobody changed it since. An entry that was there first stays. When Grok or Codex has rewritten the entry as a table of its own, that apply fails instead. Then take the entry out with the harness's command, such as `grok mcp remove docs`, and apply again.
 - **Backups.** Before a change, the Agent saves the whole file under `~/.local/state/handspike/backups` on the Node. `~/.claude.json` also holds account details, so its copies do too.
 - **Secrets.** handspike cannot deliver one yet. Leave a server that needs a token to the operator.
-- **Comments.** handspike cannot manage a JSON file that holds comments. Where an account keeps `opencode.jsonc`, `opencode.json` can sit beside it.
+- **Comments.** handspike cannot manage a JSON file that holds comments. Where an account keeps `opencode.jsonc`, `opencode.json` can sit beside it. OpenCode prefers `opencode.jsonc` where both set a key, and handspike does not see that, so take the managed keys out of it first.
 
 ## Install a Claude Code plugin
 
-Naming a plugin in `settings.json` does not install it. This recipe writes a small marketplace that pins the plugin to one commit, then installs from it. Each plugin gets a marketplace of its own, so any scope can add one.
+Naming a plugin in `settings.json` does not install it. This recipe writes a small marketplace that pins the plugin to one commit, then installs from it. Each plugin gets a marketplace of its own, so any scope can add one. The Node needs Git, which Claude Code uses for the download.
 
 `layers/base/recipes.yaml`:
 ```yaml
@@ -162,10 +163,16 @@ recipes:
         apply: |
           PATH="$HOME/.local/share/mise/shims:$PATH"
           id="$PLUGIN@fleet-$PLUGIN"
-          # An update compares versions, not commits, so an installed copy goes first.
-          "$PROGRAM" plugin uninstall --keep-data "$id" >/dev/null 2>&1
+          copy="$HOME/.claude/plugins/cache/fleet-$PLUGIN"
+          git --version >/dev/null || { echo 'Claude Code needs Git to download a plugin.' >&2; exit 3; }
           "$PROGRAM" plugin marketplace add "$HOME/.local/share/fleet-plugins/$PLUGIN" || exit 3
-          "$PROGRAM" plugin install "$id"
+          # Claude Code keeps a copy whose version did not change, so the copy goes first.
+          # An uninstall would also delete the options that a person saved for the plugin.
+          if test -e "$copy"; then rm -r "$copy" || exit 3; fi
+          "$PROGRAM" plugin install "$id" || exit 3
+          # Some plugins are disabled until someone enables them.
+          tr -d '[:space:]' < "$HOME/.claude/settings.json" | grep -Fq "\"$id\":true" ||
+            "$PROGRAM" plugin enable --scope user "$id"
         down: |
           PATH="$HOME/.local/share/mise/shims:$PATH"
           "$PROGRAM" plugin uninstall "$PLUGIN@fleet-$PLUGIN" || exit 3
@@ -187,9 +194,9 @@ use:
 ```
 
 - **Add a plugin** with two uses like the last two. `plugin` is the name in the plugin's own manifest, and `commit` is a full commit ID in lowercase. A plugin runs code as the account, so read a commit before you pin it.
-- **Update** by changing `commit`. The step removes the installed copy and installs the new commit, also when the plugin's version number did not change. If the download fails, the plugin is missing until the next apply. Open sessions pick up the change when they restart.
+- **Update** by changing `commit`. The step replaces the installed copy, also when the plugin's version number did not change, and keeps the options that a person saved for the plugin. If the download fails, the plugin does not load until an apply succeeds. Open sessions pick up the change when they restart.
 - **What drifts.** A plugin that someone removes, disables or installs at another commit is drift. The check reads Claude Code's own record, `installed_plugins.json`. It fails, and says nothing about the plugin, when Claude Code changes that file's version.
-- **Remove** in two applies. First set `state: absent` on the `sample-plugin` use. Once every Node has applied it, delete both uses, and declare the marketplace file `state: absent` in `files.yaml` to remove it too.
+- **Remove** in two applies. First set `state: absent` on the `sample-plugin` use. Once every Node has applied it, delete both uses, and declare the marketplace file `state: absent` in `files.yaml` to remove it too. The first apply also deletes the plugin's saved options. Where someone had already uninstalled the plugin, its marketplace stays registered: run `claude plugin marketplace remove fleet-sample` there.
 - **An earlier installation** of the same plugin from another marketplace stays, and Claude Code then loads both. Uninstall it by hand.
 - **Where Claude Code looks.** The keys and the step assume that `CLAUDE_CONFIG_DIR` is unset.
 - **Other harnesses.** Codex can install from the same marketplace, but does not report which commit it installed, so no step here covers it.
