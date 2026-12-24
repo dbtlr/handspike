@@ -20,7 +20,7 @@ unlisted ones. Revocation is explicit unless the account uses an exact list.
 Take the first that fits. Declare the state that should hold, and let handspike work out the change.
 
 1. **A lane** carries one kind of upkeep end to end, with a tested adapter for each tool. The packages lane drives Homebrew on macOS, mise on macOS and Linux, and apt on Debian: [packages](references/packages.md). Use [scheduled jobs](references/jobs.md) for recurring commands on macOS and Debian.
-2. **A primitive** is one fact about a file: its content and mode, a symbolic link, an absence, or one key in a JSON, TOML or YAML file. See [files and links](references/files.md) and [keys](references/keys.md).
+2. **A primitive** is one fact about a file: its content and mode, a symbolic link, an absence, or one key in a JSON, TOML or YAML file. See [files and links](references/files.md) and [keys](references/keys.md). For `~/.zshrc`, `~/.bashrc`, `~/.profile` or `~/.gitconfig`, which other programs also write, start from [shell startup files and Git settings](references/shell-and-git.md). It also shows how several scopes build one file.
 3. **A script step** is a Bash `check` and `apply`, with an optional `down`. It covers what no lane or primitive does: [script steps](references/scripts.md). To place the same steps once for each of several things, [repeat them for each entry](references/scripts.md#repeat-steps-for-each-entry).
 
 To set up something with several parts, such as a project with a checkout, a toolchain and an editor registration, or to make one declaration wait for another, name the parts and combine them in [named recipes](references/recipes.md). What a project or workspace holds is the fleet's choice, and each can hold different parts. When every project gets the same Git, mise and optional T3 Code steps, start from [the workspace example](references/workspaces.md).
@@ -97,7 +97,7 @@ The installed `references/commands/` holds the reference for `plan`, `apply` and
 
 ## A worked example
 
-This Mac has a standard account and a Homebrew installation that account can write to. It keeps `jq` installed, keeps `ripgrep` current, follows Node.js 22.x on apply through mise, and supplies a private `~/.gitconfig` and a shell profile. Its own CLI may apply its plan.
+This Mac has a standard account and a Homebrew installation that account can write to. It keeps `jq` installed, keeps `ripgrep` current, follows Node.js 22.x on apply through mise, and supplies a private `~/.config/tool/config` and a `~/.tmux.conf`. Its own CLI may apply its plan.
 
 `fleet/hosts/node-b.yaml`:
 ```yaml
@@ -123,25 +123,22 @@ items:
 
 `layers/tag-dev/files.yaml`:
 ```yaml
-"~/.gitconfig": {mode: "0600"}
+"~/.config/tool/config": {mode: "0600"}
 ```
 
-`layers/tag-dev/files/.gitconfig`:
+`layers/tag-dev/files/.config/tool/config`:
 ```text
-[init]
-	defaultBranch = main
-[pull]
-	rebase = true
+color = auto
 ```
 
-`layers/base/files/.profile`:
+`layers/base/files/.tmux.conf`:
 ```text
-export EDITOR=vi
+set -g mouse on
 ```
 
-`.profile` needs no `files.yaml` entry: a file under `files/` is enough, and the Agent keeps the existing mode or writes a new file with 0644. `jq` sits in `os-darwin` because Homebrew items need a macOS Node. A Debian Node that picks up `layers/base/` does not get it. A mise item works on either.
+`.tmux.conf` needs no `files.yaml` entry: a file under `files/` is enough, and the Agent keeps the existing mode or writes a new file with 0644. `jq` sits in `os-darwin` because Homebrew items need a macOS Node. A Debian Node that picks up `layers/base/` does not get it. A mise item works on either.
 
-The first plan writes both files and holds the packages until the Agent reports against the new package selection. With no mise on the Mac yet, the plan installs it first. Plan again after its next check-in, then apply. Every later change to the packages holds them the same way. A later edit to `.gitconfig` in the checkout reaches the Node at its next apply. An edit to `~/.gitconfig` on the Node shows up as drift.
+The first plan writes both files and holds the packages until the Agent reports against the new package selection. With no mise on the Mac yet, the plan installs it first. Plan again after its next check-in, then apply. Every later change to the packages holds them the same way. A later edit to `.tmux.conf` in the checkout reaches the Node at its next apply. An edit to `~/.tmux.conf` on the Node shows up as drift.
 
 ## Rules that save a refused plan
 

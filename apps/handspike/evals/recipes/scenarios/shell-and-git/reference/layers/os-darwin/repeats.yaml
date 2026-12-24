@@ -1,0 +1,5 @@
+shell-file:
+  entries:
+    bash-login-interactive:
+      main: .bash_profile .bash_login .profile
+      load: .config/fleet-shell/bashrc

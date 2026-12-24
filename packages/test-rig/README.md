@@ -437,6 +437,29 @@ The test checks that:
 
 The test stops the T3 Code servers and Agents, and removes the guest folder and the bundle, at the end. It leaves the Debian packages installed. Run `bun run rig:down` and close the tmux session afterward.
 
+### Prove shell startup files and Git settings
+
+The shell and Git test, `src/shell-and-git.rig.test.ts`, applies the `handspike-recipes` skill's worked example, which it reads from `references/shell-and-git.md`, to two real Nodes at once: `node-a` is the Debian guest and `node-b` the macOS guest. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. The Debian guest needs access to the Debian mirrors when it lacks zsh or Git.
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/shell-and-git.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+The test prints the key lines of its proof, each on a line that starts with `[shell and git]`. Each Node's account starts with a line of its own in `.zshrc` and a Git configuration that holds a credential helper, and the Debian account with the default `.profile` and `.bashrc`. The test checks on each Node that:
+
+1. One apply settles the whole example, with nothing held, and a second has nothing to do.
+2. Login and interactive shells of zsh and bash load the pieces of the base, operating system and tag scopes in that order. Git reads each declared key and still has the credential helper.
+3. Lines that a tool adds to the startup files, and a Git key it sets, are not drift, and an apply keeps them.
+4. An edit to the fleet's own file, a removed load line and a changed Git key are drift, and one apply corrects the three.
+5. After the Node loses the tag, the next apply writes the files without its piece. The Git key the tag declared keeps its value, and a key declared absent is removed.
+6. The account's own line in `.zshrc` is in no record of the Agent or the Hub.
+
+The test removes the guest folder, `~/handspike-shell-and-git`, at the end. It leaves the Debian packages installed. Run `bun run rig:down` and close the tmux session afterward.
+
 ### Prove a procedure across two Nodes
 
 The procedure test, `src/procedures.rig.test.ts`, proves [procedures](../../docs/procedures.md) with the shipped programs on two real Nodes at once: `node-a` is the Debian guest and `node-b` the macOS guest. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. It downloads nothing onto the guests.

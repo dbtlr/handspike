@@ -1,0 +1,4 @@
+env:
+  dev: export GOPATH="${HOME}/go"
+interactive:
+  dev: alias gs='git status'
