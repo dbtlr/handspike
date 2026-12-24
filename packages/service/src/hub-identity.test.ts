@@ -24,9 +24,16 @@ const openssl: RunOpenssl = runOpenssl;
 const absent: RunOpenssl = async () => ({ code: undefined, stderr: '', stdout: '' });
 const echoing: RunOpenssl = async (_args, input) => ({ code: 1, stderr: input, stdout: input });
 
-// What OpenSSL 4 prints when macOS fails its check of /dev/stdin.
+// What openssl prints when macOS fails its check of /dev/stdin. OpenSSL 3.0 names the reason only in
+// the lines after the first.
 const unopenedStdin =
   'Could not open file or uri for loading private key from /dev/stdin: Bad file descriptor\n';
+const unopenedStdinOf30 = [
+  'Could not open file or uri for loading private key from /dev/stdin',
+  '00134E0902000000:error:16000069:STORE routines:ossl_store_get0_loader_int:unregistered scheme:crypto/store/store_register.c:237:scheme=file',
+  '00134E0902000000:error:80000009:system library:file_open:Bad file descriptor:providers/implementations/storemgmt/file_store.c:267:calling stat(/dev/stdin)',
+  '',
+].join('\n');
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -146,7 +153,10 @@ test.each([
   expect(ran).toBe(false);
 });
 
-test('a call is repeated when macOS keeps openssl from opening its standard input', async () => {
+test.each([
+  ['OpenSSL 3.1 and later', unopenedStdin],
+  ['OpenSSL 3.0', unopenedStdinOf30],
+])('a call is repeated when macOS keeps %s from opening its standard input', async (_, stderr) => {
   let failures = 0;
   // Each of the three calls fails once before the real openssl runs.
   const failed = new Set<string>();
@@ -157,7 +167,7 @@ test('a call is repeated when macOS keeps openssl from opening its standard inpu
     }
     failed.add(call);
     failures += 1;
-    return { code: 1, stderr: unopenedStdin, stdout: '' };
+    return { code: 1, stderr, stdout: '' };
   };
   const anchor = await makeTrustAnchor(flaky);
   const serving = await issueServingCertificate({

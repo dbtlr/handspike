@@ -77,7 +77,11 @@ const stdinAttempts = 5;
 // before it opens it, and macOS sometimes fails that check while standard input is open, more often
 // when several processes make it at once.
 function couldNotOpenStdin(stderr: string): boolean {
-  return stderr.includes('/dev/stdin: Bad file descriptor');
+  return (
+    stderr.includes('/dev/stdin: Bad file descriptor') ||
+    // OpenSSL 3.0 gives the reason only in its error queue, one error to a line.
+    /Bad file descriptor:.*:calling stat\(\/dev\/stdin\)/u.test(stderr)
+  );
 }
 
 // What `openssl` printed for one step. A step that could not open its standard input is tried again,
