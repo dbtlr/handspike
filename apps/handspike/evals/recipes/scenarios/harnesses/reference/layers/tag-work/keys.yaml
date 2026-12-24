@@ -1,0 +1,14 @@
+claude-deny:
+  value: ['Read(./secrets/**)']
+opencode-docs:
+  path: ~/.config/opencode/opencode.json
+  format: json
+  key: [mcp, servers, docs]
+  hold: enforce
+  value: { type: remote, url: '${docs-server.url}' }
+opencode-updates:
+  path: ~/.config/opencode/opencode.json
+  format: json
+  key: [update]
+  hold: enforce
+  value: disable
