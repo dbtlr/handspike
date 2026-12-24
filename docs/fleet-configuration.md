@@ -251,6 +251,11 @@ file and protects concurrent saves as described in [files and links](files-and-l
 It preserves unrelated content, comments and formatting. If it cannot edit a
 document unambiguously it reports why and leaves the file alone.
 
+The settings files of agent harnesses such as Claude Code and Codex are a common case.
+The `handspike-recipes` skill shows single settings and MCP servers for them, and a
+Claude Code plugin pinned to a commit, in
+[`references/harnesses.md`](../apps/handspike/skills/handspike-recipes/references/harnesses.md).
+
 | Hold | Effect |
 |---|---|
 | `enforce` | Set the value and correct later changes. |

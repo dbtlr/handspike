@@ -1,0 +1,71 @@
+recipes:
+  pinned-marketplace:
+    inputs: [plugin, repository, commit]
+    files:
+      '~/.local/share/fleet-plugins/${plugin}/.claude-plugin/marketplace.json':
+        content: |
+          {
+            "name": "fleet-${plugin}",
+            "owner": {"name": "fleet"},
+            "plugins": [
+              {
+                "name": "${plugin}",
+                "source": {"source": "url", "url": "${repository}", "sha": "${commit}"}
+              }
+            ]
+          }
+    expose:
+      plugin:
+        value: '${plugin}'
+        requires: ['~/.local/share/fleet-plugins/${plugin}/.claude-plugin/marketplace.json']
+      commit: { value: '${commit}' }
+  claude-plugin:
+    inputs: [program, plugin, commit]
+    steps:
+      install:
+        inputs: { PROGRAM: '${program}', PLUGIN: '${plugin}', COMMIT: '${commit}' }
+        check: |
+          id="$PLUGIN@fleet-$PLUGIN"
+          test -f "$HOME/.claude/plugins/installed_plugins.json" || exit 1
+          # Without white space, the layout of the file does not matter.
+          all=$(tr -d '[:space:]' < "$HOME/.claude/plugins/installed_plugins.json") || exit 3
+          case "$all" in *'"version":2,'*) ;; *) exit 3 ;; esac
+          entry="${all#*\"$id\":[}"
+          test "$entry" != "$all" || exit 1
+          entry="${entry%%]*}"
+          user="${entry#*\"scope\":\"user\"}"
+          test "$user" != "$entry" || exit 1
+          # The record outlives the copy when a download fails.
+          test -d "$HOME/.claude/plugins/cache/fleet-$PLUGIN" || exit 2
+          case "${user%%\"scope\":*}" in *"\"gitCommitSha\":\"$COMMIT\""*) ;; *) exit 2 ;; esac
+          tr -d '[:space:]' < "$HOME/.claude/settings.json" | grep -Fq "\"$id\":true" || exit 2
+        apply: |
+          PATH="$HOME/.local/share/mise/shims:$PATH"
+          id="$PLUGIN@fleet-$PLUGIN"
+          copy="$HOME/.claude/plugins/cache/fleet-$PLUGIN"
+          git --version >/dev/null || { echo 'Claude Code needs Git to download a plugin.' >&2; exit 3; }
+          "$PROGRAM" plugin marketplace add "$HOME/.local/share/fleet-plugins/$PLUGIN" || exit 3
+          # Claude Code keeps a copy whose version did not change, so the copy goes first.
+          # An uninstall would also delete the options that a person saved for the plugin.
+          if test -e "$copy"; then rm -r "$copy" || exit 3; fi
+          "$PROGRAM" plugin install "$id" || exit 3
+          # Some plugins are disabled until someone enables them.
+          tr -d '[:space:]' < "$HOME/.claude/settings.json" | grep -Fq "\"$id\":true" ||
+            "$PROGRAM" plugin enable --scope user "$id"
+        down: |
+          PATH="$HOME/.local/share/mise/shims:$PATH"
+          "$PROGRAM" plugin uninstall "$PLUGIN@fleet-$PLUGIN" || exit 3
+          "$PROGRAM" plugin marketplace remove "fleet-$PLUGIN"
+use:
+  review-marketplace:
+    recipe: pinned-marketplace
+    with:
+      plugin: review
+      repository: https://example.com/org/review.git
+      commit: 89abcdef0123456789abcdef0123456789abcdef
+  review-plugin:
+    recipe: claude-plugin
+    with:
+      program: { ref: claude.program }
+      plugin: { ref: review-marketplace.plugin }
+      commit: { ref: review-marketplace.commit }

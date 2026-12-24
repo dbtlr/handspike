@@ -1,0 +1,30 @@
+claude-updates:
+  path: ~/.claude/settings.json
+  format: json
+  key: [env, DISABLE_AUTOUPDATER]
+  hold: enforce
+  value: '1'
+claude-deny:
+  path: ~/.claude/settings.json
+  format: json
+  key: [permissions, deny]
+  hold: contain
+  value: ['Read(./.env)']
+codex-updates:
+  path: ~/.codex/config.toml
+  format: toml
+  key: [check_for_update_on_startup]
+  hold: enforce
+  value: false
+claude-docs:
+  path: ~/.claude.json
+  format: json
+  key: [mcpServers, docs]
+  hold: enforce
+  value: { type: http, url: '${docs-server.url}' }
+codex-docs:
+  path: ~/.codex/config.toml
+  format: toml
+  key: [mcp_servers, docs]
+  hold: enforce
+  value: { url: '${docs-server.url}' }

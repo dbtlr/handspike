@@ -460,6 +460,28 @@ The test prints the key lines of its proof, each on a line that starts with `[sh
 
 The test removes the guest folder, `~/handspike-shell-and-git`, at the end. It leaves the Debian packages installed. Run `bun run rig:down` and close the tmux session afterward.
 
+### Prove agent harnesses
+
+The harness test, `src/harnesses.rig.test.ts`, applies the `handspike-recipes` skill's worked example, which it reads from `references/harnesses.md`, to two real Nodes at once: `node-a` is the Debian guest and `node-b` the macOS guest. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. The guests download the current release of each harness, about 700 MB each, and the Debian guest needs access to the Debian mirrors when it lacks Git. No harness signs in to an account.
+
+```sh
+(
+  cd packages/test-rig || exit 1
+  HANDSPIKE_RIG=1 HANDSPIKE_RIG_STATE="$PWD/../../.scratch/test-rig" \
+    bun --bun vp test --run src/harnesses.rig.test.ts --reporter=verbose --disableConsoleIntercept --silent=false
+)
+```
+
+The test prints the key lines of its proof, each on a line that starts with `[harnesses]`. Each account starts with settings of its own for Claude Code, a comment of its own in the Codex file, and an MCP server of its own in both. The plugin comes from a Git repository on the guest with two commits of one version. The test checks on each Node that:
+
+1. One apply installs Claude Code, Codex, OpenCode, Grok and Antigravity through mise, sets the keys and installs the plugin at the pinned commit. A second has nothing to do.
+2. Each of the five programs reports the MCP server, and the account's own settings and servers are still there.
+3. A server that someone adds is not drift. A changed server, a changed setting in a JSON and a TOML file and a disabled plugin are, and one apply corrects them.
+4. A new server address and a new commit of the same plugin version arrive with one apply. The option and the secret that a person saved for the plugin survive that, and the apply that enables it again.
+5. After the declarations go and the plugin is declared absent, the server is gone from all five harnesses, and the plugin and its marketplace from Claude Code. A second apply removes the marketplace file and leaves nothing to do. What the account added stays.
+
+The test removes the guest folder, `~/handspike-harnesses`, at the end. It leaves Git installed on Debian. Run `bun run rig:down` and close the tmux session afterward.
+
 ### Prove a procedure across two Nodes
 
 The procedure test, `src/procedures.rig.test.ts`, proves [procedures](../../docs/procedures.md) with the shipped programs on two real Nodes at once: `node-a` is the Debian guest and `node-b` the macOS guest. Start both guests with `bun run rig:up` in the detached session, check `bun run rig:status`, and run the file alone from the repository root. It downloads nothing onto the guests.

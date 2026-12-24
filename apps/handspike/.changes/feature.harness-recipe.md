@@ -1,0 +1,1 @@
+- Add a worked example to `handspike-recipes` for agent harnesses. It sets single settings and MCP servers for Claude Code, Codex, OpenCode, Grok and Antigravity beside what they and their users write, and installs a Claude Code plugin pinned to a commit.
