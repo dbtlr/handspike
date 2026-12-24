@@ -81,7 +81,7 @@ export function opensslThrough(host: Pick<Host, 'spawn'>): RunOpenssl {
   return async (args, input) => {
     const result = await host.spawn('openssl', args, { input }).exited;
     return result.kind === 'exited'
-      ? { ok: result.code === 0, stderr: result.stderr.text, stdout: result.stdout.text }
-      : { ok: false, stderr: '', stdout: '' };
+      ? { code: result.code, stderr: result.stderr.text, stdout: result.stdout.text }
+      : { code: undefined, stderr: '', stdout: '' };
   };
 }
