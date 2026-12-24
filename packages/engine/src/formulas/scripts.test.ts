@@ -160,17 +160,19 @@ test.each(['check', 'apply', 'down'] as const)(
       apply: ':',
       checkTimeoutSeconds: 1,
       changeTimeoutSeconds: 1,
-      [action]: `trap '' TERM; (sleep 1.4; touch leaked); exit 0`,
+      // Well past the limit, so that a busy machine can stop the job late and still stop it in time.
+      [action]: `trap '' TERM; (sleep 3; touch leaked); exit 0`,
     };
+    const started = Date.now();
     const results = await run([script, { name: 'ok', check: ':', apply: 'exit 3' }]);
     expect(results).toMatchObject([
       { status: 'failed', detail: expect.stringMatching(/time/u) },
       { status: 'completed' },
     ]);
-    await Bun.sleep(600);
+    await Bun.sleep(started + 3600 - Date.now());
     expect(readdirSync(home)).toEqual([]);
   },
-  5000,
+  10_000,
 );
 
 const producer = {

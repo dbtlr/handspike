@@ -5,7 +5,7 @@ import { InvalidFleetFileError } from '../fleet/repo.js';
 import { declaredKey, keyFields } from '../settings/schema.js';
 import type { DeclaredKey } from '../settings/schema.js';
 import type { FileParts, FileEntry } from './files.js';
-import { composeValue, isMap, scopedField, selectValue } from './values.js';
+import { composeValue, isMap, scopedField, scopeFiles, selectValue } from './values.js';
 import type { Origin, Scoped } from './values.js';
 import { substituteScalar } from './variables.js';
 import type { Variables } from './variables.js';
@@ -46,11 +46,15 @@ export function composeKeys(
   const keys = new Map<string, DeclaredKey>();
   for (const [name, list] of parts) {
     const selected: Record<string, unknown> = {};
+    const declaredIn = scopeFiles(
+      list.map(({ scope }) => scope),
+      'keys.yaml',
+    );
     for (const field of ['path', 'format', 'key', 'hold', 'value'] as const) {
       const choices = scopedField(list, (part) => part[field]);
       const path = ['keys', name, field];
       if (!choices.length) {
-        throw new InvalidFleetFileError('layers/*/keys.yaml', [`${name} needs ${field}`]);
+        throw new InvalidFleetFileError(declaredIn, [`${name} needs ${field}`]);
       }
       selected[field] =
         field === 'value'
@@ -65,13 +69,13 @@ export function composeKeys(
     }
     const key = declaredKey.safeParse(selected);
     if (!key.success) {
-      throw new InvalidFleetFileError('layers/*/keys.yaml', [
+      throw new InvalidFleetFileError(declaredIn, [
         `${name}: ${key.error.issues.map((i) => i.message).join(', ')}`,
       ]);
     }
     const conflict = keyConflict(name, key.data, keys, (path) => files.has(path), entries);
     if (conflict !== undefined) {
-      throw new InvalidFleetFileError('layers/*/keys.yaml', [conflict]);
+      throw new InvalidFleetFileError(declaredIn, [conflict]);
     }
     keys.set(name, key.data);
   }

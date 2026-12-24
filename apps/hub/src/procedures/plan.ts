@@ -341,7 +341,11 @@ function checkStage(
     if (problem !== undefined) {
       throw new ProcedureRefusedError(`${problem}.`);
     }
-    const large = sizeProblem(`stage ${name}`, node, stageOperations(database, node, steps));
+    const large = sizeProblem(
+      `stage ${name}`,
+      node,
+      stageOperations(networkChecksFor(database, node), steps),
+    );
     if (large !== undefined) {
       throw new ProcedureRefusedError(`${large}.`);
     }

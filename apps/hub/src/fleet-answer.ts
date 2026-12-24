@@ -11,6 +11,7 @@ import { procedureSudo } from '@handspike/engine/fleet/procedures.js';
 import { passwordlessSudoSchema, permissionKey } from '@handspike/engine/inventory/permissions.js';
 import type { SudoCommand } from '@handspike/engine/inventory/permissions.js';
 import { needsFactsSchema } from '@handspike/engine/inventory/schema.js';
+import type { Composed } from '@handspike/engine/layers/compose.js';
 import { captureScope } from '@handspike/engine/layers/root.js';
 
 import { composeNode } from './fleet-node.js';
@@ -70,7 +71,7 @@ const sudoChecks = (commands: readonly SudoCommand[]) => {
  * Node. Never throws.
  */
 export async function nodeFleetAnswer(node: string, checkout: string): Promise<NodeFleetAnswer> {
-  let composed: Awaited<ReturnType<typeof composeNode>>;
+  let composed: Composed;
   let procedures: Awaited<ReturnType<typeof procedureSudo>>;
   try {
     composed = await composeNode(checkout, node);
@@ -78,6 +79,14 @@ export async function nodeFleetAnswer(node: string, checkout: string): Promise<N
   } catch (error) {
     return { reasons: { configuration: error instanceof Error ? error.message : String(error) } };
   }
+  return answerOf(composed, procedures);
+}
+
+/** The same answer from a composition already at hand, with what `procedureSudo` gives for the Node. */
+export function answerOf(
+  composed: Composed,
+  procedures: Awaited<ReturnType<typeof procedureSudo>>,
+): NodeFleetAnswer {
   // Valid lists on individual steps can exceed the bound once composed. Withdraw
   // those extra checks without keeping stale file and key locations on the Agent.
   const { needsFacts, passwordlessSudo: own = [], ...declared } = captureScope(composed);
@@ -138,18 +147,33 @@ export const fleetAnswerBoundMs = 5000;
 // What the Hub tells the operator, for each thing it leaves out, before the reason.
 const omissionNotice: Record<Omission, (node: string) => string> = {
   captureScope: (node) =>
-    `The Hub names no capture scope for Node ${node}, so it captures as it was last told`,
+    `The Hub names no capture scope for ${node}, so it captures as it was last told`,
   checkInInterval: (node) =>
-    `The Hub names no check-in interval for Node ${node}, so it checks in as it was last told`,
+    `The Hub names no check-in interval for ${node}, so it checks in as it was last told`,
   configuration: (node) =>
-    `The Hub names no capture scope or check-in interval for Node ${node}, so it captures and checks in as it was last told`,
+    `The Hub names no capture scope or check-in interval for ${node}, so it captures and checks in as it was last told`,
   needsFacts: (node) =>
-    `The combined inventory checks for Node ${node} exceed the limit. Only built-in checks will run`,
+    `The combined inventory checks for ${node} exceed the limit. Only built-in checks will run`,
   passwordlessSudo: (node) =>
-    `The combined sudo checks for Node ${node} exceed the limit. No sudo checks will run`,
+    `The combined sudo checks for ${node} exceed the limit. No sudo checks will run`,
   procedureSudo: (node) =>
-    `The sudo checks of the procedures that select Node ${node} exceed the limit. Only those of its own configuration will run`,
+    `The sudo checks of the procedures that select ${node} exceed the limit. Only those of its own configuration will run`,
 };
+
+/**
+ * What the Hub leaves out of its answers to a Node, each with the reason, as it tells the operator.
+ * `node` is how the text names it, such as `Node node-a`.
+ */
+export const describeOmissions = (
+  node: string,
+  reasons: NodeFleetAnswer['reasons'],
+): { readonly omission: Omission; readonly reason: string; readonly text: string }[] =>
+  omissions.flatMap((omission) => {
+    const reason = reasons[omission];
+    return reason === undefined
+      ? []
+      : [{ omission, reason, text: `${omissionNotice[omission](node)}: ${reason}` }];
+  });
 
 /**
  * What the Hub names for each Node from the checkout at `checkout`, as the report route asks for
@@ -181,12 +205,14 @@ export function fleetAnswerSource({
     const saidOfNode = said.get(node) ?? new Map<Omission, string>();
     said.set(node, saidOfNode);
     for (const omission of omissions) {
-      const reason = reasons[omission];
-      if (reason === undefined) {
+      if (reasons[omission] === undefined) {
         saidOfNode.delete(omission);
-      } else if (saidOfNode.get(omission) !== reason) {
+      }
+    }
+    for (const { omission, reason, text } of describeOmissions(`Node ${node}`, reasons)) {
+      if (saidOfNode.get(omission) !== reason) {
         saidOfNode.set(omission, reason);
-        warn(`${omissionNotice[omission](node)}: ${reason}`);
+        warn(text);
       }
     }
     const { captureScope: scope } = answer;

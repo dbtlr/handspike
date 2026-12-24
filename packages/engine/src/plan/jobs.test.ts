@@ -80,6 +80,18 @@ test('peer tags conflict until the Node replaces the entire job, including its a
     { hold: expect.stringMatching(/session/u) },
   ]);
 });
+test('a session job for a named account is held for its declaration, whatever the Node reports', async () => {
+  const files = setup();
+  files.write('base', { ...sync, account: 'worker' });
+  const reason = 'jobs:a named account requires unattended availability';
+  expect(await plan(await files.read(), new Map(), ['jobs'], undefined)).toMatchObject([
+    { hold: reason },
+  ]);
+  expect(await plan(await files.read(), state(), ['jobs'], undefined)).toMatchObject([
+    { hold: reason },
+  ]);
+});
+
 test('withdraw only known installations, on an attended apply', async () => {
   const changes = await plan(await setup().read(), state(true), ['jobs'], undefined);
   expect(planRun(changes)).toMatchObject([

@@ -63,35 +63,39 @@ const lists = ({ kind, name }: RolloutEntry, declaration: Declaration): boolean 
     ? declaration.uses.includes(name)
     : declaration.kind === kind && declaration.name === name;
 
-// A file by another ending would be no procedure, and hold nothing.
-async function refuseOtherEndings(repo: string) {
+/** The refusal of each procedure's file by another ending, which would be no procedure and hold nothing. */
+export async function otherEndings(repo: string): Promise<InvalidFleetFileError[]> {
   const files = await readdir(join(repo, procedureFolder)).catch(() => []);
-  const other = files.find((file) => file.endsWith('.yml'));
-  if (other !== undefined) {
-    throw new InvalidFleetFileError(`${procedureFolder}/${other}`, [
-      `a procedure's file ends in .yaml. Name it ${other.replace(/\.yml$/u, '.yaml')}`,
-    ]);
-  }
+  return files
+    .filter((file) => file.endsWith('.yml'))
+    .toSorted()
+    .map(
+      (file) =>
+        new InvalidFleetFileError(`${procedureFolder}/${file}`, [
+          `a procedure's file ends in .yaml. Name it ${file.replace(/\.yml$/u, '.yaml')}`,
+        ]),
+    );
 }
 
 /**
- * Every rollout stage of every procedure, with what it lists on each of its Nodes. `known` holds
- * compositions the caller already has, by Node, which this uses in place of its own. Throws while a
- * procedure's file cannot be read or a rollout stage breaks a rule, naming the file, the stage and
- * the entry, and while a Node of a rollout stage does not compose, naming the stage and the Node.
+ * What `readRollouts` reads, with the first error of each procedure in place of a throw, so that one
+ * procedure's mistake hides no other's. A file that does not read still throws.
  */
-export async function readRollouts(
+export async function collectRollouts(
   repo: string,
   known: ReadonlyMap<string, Composed> = new Map(),
-): Promise<ListedStage[]> {
+): Promise<{ stages: ListedStage[]; errors: { procedure: string; error: unknown }[] }> {
   const names = await procedureNames(repo);
-  await refuseOtherEndings(repo);
+  const [misnamed] = await otherEndings(repo);
+  if (misnamed !== undefined) {
+    throw misnamed;
+  }
   const procedures = await Promise.all(names.map(async (name) => loadProcedure(repo, name)));
   const rollouts = procedures.flatMap(({ name, stages }) =>
     stages.filter(isRollout).map((stage) => ({ procedure: name, stage })),
   );
   if (rollouts.length === 0) {
-    return [];
+    return { errors: [], stages: [] };
   }
   const fleet = await loadFleet(repo);
   const nodes = new Map<string, Promise<Omit<ListedNode, 'listed'>>>();
@@ -108,7 +112,7 @@ export async function readRollouts(
   // The stage that lists each declaration of each Node, to refuse a second one.
   const taken = new Map<string, Map<string, string>>();
   const found: ListedStage[] = [];
-  for (const { procedure, stage } of rollouts) {
+  const read = async ({ procedure, stage }: (typeof rollouts)[number]) => {
     const { name, rollout: entries } = stage;
     const at = { procedure, stage: name };
     const refuse = (entry: RolloutEntry, problem: string) =>
@@ -164,6 +168,39 @@ export async function readRollouts(
       );
     }
     found.push({ ...at, entries, nodes: selected });
+  };
+  const errors = new Map<string, unknown>();
+  for (const rollout of rollouts) {
+    if (errors.has(rollout.procedure)) {
+      continue;
+    }
+    try {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- the stages are refused in order.
+      await read(rollout);
+    } catch (error) {
+      errors.set(rollout.procedure, error);
+    }
   }
-  return found;
+  return {
+    errors: [...errors].map(([procedure, error]) => ({ error, procedure })),
+    stages: found,
+  };
+}
+
+/**
+ * Every rollout stage of every procedure, with what it lists on each of its Nodes. `known` holds
+ * compositions the caller already has, by Node, which this uses in place of its own. Throws while a
+ * procedure's file cannot be read or a rollout stage breaks a rule, naming the file, the stage and
+ * the entry, and while a Node of a rollout stage does not compose, naming the stage and the Node.
+ */
+export async function readRollouts(
+  repo: string,
+  known: ReadonlyMap<string, Composed> = new Map(),
+): Promise<ListedStage[]> {
+  const { errors, stages } = await collectRollouts(repo, known);
+  const [first] = errors;
+  if (first !== undefined) {
+    throw first.error;
+  }
+  return stages;
 }

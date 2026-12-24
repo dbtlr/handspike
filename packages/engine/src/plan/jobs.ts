@@ -6,12 +6,22 @@ import { placedRequirements } from './files.js';
 import { observed } from './types.js';
 import type { Change, Planner } from './types.js';
 
+/** Why no Node can hold `job` as it is declared, whatever the Node reports. */
+export const undeliverableJob = ({
+  account,
+  availability,
+}: Pick<Job, 'account' | 'availability'>): string | undefined =>
+  availability === 'session' && account
+    ? 'a named account requires unattended availability'
+    : undefined;
+
 function unavailable(job: Job | null, state: JobState | undefined, needsUserManager: boolean) {
+  const undeliverable = job ? undeliverableJob(job) : undefined;
+  if (undeliverable) {
+    return undeliverable;
+  }
   if (!state) {
     return 'awaiting the Agent’s job inventory';
-  }
-  if (job?.availability === 'session' && job.account) {
-    return 'a named account requires unattended availability';
   }
   if (!state.session && (needsUserManager || job?.availability === 'session')) {
     return 'the managed account has no available scheduler session';

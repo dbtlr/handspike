@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
-import { InvalidFleetFileError, loadFleet, parseFleetYaml } from './repo.js';
+import { InvalidFleetFileError, loadFleet, parseFleetYaml, readHosts } from './repo.js';
 
 function repo(files: Record<string, string>): string {
   const dir = makeScratchDirectory('repo');
@@ -95,4 +95,22 @@ test('an empty name may be tagged as text and as nothing else', () => {
   for (const text of ['!custom : first\n', 'outer: [{!!int : first}]\n']) {
     expect(() => parseFleetYaml(text)).toThrow(/keys must be strings.*empty key/);
   }
+});
+
+test('readHosts gives every Node it can read, and the error of each file it cannot', async () => {
+  const { errors, hosts } = await readHosts(
+    repo({
+      'fleet/hosts/node-a.yaml': 'name: node-a\nos: plan9\n',
+      'fleet/hosts/node-b.yaml': 'name: node-b\nos: debian\n',
+      'fleet/hosts/node-c.yaml': 'name: other\nos: debian\n',
+    }),
+  );
+  expect(hosts.map(({ name }) => name)).toEqual(['node-b']);
+  expect(errors.map(({ error, name }) => [name, error.message])).toEqual([
+    ['node-a', expect.stringMatching(/^fleet\/hosts\/node-a\.yaml is invalid: os: /u)],
+    [
+      'node-c',
+      'fleet/hosts/node-c.yaml is invalid: name is "other" but the file is named "node-c". Fix the file and run handspike again.',
+    ],
+  ]);
 });

@@ -6,6 +6,7 @@ import { loadFleet } from '@handspike/engine/fleet/repo.js';
 
 import { attemptWork, isRolledBack, stagesReleased } from '../database/attempts.js';
 import type { ProcedureRunIdentity, RecordedMachine, StepInPlace } from '../database/attempts.js';
+import { networkChecksFor } from '../database/network-hold.js';
 import { procedureStore } from '../database/procedures.js';
 import type { NewRollback, ProcedureRunRecord } from '../database/procedures.js';
 import { composeDowns, redactedByName } from './downs.js';
@@ -183,7 +184,7 @@ export function checkRollback(database: Database, composed: ComposedRollback): v
   for (const { node, stage, steps } of nodesOf(composed)) {
     const problem =
       networkProblem(database, node, steps) ??
-      rollbackSizeProblem(stage, node, downOperations(database, node, steps));
+      rollbackSizeProblem(stage, node, downOperations(networkChecksFor(database, node), steps));
     if (problem !== undefined) {
       throw new ProcedureRefusedError(`${problem}.`);
     }

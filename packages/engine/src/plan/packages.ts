@@ -1,8 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import { InvalidFleetFileError } from '../fleet/repo.js';
 import { operation } from '../formula/formula.js';
 import { miseEntryHolds, packageFormula } from '../formulas/packages.js';
 import { dailySeconds, policyDigest, updateFormula, updatePolicy } from '../formulas/updates.js';
+import type { Composed } from '../layers/compose.js';
+import { placedIn, scopeFiles } from '../layers/values.js';
 import { aptSatisfies, aptUpdate, matchesApt } from '../packages/apt.js';
 import type { AptGuards } from '../packages/apt.js';
 import { matchesPackage } from '../packages/brew.js';
@@ -422,9 +425,28 @@ const automaticPeers = (items: readonly AptItem[], optedIn: ReadonlySet<string>)
     )
     .toSorted(byName);
 
+/** The files of the Fleet configuration that declare `items`, and each recipe's place in its file. */
+export function packagePlaces(
+  { origins, packages }: Pick<Composed, 'origins' | 'packages'>,
+  items: readonly PackageItem[],
+): string {
+  const places = items
+    .map(packageKey)
+    .flatMap((key) => [
+      ...origins
+        .filter(({ path }) => path.length === 2 && path[0] === 'packages' && path[1] === key)
+        .flatMap(({ scopes }) => scopes.map((scope) => scopeFiles([scope], 'packages.yaml'))),
+      ...(packages?.sources.get(key)?.placements ?? []).map(
+        (placement) => `recipes.yaml: ${placedIn(placement)}`,
+      ),
+    ]);
+  return [...new Set(places)].join(' and ');
+}
+
 export const packagesPlanner: Planner = {
   provider: 'packages',
-  async plan({ packages, host }, observations, _home, _run, discovered) {
+  async plan(composed, observations, _home, _run, discovered) {
+    const { packages, host } = composed;
     const items = selectedItems(packages);
     const brew = items.filter((item) => item.manager === 'brew');
     const mise = items.filter((item) => item.manager === 'mise');
@@ -479,7 +501,9 @@ export const packagesPlanner: Planner = {
       const stale = data?.selection !== selectionDigest(packages, 'brew');
       changes.push(...planBrew(brew, data, stale, discovered));
     } else if (brew.length) {
-      throw new Error('Homebrew packages require a macOS Node');
+      throw new InvalidFleetFileError(packagePlaces(composed, brew), [
+        `Homebrew packages require a macOS Node, not ${host.os}: ${brew.map(packageKey).join(', ')}. Declare ${brew.length === 1 ? 'it' : 'them'} where only Macs get ${brew.length === 1 ? 'it' : 'them'}, such as in layers/os-darwin`,
+      ]);
     }
     const skipped = observations.get('packages')?.status === 'skipped';
     changes.push(...planMise(mise, data, skipped, selectionDigest(packages, 'mise'), discovered));

@@ -36,6 +36,45 @@ Numbers in names do not set the order of steps: an unquoted `10` can run before
 `08`. A step that needs another must take its output or, in a recipe, name a
 reference to it. To number steps for the reader, use names such as `step-01`.
 
+## Check a folder before you plan
+
+`node plan` needs the Hub's database and a Node that has reported. To check a
+folder before any Node has paired, or an edit before you plan it, run:
+
+```sh
+handspike-hub fleet check --fleet "$checkout"
+```
+
+The check needs only the `handspike-hub` program and the folder. It opens no
+database, calls no Hub or Node, and writes nothing. It composes every Node that
+the folder declares, plans each one as if it had reported nothing, and reads
+every procedure.
+
+- **Refusals** are what the Hub would refuse, with the Nodes and procedures each
+  affects. The check gives the first refusal of each Node and each procedure, and
+  for a stage that runs steps, the first of each Node it selects. Fix them and
+  check again, because a fix can uncover the next one. A refusal names its file
+  where the check knows it. Some problems that show only once the scopes are
+  combined, such as two tags that conflict, name the document or the declaration
+  in its place.
+- **Warnings** are declarations that the Hub accepts, and that the Nodes named do
+  not get as declared: an apt package on a Mac, a file that is not UTF-8 text or is
+  over 262144 bytes, a job for a named account without `availability: unattended`,
+  a `checkInInterval`, a set of sudo or inventory checks or a set of captured paths
+  out of bounds, or a first apply with more work than one run carries. A Node with
+  a refusal gives no warnings until you fix it.
+- **Not checked** lists what the check cannot see, and the stages of procedures it
+  left out this time. It reads the rollout stages only once nothing else is
+  refused.
+
+The check exits 0 when nothing is refused, also when it warns, and 65 when
+something is. The result is JSON on stdout.
+
+A folder that passes can still have work held, or a plan refused, for what only a
+Node can tell: its installed packages, facts, sudo rights and existing files. The
+check also takes any value for a procedure's inputs, and does not read the
+[server recipe](server-access.md). Review the plan before you apply.
+
 ## Select scopes with tags
 
 A Node declares its tags in `fleet/hosts/<name>.yaml`. For example, this Node

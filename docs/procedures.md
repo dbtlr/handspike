@@ -352,6 +352,9 @@ missed.
 
 ## Review the plan
 
+To find a mistake in a procedure's file before the Hub has its Nodes,
+[check the folder](fleet-configuration.md#check-a-folder-before-you-plan).
+
 Run the plan on the Hub. Give each input with `--with`.
 
 ```sh

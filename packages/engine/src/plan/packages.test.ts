@@ -36,7 +36,11 @@ const hello = brewItem.parse({
 const node = tool({ name: 'node', version: '22' });
 
 const composed = (os: Host['os'], items: PackageItem[], inventory = true) =>
-  ({ host: host(os), packages: { setup: {}, inventory, items } }) as unknown as Composed;
+  ({
+    host: host(os),
+    origins: [],
+    packages: { setup: {}, inventory, items, sources: new Map() },
+  }) as unknown as Composed;
 
 type MiseData = NonNullable<PackageObservation['mise']>;
 
@@ -92,6 +96,27 @@ function observation(items: PackageItem[], mise: Partial<MiseData> | null = {}) 
 
 const plan = (os: Host['os'], items: PackageItem[], observed: Map<string, CaptureOutcome>) =>
   packagesPlanner.plan(composed(os, items), observed, '/home/user');
+
+test('a refused Homebrew item names each place that declares it and the package', async () => {
+  const placement = { at: 'recipes.tool.packages.hello', requires: [], uses: [] };
+  const declared = {
+    ...composed('debian', [hello]),
+    origins: [{ path: ['packages', 'brew:formula:hello'], scopes: ['base'] }],
+  } as Composed;
+  await expect(packagesPlanner.plan(declared, new Map(), undefined)).rejects.toThrow(
+    'layers/base/packages.yaml is invalid: Homebrew packages require a macOS Node, not debian: brew:formula:hello. Declare it where only Macs get it, such as in layers/os-darwin.',
+  );
+  const placed = {
+    ...composed('debian', [hello]),
+    packages: {
+      ...composed('debian', [hello]).packages,
+      sources: new Map([['brew:formula:hello', { declaredIn: [], placements: [placement] }]]),
+    },
+  } as unknown as Composed;
+  await expect(packagesPlanner.plan(placed, new Map(), undefined)).rejects.toThrow(
+    /^recipes\.yaml: recipes\.tool\.packages\.hello is invalid: Homebrew/u,
+  );
+});
 
 test('a second plan with the same declarations and settled observations needs no operation', async () => {
   expect(await plan('debian', [node], observation([node]))).toEqual([]);
