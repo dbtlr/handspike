@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { planAnswerSchema, runRecordSchema, stateAnswerSchema } from '@handspike/api/requests.js';
@@ -352,10 +352,11 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       pin(second, 'absent');
     }
     await each(async (node) => {
-      const { apply, inHome, name, ownStays, planned, plugins, reports, settled } = node;
+      const { apply, inHome, name, ownStays, planned, plugins, reports } = node;
       await expect.poll(planned, wait).toEqual([...servers, install].toSorted());
       await apply();
-      await settled();
+      // An absent step is checked at every apply until its declaration goes.
+      await expect.poll(planned, wait).toEqual([install]);
       for (const [harness, text] of Object.entries(await reports())) {
         expect(text, harness).not.toContain(secondUrl);
       }
@@ -363,6 +364,25 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       expect(await inHome('claude plugin marketplace list --json')).not.toContain('fleet-sample');
       await ownStays();
       say(`${name}: the server left all five harnesses, and the plugin left Claude Code`);
+    });
+
+    // The second apply of the page's removal: both uses go, and the marketplace file is absent.
+    const recipes = page('layers/base/recipes.yaml');
+    write('layers/base/recipes.yaml', recipes.slice(0, recipes.indexOf('  sample-marketplace:')));
+    write(
+      'layers/base/files.yaml',
+      `"${marketplace.slice('files.file:'.length)}": {state: absent}\n`,
+    );
+    for (const { name } of nodes) {
+      rmSync(join(checkout, `layers/host-${name}/recipes.yaml`));
+    }
+    await each(async ({ apply, inHome, name, ownStays, planned, settled }) => {
+      await expect.poll(planned, wait).toEqual([marketplace]);
+      await apply();
+      await settled();
+      expect(await inHome('find .local/share/fleet-plugins -type f')).toBe('');
+      await ownStays();
+      say(`${name}: the marketplace file is gone, and nothing is left to do`);
     });
   },
   1200000,

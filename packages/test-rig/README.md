@@ -478,7 +478,7 @@ The test prints the key lines of its proof, each on a line that starts with `[ha
 2. Each of the five programs reports the MCP server, and the account's own settings and servers are still there.
 3. A server that someone adds is not drift. A changed server, a changed setting in a JSON and a TOML file and a disabled plugin are, and one apply corrects them.
 4. A new server address and a new commit of the same plugin version arrive with one apply.
-5. After the declarations go and the plugin is declared absent, the server is gone from all five harnesses, and the plugin and its marketplace from Claude Code. What the account added stays.
+5. After the declarations go and the plugin is declared absent, the server is gone from all five harnesses, and the plugin and its marketplace from Claude Code. A second apply removes the marketplace file and leaves nothing to do. What the account added stays.
 
 The test removes the guest folder, `~/handspike-harnesses`, at the end. It leaves Git installed on Debian. Run `bun run rig:down` and close the tmux session afterward.
 
