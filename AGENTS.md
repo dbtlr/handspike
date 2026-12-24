@@ -36,7 +36,7 @@ A package is a directory under `apps/` or `packages/` with a `package.json`. Giv
 
 - A `tsconfig.json` that extends the base and sets no `include`, so that it covers the package's TypeScript files wherever they sit in it.
 - A `test` script that runs `bun --bun vp test`, and at least one test. `bun run test` runs only the packages that have the script, so the tests of a package without it never run. `vp test` fails when it finds no test file.
-- A `vite.config.ts` that sets the shared time limit of a test, `testTimeoutMs` of `@handspike/testing/timeout.js`, copied from an existing package. Vitest reads each package's own configuration and never the root `vite.config.ts`. A test that needs longer sets its own limit.
+- A `vite.config.ts` that sets the shared time limit of a test, `testTimeoutMs` of `@handspike/testing/timeout.js`, copied from an existing package. The `test` script reads the package's own configuration and not the root `vite.config.ts`. A test that needs longer sets its own limit.
 - A `src/runtime.test.ts` that checks the tests run on Bun and get the shared time limit, copied from an existing package. No shared setup can check this for every package.
 
 A TypeScript file that no `tsconfig.json` covers is still type-checked, but with the compiler's default options, not the base's strict ones. A `tsconfig.json` skips every file and folder whose name starts with a dot, so keep TypeScript out of those. The one exception is a dot-folder at the repository root, such as `.github/`, which the root `tsconfig.json` names. `apps/` and `packages/` hold only packages: a TypeScript file directly in one of them is not covered.

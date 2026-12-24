@@ -898,8 +898,10 @@ test('stop gives up on work that never ends once its bound passes', async () => 
     stopBoundMs: 20,
   });
   const after = f.afterReport(nodeA, reportOf());
-  // `stop` returns while the plan is still pending.
+  // `stop` returns while the plan is still pending, and long before the test's own limit.
+  const asked = performance.now();
   await f.stop();
+  expect(performance.now() - asked).toBeLessThan(5000);
   expect(pushes).toBe(0);
   release.resolve();
   await after;
