@@ -2,7 +2,7 @@
   "name": "@handspike/testing",
   "version": "0.0.0",
   "private": true,
-  "description": "What the tests of every package share: the scratch folder a test keeps its files in, a runner for the machine's openssl, and a scan for a secret value in files and output.",
+  "description": "What the tests of every package share: the scratch folder a test keeps its files in, the time limit of a test, a runner for the machine's openssl, and a scan for a secret value in files and output.",
   "type": "module",
   "exports": {
     "./*.js": "./src/*.ts"

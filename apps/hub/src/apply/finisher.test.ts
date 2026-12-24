@@ -862,7 +862,8 @@ test('a plan that never returns frees the Node’s lock, writes nothing, and war
 
 test('a failure inside the finisher is a warning, and stop waits for work in flight', async () => {
   markBehind();
-  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
+  // A bound that a busy machine cannot reach: `stop` returns because the work ended.
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }), undefined, { stopBoundMs: 60_000 });
   const working = f.afterReport(nodeA, reportOf());
   await f.stop();
   expect(pushes).toBe(1);

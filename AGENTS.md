@@ -25,7 +25,7 @@ CI runs `bun run verify` on every pull request and every push to `main`, as the 
 
 - `apps/`: the programs. `apps/handspike` is the CLI, the command-line tool handspike starts from. `apps/hub` is the Hub and `apps/agent` is the Agent.
 - `packages/`: shared code. `engine` composes the Fleet configuration, plans changes, and provides capture, formulas, executors and drift checks. Import its modules by path, such as `@handspike/engine/fleet/repo.js`. `api` defines the shared wire formats, checks, Hub client and descriptions of plans and runs. `service` provides shared service infrastructure, including state, durable writes, TLS and the Agent connection. `testing` provides shared test helpers. `test-rig` runs the disposable virtual machines.
-- `vite.config.ts`: Vite+ settings for the formatter, the linter, and the staged-file check. Lint and format rules live only here; add a package-specific rule as an override.
+- `vite.config.ts`: Vite+ settings for the formatter, the linter, and the staged-file check. Lint and format rules live only here; add a package-specific rule as an override. The `vite.config.ts` of a package holds only its test settings.
 - `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it, and the root `tsconfig.json` extends it for the TypeScript outside `apps/` and `packages/`.
 - `.vite-hooks/`: git hooks. `bun install` points git at them.
 - `.agents/skills/` and `.claude/skills/`: skills for agents working in the repository.
@@ -36,7 +36,8 @@ A package is a directory under `apps/` or `packages/` with a `package.json`. Giv
 
 - A `tsconfig.json` that extends the base and sets no `include`, so that it covers the package's TypeScript files wherever they sit in it.
 - A `test` script that runs `bun --bun vp test`, and at least one test. `bun run test` runs only the packages that have the script, so the tests of a package without it never run. `vp test` fails when it finds no test file.
-- A `src/runtime.test.ts` that checks the tests run on Bun, copied from an existing package. Vitest reads each package's own configuration, so no shared setup can check this for every package.
+- A `vite.config.ts` that sets the shared time limit of a test, `testTimeoutMs` of `@handspike/testing/timeout.js`, copied from an existing package. Vitest reads each package's own configuration and never the root `vite.config.ts`. A test that needs longer sets its own limit.
+- A `src/runtime.test.ts` that checks the tests run on Bun and get the shared time limit, copied from an existing package. No shared setup can check this for every package.
 
 A TypeScript file that no `tsconfig.json` covers is still type-checked, but with the compiler's default options, not the base's strict ones. A `tsconfig.json` skips every file and folder whose name starts with a dot, so keep TypeScript out of those. The one exception is a dot-folder at the repository root, such as `.github/`, which the root `tsconfig.json` names. `apps/` and `packages/` hold only packages: a TypeScript file directly in one of them is not covered.
 
