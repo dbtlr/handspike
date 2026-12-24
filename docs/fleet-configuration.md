@@ -22,6 +22,11 @@ Keep [additional accounts and SSH device keys](server-access.md) in a separate
 server recipe. The Hub reads it only when an operator selects it with
 `handspike-hub node access`. Ordinary applies never distribute these keys.
 
+Handspike reads every name and key in these files as text, spelled as the file
+spells it. `01` and `1` are two names, and `1` and `'1'` are the same name, which
+one map cannot hold twice. A list, a map or a YAML alias cannot be a key.
+Values keep their YAML types, so quote a value such as `"0600"` that must stay text.
+
 ## Select scopes with tags
 
 A Node declares its tags in `fleet/hosts/<name>.yaml`. For example, this Node

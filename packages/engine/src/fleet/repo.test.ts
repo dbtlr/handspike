@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
-import { InvalidFleetFileError, loadFleet } from './repo.js';
+import { InvalidFleetFileError, loadFleet, parseFleetYaml } from './repo.js';
 
 function repo(files: Record<string, string>): string {
   const dir = makeScratchDirectory('repo');
@@ -67,4 +67,25 @@ test('a linked role registry cannot silently drop its declarations', async () =>
   const dir = repo({ 'old/server.yaml': 'name: server' });
   symlinkSync(join(dir, 'old'), join(dir, 'fleet/roles'));
   await expect(loadFleet(dir)).rejects.toThrow(/fleet\/roles.*tags/);
+});
+
+test('a name keeps the spelling the file gives it, and a value keeps its type', () => {
+  expect(parseFleetYaml("01: first\n'1': second\n1.0: third\n0x10: fourth\n")).toEqual({
+    '01': 'first',
+    '1': 'second',
+    '1.0': 'third',
+    '0x10': 'fourth',
+  });
+  expect(
+    parseFleetYaml("number: 01\nquoted: '01'\nflag: true\nnothing: null\nlist: [1, '1']\n"),
+  ).toEqual({ number: 1, quoted: '01', flag: true, nothing: null, list: [1, '1'] });
+});
+
+test.each([
+  ['the same name twice, quoted once', "1: first\n'1': second\n"],
+  ['a list as a name', '? [a]\n: first\n'],
+  ['a map as a name', '? {a: 1}\n: first\n'],
+  ['an alias as a name', 'a: &name b\n*name : first\n'],
+])('refuses %s', (_, text) => {
+  expect(() => parseFleetYaml(text)).toThrow(/keys must be (unique|strings)/);
 });

@@ -1,0 +1,4 @@
+- Read every name and key in the Fleet configuration as the file spells it. Before, an unquoted name that looks like a number became that number, so of two uses named `01` and `'1'` only the second was planned, with no error. Now both are planned, and a file that holds both `1` and `'1'` in one map is refused.
+- Refuse an unquoted `1.0` as a name where a name cannot hold a dot, such as a use or a variable. Before, it became `1`. In `scripts.yaml`, where a step's name can hold a dot, the step is now named `1.0`.
+- Render each key of a `.json.yaml` or `.toml.yaml` file as it is written. For example, an unquoted `0x10` stays `0x10`, where it was `16` before. Values render as before.
+- Refuse a list, a map, a YAML alias or a key with a tag other than `!!str` as a key in a Fleet file.

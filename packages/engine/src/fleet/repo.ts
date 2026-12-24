@@ -39,9 +39,11 @@ export function isRepo(dir: string): boolean {
   }
 }
 
-// An unresolved YAML tag would otherwise be dropped, turning e.g. "!apply apply" into "apply".
+// Keys stay the text the file holds. Read as numbers, `01` and `'1'` would be one name, and the
+// second declaration would replace the first. An unresolved YAML tag would otherwise be dropped,
+// turning e.g. "!apply apply" into "apply".
 export function parseFleetYaml(text: string): unknown {
-  const document = parseDocument(text);
+  const document = parseDocument(text, { stringKeys: true });
   const problem = document.errors[0] ?? document.warnings[0];
   if (problem) {
     throw new Error(
