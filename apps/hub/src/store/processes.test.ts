@@ -1,12 +1,14 @@
 import { Database } from 'bun:sqlite';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { beforeEach, expect, test } from 'vite-plus/test';
+import { beforeEach, expect, onTestFinished, test, vi } from 'vite-plus/test';
 
 import { openDatabase } from '../database/open.js';
 import { storeKeyPath } from './key-file.js';
+import type { readKeyFile } from './key-file.js';
+import { rotateKey } from './keys.js';
 import { atRaisePoint, raisePointNames } from './raise-points.fixture.js';
 import type { RaisePoint } from './raise-points.fixture.js';
 import { needRaise, readState, recordRaising } from './state.js';
@@ -16,6 +18,17 @@ import { readTrustFile, trustFilePath } from './trust-file.js';
 // Two Hub processes on one database: a command beside a running Hub. Every change to the store's
 // files holds the database's write lock, and a process that finds the files and the database
 // different waits for that lock before it believes what it found.
+
+// What another process does just before each of the next reads of a key file, in order.
+const steps = vi.hoisted(() => [] as (() => void)[]);
+vi.mock('./key-file.js', async (importOriginal) => {
+  const file = await importOriginal<{ readonly readKeyFile: typeof readKeyFile }>();
+  const stepped: typeof readKeyFile = (...args) => {
+    steps.shift()?.();
+    return file.readKeyFile(...args);
+  };
+  return { ...file, readKeyFile: stepped };
+});
 
 const fixture = join(import.meta.dirname, 'other-process.fixture.ts');
 let folder = '';
@@ -34,6 +47,10 @@ function other(action: string, name: string) {
   const child = Bun.spawn([process.execPath, fixture, path, action, marker], {
     stderr: 'inherit',
     stdout: 'inherit',
+  });
+  // Before the scratch folder goes, so a failed test never removes files a process still uses.
+  onTestFinished(async () => {
+    await child.exited;
   });
   return { exited: child.exited, marker };
 }
@@ -116,6 +133,41 @@ test('two processes that change trust at once leave the database and the trust f
   const database = openDatabase(path);
   database.close();
 }, 20000);
+
+/** Opens the database as a running Hub and as a command beside it, and forgets the steps after. */
+function hubAndCommand() {
+  const running = openDatabase(path);
+  const command = openDatabase(path);
+  onTestFinished(() => {
+    steps.length = 0;
+    command.close();
+    running.close();
+  });
+  return { command, running };
+}
+
+test('a key file renamed while a Hub looks for the key hides no entry, also in a transaction', () => {
+  const { command, running } = hubAndCommand();
+  const key = storeKeyPath(path);
+  const old = readFileSync(key);
+  rotateKey(command);
+  // The files as a rotation leaves them once it has committed and before it renames the new key.
+  renameSync(key, `${key}.next`);
+  writeFileSync(key, old);
+  steps.push(
+    () => {},
+    () => renameSync(`${key}.next`, key),
+  );
+  const read = running.transaction(() => hubStore(running).get('tls-anchor'));
+  expect(read.deferred()).toBe('a value both processes must still read');
+});
+
+test('a whole rotation between the read of an entry and of its key hides no entry', () => {
+  const { command, running } = hubAndCommand();
+  rotateKey(command);
+  steps.push(() => rotateKey(command));
+  expect(hubStore(running).get('tls-anchor')).toBe('a value both processes must still read');
+});
 
 test('a Hub keeps reading its entries while another process rotates the key again and again', async () => {
   const running = openDatabase(path);

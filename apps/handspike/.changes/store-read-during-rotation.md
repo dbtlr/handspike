@@ -1,0 +1,1 @@
+- Fix a running Hub that could fail to read its store, with an error that the store key file holds another store's key, at the moment `handspike-hub store rotate-key` finished beside it. No key or entry was lost.

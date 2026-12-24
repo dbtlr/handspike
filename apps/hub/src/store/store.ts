@@ -9,6 +9,7 @@ import {
   RestoreHoldError,
   StoreKeyMismatchError,
   StoreKeyMissingError,
+  underWriteLock,
 } from './state.js';
 
 // The entries of the Hub's store: the one reader and writer of each secret the Hub
@@ -42,17 +43,18 @@ export function holdKey(database: Database, key: StoreKey): void {
 
 // The key whose identity is `keyId`: the one held, or the one in the key file, or in the file a
 // rotation that has committed wrote beside it. This only reads: a leftover file is settled by the
-// next open, which holds the write lock.
+// next open, which holds the write lock. The file beside it is read first: a rotation then renames
+// it over the key file, and in the other order that rename between the two reads would hide the key.
 function keyOf(database: Database, keyId: string): StoreKey {
   const held = heldKeys.get(database);
   if (held?.id === keyId) {
     return held;
   }
   const path = database.filename;
-  const current = readKeyFile(storeKeyPath(path));
-  const found = current?.id === keyId ? current : readKeyFile(nextKeyPath(path));
+  const next = readKeyFile(nextKeyPath(path));
+  const found = next?.id === keyId ? next : readKeyFile(storeKeyPath(path));
   if (found?.id !== keyId) {
-    throw current === undefined ? new StoreKeyMissingError(path) : new StoreKeyMismatchError(path);
+    throw found === undefined ? new StoreKeyMissingError(path) : new StoreKeyMismatchError(path);
   }
   heldKeys.set(database, found);
   return found;
@@ -69,12 +71,27 @@ export function hubStore(database: Database): HubStore {
        SET key_id = excluded.key_id, nonce = excluded.nonce, sealed = excluded.sealed`,
   );
   const remove = database.query('DELETE FROM store_entry WHERE name = ?');
+  const read = (name: string): string | undefined => {
+    const row = find.get(name);
+    return row === null
+      ? undefined
+      : openEntry(keyOf(database, row.key_id), name, { nonce: row.nonce, sealed: row.sealed });
+  };
   return {
     get: (name) => {
-      const row = find.get(name);
-      return row === null
-        ? undefined
-        : openEntry(keyOf(database, row.key_id), name, { nonce: row.nonce, sealed: row.sealed });
+      try {
+        return read(name);
+      } catch (error) {
+        const keyNotFound =
+          error instanceof StoreKeyMissingError || error instanceof StoreKeyMismatchError;
+        // A transaction keeps the row it first saw, so a second look inside one finds the same. Such
+        // a read still fails when a whole rotation ends after the transaction's first read.
+        if (!keyNotFound || database.inTransaction) {
+          throw error;
+        }
+        // A whole rotation may have passed since the row was read: look once more, holding the lock.
+        return underWriteLock(database, () => read(name));
+      }
     },
     put: (name, value) => {
       const state = readState(database);
