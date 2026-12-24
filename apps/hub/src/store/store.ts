@@ -89,7 +89,8 @@ export function hubStore(database: Database): HubStore {
         if (!keyNotFound || database.inTransaction) {
           throw error;
         }
-        // A whole rotation may have passed since the row was read: look once more, holding the lock.
+        // A whole rotation may have passed since the row was read: look once more, holding the lock so
+        // that no other can pass. A read-only connection takes no lock and only reads again.
         return underWriteLock(database, () => read(name));
       }
     },
