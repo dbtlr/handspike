@@ -63,15 +63,18 @@ const lists = ({ kind, name }: RolloutEntry, declaration: Declaration): boolean 
     ? declaration.uses.includes(name)
     : declaration.kind === kind && declaration.name === name;
 
-/** Refuses a procedure's file by another ending, which would be no procedure and hold nothing. */
-export async function refuseOtherEndings(repo: string) {
+/** The refusal of each procedure's file by another ending, which would be no procedure and hold nothing. */
+export async function otherEndings(repo: string): Promise<InvalidFleetFileError[]> {
   const files = await readdir(join(repo, procedureFolder)).catch(() => []);
-  const other = files.find((file) => file.endsWith('.yml'));
-  if (other !== undefined) {
-    throw new InvalidFleetFileError(`${procedureFolder}/${other}`, [
-      `a procedure's file ends in .yaml. Name it ${other.replace(/\.yml$/u, '.yaml')}`,
-    ]);
-  }
+  return files
+    .filter((file) => file.endsWith('.yml'))
+    .toSorted()
+    .map(
+      (file) =>
+        new InvalidFleetFileError(`${procedureFolder}/${file}`, [
+          `a procedure's file ends in .yaml. Name it ${file.replace(/\.yml$/u, '.yaml')}`,
+        ]),
+    );
 }
 
 /**
@@ -83,7 +86,10 @@ export async function collectRollouts(
   known: ReadonlyMap<string, Composed> = new Map(),
 ): Promise<{ stages: ListedStage[]; errors: { procedure: string; error: unknown }[] }> {
   const names = await procedureNames(repo);
-  await refuseOtherEndings(repo);
+  const [misnamed] = await otherEndings(repo);
+  if (misnamed !== undefined) {
+    throw misnamed;
+  }
   const procedures = await Promise.all(names.map(async (name) => loadProcedure(repo, name)));
   const rollouts = procedures.flatMap(({ name, stages }) =>
     stages.filter(isRollout).map((stage) => ({ procedure: name, stage })),

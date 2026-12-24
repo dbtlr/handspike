@@ -239,15 +239,17 @@ test('fleet check says when it left the rollout stages unchecked for another ref
   expect(text).toContain(result.notChecked[0]);
 });
 
-test('fleet check refuses a procedure file with another ending, which would hold nothing', async () => {
+test('fleet check refuses every procedure file with another ending, which would hold nothing', async () => {
   const { code, result } = await check({
     ...procedureFolder,
+    'fleet/procedures/restore.yml': 'stages: []\n',
     'fleet/procedures/update.yml': 'stages: []\n',
     'layers/host-node-b/keys.yaml': 'theme: 1\n',
   });
   expect(code).toBe(65);
   expect(result.refusals.map(({ file }: { file: string }) => file)).toEqual([
     'layers/host-node-b/keys.yaml',
+    'fleet/procedures/restore.yml',
     'fleet/procedures/update.yml',
   ]);
 });

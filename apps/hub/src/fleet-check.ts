@@ -12,7 +12,7 @@ import {
 } from '@handspike/engine/fleet/procedures.js';
 import type { Procedure, StepStage } from '@handspike/engine/fleet/procedures.js';
 import { InvalidFleetFileError, readHosts, rejectRoles } from '@handspike/engine/fleet/repo.js';
-import { collectRollouts, refuseOtherEndings } from '@handspike/engine/fleet/rollouts.js';
+import { collectRollouts, otherEndings } from '@handspike/engine/fleet/rollouts.js';
 import type { Host } from '@handspike/engine/fleet/schema.js';
 import { compose, composeNodeVariables } from '@handspike/engine/layers/compose.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
@@ -250,7 +250,9 @@ export async function checkFleet(repo: string): Promise<FleetCheck> {
     });
   }
   const procedures = (await attempt(refusals, {}, () => procedureNames(repo))) ?? [];
-  await attempt(refusals, {}, () => refuseOtherEndings(repo));
+  for (const error of await otherEndings(repo)) {
+    refusals.add(problemOf(error));
+  }
   for (const name of procedures) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- the procedures are given in order.
     await checkProcedure(repo, refusals, name, hosts, errors.length === 0);
