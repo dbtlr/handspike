@@ -1,0 +1,2 @@
+- Fix a Hub on macOS that sometimes could not make its trust anchor or a serving certificate with OpenSSL, because macOS refused `openssl` its standard input for a moment. The Hub now runs that step again, up to five times in all.
+- Say how `openssl` ended when the Hub cannot make a certificate: it did not start, it exited with a code, it could not open its standard input, or it printed no certificate. Before, a Hub that could not start for this reason said only that something went wrong. It now exits with code 69.

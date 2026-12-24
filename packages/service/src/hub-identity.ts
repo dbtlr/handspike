@@ -3,6 +3,8 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 
+import { EX_UNAVAILABLE, FatalError } from '@loomcli/core';
+
 // The Hub's TLS identity: a trust anchor, which is a certificate authority of the Hub's
 // own, and the serving certificates its key signs. The private keys are made here, in memory.
 // `openssl` makes the certificates, and a private key reaches it only on standard input, so none is
@@ -32,21 +34,29 @@ export type ServingCertificate = {
 
 /**
  * Runs `openssl` with `args`, writing `input` to its standard input, and answers what it printed.
- * `ok` is false when it could not start or exited with a failure.
+ * `code` is its exit code, and `undefined` when it did not start.
  */
 export type RunOpenssl = (
   args: readonly string[],
   input: string,
-) => Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string }>;
+) => Promise<{
+  readonly code: number | undefined;
+  readonly stdout: string;
+  readonly stderr: string;
+}>;
 
 /**
  * `openssl` could not start, failed, or printed something that is not a certificate. The message
- * names the step and never what `openssl` printed, which can quote the key it was given.
+ * names the step and how `openssl` ended, in handspike's own words. It never holds what `openssl`
+ * printed, which can quote the key it was given.
  */
-export class OpensslError extends Error {
-  constructor(step: string) {
+export class OpensslError extends FatalError {
+  static override readonly code = 'openssl-failed';
+  static override readonly exitCode = EX_UNAVAILABLE;
+
+  constructor(step: string, reason: string) {
     super(
-      `openssl could not ${step}. Check that openssl is installed and on the Hub's PATH, and that it supports req -addext.`,
+      `openssl could not ${step}: ${reason}. Check that openssl is installed and on the Hub's PATH, and that it supports req -addext.`,
     );
     this.name = 'OpensslError';
   }
@@ -60,6 +70,49 @@ function newPrivateKey(): string {
   });
 }
 
+// How often one step is tried when `openssl` cannot open its standard input.
+const stdinAttempts = 5;
+
+// Whether `openssl` stopped before it read the key. OpenSSL checks the path /dev/stdin with stat
+// before it opens it, and macOS sometimes fails that check while standard input is open, more often
+// when several processes make it at once.
+function couldNotOpenStdin(stderr: string): boolean {
+  return (
+    stderr.includes('/dev/stdin: Bad file descriptor') ||
+    // OpenSSL 3.0 gives the reason only in its error queue, one error to a line.
+    /Bad file descriptor:.*:calling stat\(\/dev\/stdin\)/u.test(stderr)
+  );
+}
+
+// What `openssl` printed for one step. A step that could not open its standard input is tried again,
+// which is safe because no step writes anything but its output.
+async function outputOf(
+  run: RunOpenssl,
+  step: string,
+  args: readonly string[],
+  key: string,
+): Promise<string> {
+  for (let attempt = 1; ; attempt += 1) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one attempt after the other.
+    const result = await run(args, key);
+    if (result.code === 0) {
+      return result.stdout;
+    }
+    if (result.code === undefined) {
+      throw new OpensslError(step, 'it did not start');
+    }
+    if (!couldNotOpenStdin(result.stderr)) {
+      throw new OpensslError(step, `it exited with code ${result.code}`);
+    }
+    if (attempt === stdinAttempts) {
+      throw new OpensslError(
+        step,
+        `it could not open its standard input in ${stdinAttempts} attempts`,
+      );
+    }
+  }
+}
+
 // What `openssl` printed, when it is one certificate; otherwise the step failed.
 async function certificateFrom(
   run: RunOpenssl,
@@ -67,14 +120,11 @@ async function certificateFrom(
   args: readonly string[],
   key: string,
 ): Promise<string> {
-  const result = await run(args, key);
-  if (!result.ok) {
-    throw new OpensslError(step);
-  }
+  const output = await outputOf(run, step, args, key);
   try {
-    return new X509Certificate(result.stdout).toString();
+    return new X509Certificate(output).toString();
   } catch {
-    throw new OpensslError(step);
+    throw new OpensslError(step, 'it printed no certificate');
   }
 }
 
@@ -160,13 +210,12 @@ export async function issueServingCertificate({
 }): Promise<ServingCertificate> {
   const altName = subjectAltName(names);
   const key = newPrivateKey();
-  const request = await run(
+  const request = await outputOf(
+    run,
+    "request the Hub's serving certificate",
     ['req', '-new', '-key', '/dev/stdin', '-subj', '/CN=handspike-hub'],
     key,
   );
-  if (!request.ok) {
-    throw new OpensslError("request the Hub's serving certificate");
-  }
   const tag = randomBytes(8).toString('hex');
   const files = {
     anchor: join(workFolder, `${tag}.anchor.pem`),
@@ -174,7 +223,7 @@ export async function issueServingCertificate({
     request: join(workFolder, `${tag}.csr`),
   };
   try {
-    writeFileSync(files.request, request.stdout, { flag: 'wx', mode: 0o600 });
+    writeFileSync(files.request, request, { flag: 'wx', mode: 0o600 });
     writeFileSync(files.anchor, anchor.certificate, { flag: 'wx', mode: 0o600 });
     writeFileSync(
       files.extensions,

@@ -21,8 +21,19 @@ import type { RunOpenssl } from './hub-identity.js';
 const openssl: RunOpenssl = runOpenssl;
 
 // An openssl that cannot start, and one that prints back what it was given.
-const absent: RunOpenssl = async () => ({ ok: false, stderr: '', stdout: '' });
-const echoing: RunOpenssl = async (_args, input) => ({ ok: false, stderr: input, stdout: input });
+const absent: RunOpenssl = async () => ({ code: undefined, stderr: '', stdout: '' });
+const echoing: RunOpenssl = async (_args, input) => ({ code: 1, stderr: input, stdout: input });
+
+// What openssl prints when macOS fails its check of /dev/stdin. OpenSSL 3.0 names the reason only in
+// the lines after the first.
+const unopenedStdin =
+  'Could not open file or uri for loading private key from /dev/stdin: Bad file descriptor\n';
+const unopenedStdinOf30 = [
+  'Could not open file or uri for loading private key from /dev/stdin',
+  '00134E0902000000:error:16000069:STORE routines:ossl_store_get0_loader_int:unregistered scheme:crypto/store/store_register.c:237:scheme=file',
+  '00134E0902000000:error:80000009:system library:file_open:Bad file descriptor:providers/implementations/storemgmt/file_store.c:267:calling stat(/dev/stdin)',
+  '',
+].join('\n');
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -93,10 +104,10 @@ test('each serving certificate has its own key and serial number', async () => {
 
 test('the anchor key reaches openssl on standard input, never in an argument or a file', async () => {
   const anchor = await makeTrustAnchor(openssl);
-  const seen: string[] = [];
+  const calls: (readonly string[])[] = [];
   const filesWhileRunning = new Set<string>();
   const watching: RunOpenssl = async (args, input) => {
-    seen.push(...args);
+    calls.push(args);
     for (const name of readdirSync(workFolder)) {
       filesWhileRunning.add(name.replace(/^[0-9a-f]+\./u, ''));
       expect(readFileSync(join(workFolder, name), 'utf8')).not.toContain('PRIVATE KEY');
@@ -104,8 +115,10 @@ test('the anchor key reaches openssl on standard input, never in an argument or 
     return openssl(args, input);
   };
   await issueServingCertificate({ anchor, names: ['127.0.0.1'], run: watching, workFolder });
-  expect(seen.join('\n')).not.toContain('PRIVATE KEY');
-  expect(seen.filter((arg) => arg === '/dev/stdin')).toHaveLength(2);
+  expect(calls.flat().join('\n')).not.toContain('PRIVATE KEY');
+  // A step that macOS keeps from its standard input runs again, so the number of calls can differ.
+  expect(new Set(calls.map(([command]) => command))).toEqual(new Set(['req', 'x509']));
+  expect(calls.every((args) => args.includes('/dev/stdin'))).toBe(true);
   expect([...filesWhileRunning].toSorted()).toEqual(['anchor.pem', 'csr', 'ext']);
 });
 
@@ -114,7 +127,7 @@ test('issuing leaves the work folder empty, also when openssl fails', async () =
   await issueServingCertificate({ anchor, names: ['127.0.0.1'], run: openssl, workFolder });
   expect(readdirSync(workFolder)).toEqual([]);
   const failing: RunOpenssl = async (args, input) =>
-    args[0] === 'x509' ? { ok: false, stderr: 'no', stdout: '' } : openssl(args, input);
+    args[0] === 'x509' ? { code: 1, stderr: 'no', stdout: '' } : openssl(args, input);
   await expect(
     issueServingCertificate({ anchor, names: ['127.0.0.1'], run: failing, workFolder }),
   ).rejects.toThrow(OpensslError);
@@ -132,12 +145,73 @@ test.each([
   let ran = false;
   const never: RunOpenssl = async () => {
     ran = true;
-    return { ok: false, stderr: '', stdout: '' };
+    return { code: 1, stderr: '', stdout: '' };
   };
   await expect(issueServingCertificate({ anchor, names, run: never, workFolder })).rejects.toThrow(
     TypeError,
   );
   expect(ran).toBe(false);
+});
+
+test.each([
+  ['OpenSSL 3.1 and later', unopenedStdin],
+  ['OpenSSL 3.0', unopenedStdinOf30],
+])('a call is repeated when macOS keeps %s from opening its standard input', async (_, stderr) => {
+  let failures = 0;
+  // Each of the three calls fails once before the real openssl runs.
+  const failed = new Set<string>();
+  const flaky: RunOpenssl = async (args, input) => {
+    const call = args.join(' ');
+    if (failed.has(call)) {
+      return openssl(args, input);
+    }
+    failed.add(call);
+    failures += 1;
+    return { code: 1, stderr, stdout: '' };
+  };
+  const anchor = await makeTrustAnchor(flaky);
+  const serving = await issueServingCertificate({
+    anchor,
+    names: ['127.0.0.1'],
+    run: flaky,
+    workFolder,
+  });
+  expect(failures).toBe(3);
+  expect(
+    new X509Certificate(serving.cert).verify(new X509Certificate(anchor.certificate).publicKey),
+  ).toBe(true);
+});
+
+test.each([
+  [
+    'it cannot open its standard input',
+    { code: 1, stderr: unopenedStdin, stdout: '' },
+    5,
+    'it could not open its standard input in 5 attempts',
+  ],
+  [
+    'it fails for another reason',
+    { code: 3, stderr: 'unknown option -addext', stdout: '' },
+    1,
+    'it exited with code 3',
+  ],
+  ['it does not start', { code: undefined, stderr: '', stdout: '' }, 1, 'it did not start'],
+  [
+    'it prints something else',
+    { code: 0, stderr: '', stdout: 'no certificate' },
+    1,
+    'it printed no certificate',
+  ],
+])('when %s, the error says so', async (_, result, attempts, reason) => {
+  let calls = 0;
+  const failing: RunOpenssl = async () => {
+    calls += 1;
+    return result;
+  };
+  await expect(makeTrustAnchor(failing)).rejects.toThrow(
+    `openssl could not make the Hub's trust anchor: ${reason}.`,
+  );
+  expect(calls).toBe(attempts);
 });
 
 test('an openssl that cannot start or fails is named, and the error holds no key', async () => {
