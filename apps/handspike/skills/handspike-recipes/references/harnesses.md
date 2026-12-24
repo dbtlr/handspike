@@ -158,6 +158,8 @@ recipes:
           entry="${entry%%]*}"
           user="${entry#*\"scope\":\"user\"}"
           test "$user" != "$entry" || exit 1
+          # The record outlives the copy when a download fails.
+          test -d "$HOME/.claude/plugins/cache/fleet-$PLUGIN" || exit 2
           case "${user%%\"scope\":*}" in *"\"gitCommitSha\":\"$COMMIT\""*) ;; *) exit 2 ;; esac
           tr -d '[:space:]' < "$HOME/.claude/settings.json" | grep -Fq "\"$id\":true" || exit 2
         apply: |
@@ -195,7 +197,7 @@ use:
 
 - **Add a plugin** with two uses like the last two. `plugin` is the name in the plugin's own manifest, and `commit` is a full commit ID in lowercase. A plugin runs code as the account, so read a commit before you pin it.
 - **Update** by changing `commit`. The step replaces the installed copy, also when the plugin's version number did not change, and keeps the options that a person saved for the plugin. If the download fails, the plugin does not load until an apply succeeds. Open sessions pick up the change when they restart.
-- **What drifts.** A plugin that someone removes, disables or installs at another commit is drift. The check reads Claude Code's own record, `installed_plugins.json`. It fails, and says nothing about the plugin, when Claude Code changes that file's version.
+- **What drifts.** A plugin that someone removes, disables or installs at another commit is drift, and so is one whose installed copy is gone. The check reads Claude Code's own record, `installed_plugins.json`. It fails, and says nothing about the plugin, when Claude Code changes that file's version.
 - **Remove** in two applies. First set `state: absent` on the `sample-plugin` use. Once every Node has applied it, delete both uses, and declare the marketplace file `state: absent` in `files.yaml` to remove it too. The first apply also deletes the plugin's saved options. Where someone had already uninstalled the plugin, its marketplace stays registered: run `claude plugin marketplace remove fleet-sample` there.
 - **An earlier installation** of the same plugin from another marketplace stays, and Claude Code then loads both. Uninstall it by hand.
 - **Where Claude Code looks.** The keys and the step assume that `CLAUDE_CONFIG_DIR` is unset.

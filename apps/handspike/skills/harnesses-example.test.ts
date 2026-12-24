@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -66,11 +67,17 @@ const copy = (scope: string, gitCommitSha: string) => ({
 const records = (plugins: Record<string, unknown>, version = 2) => {
   put('.claude/plugins/installed_plugins.json', JSON.stringify({ version, plugins }, null, 2));
 };
+/** The files of the installed plugin, which its record does not prove. */
+const installedCopy = () => {
+  put('.claude/plugins/cache/fleet-sample/sample/1.0.0/plugin', '');
+};
 const enabled = (value: boolean) => {
   put('.claude/settings.json', JSON.stringify({ enabledPlugins: { [id]: value } }, null, 2));
 };
 
 describe('the plugin check', () => {
+  beforeEach(installedCopy);
+
   test('is absent before Claude Code has any record', async () => {
     expect(await run('check')).toBe(1);
   });
@@ -104,6 +111,13 @@ describe('the plugin check', () => {
   test('is outdated for a plugin that someone disabled', async () => {
     records({ [id]: [copy('user', commit)] });
     enabled(false);
+    expect(await run('check')).toBe(2);
+  });
+
+  test('is outdated when a failed download left the record without a copy', async () => {
+    records({ [id]: [copy('user', commit)] });
+    enabled(true);
+    rmSync(join(home, '.claude/plugins/cache'), { recursive: true });
     expect(await run('check')).toBe(2);
   });
 

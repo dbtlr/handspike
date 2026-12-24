@@ -35,6 +35,8 @@ recipes:
           entry="${entry%%]*}"
           user="${entry#*\"scope\":\"user\"}"
           test "$user" != "$entry" || exit 1
+          # The record outlives the copy when a download fails.
+          test -d "$HOME/.claude/plugins/cache/fleet-$PLUGIN" || exit 2
           case "${user%%\"scope\":*}" in *"\"gitCommitSha\":\"$COMMIT\""*) ;; *) exit 2 ;; esac
           tr -d '[:space:]' < "$HOME/.claude/settings.json" | grep -Fq "\"$id\":true" || exit 2
         apply: |
