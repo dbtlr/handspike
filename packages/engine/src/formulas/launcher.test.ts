@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -10,6 +10,7 @@ import type { Executor } from '../executor/executor.js';
 import { localExecutor } from '../executor/local.js';
 import { discoveryExecutor, withSudo } from '../executor/sudo.js';
 import { recheck } from '../formula/drift.js';
+import { inspectLocally } from '../inventory/probe.js';
 import { builtInFormulas } from './index.js';
 import { bash, scriptStep } from './scripts.js';
 
@@ -202,3 +203,57 @@ test('a one-run authorization that ends during a script leaves its outcome unkno
   authorization.abort();
   await running;
 }, 20_000);
+
+/** A home, by default a plain one, and an Agent whose PATH holds only the system's folders and `bin`. */
+function searchPath(name = 'home') {
+  const scratch = makeScratchDirectory('launcher-path');
+  const home = join(scratch, name);
+  const bin = join(scratch, 'bin');
+  const own = join(home, '.local', 'bin');
+  const place = (folder: string, program: string, code: number) => {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, program), `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 });
+  };
+  mkdirSync(home, { recursive: true });
+  const agent = (path = `${bin}:/usr/bin:/bin`) =>
+    localExecutor(programHost(home, path), new AbortController().signal);
+  const run = async (source: string, executor = agent()) =>
+    bash(executor, source, {}, 20, 'apply', 'user');
+  return { agent, bin, home, own, place, run };
+}
+
+test('a user script finds a program that a fact reports from ~/.local/bin', async () => {
+  const { agent, own, place, run } = searchPath();
+  place(own, 'own-tool', 7);
+  const { facts } = await inspectLocally(agent(), ['program:own-tool']);
+  expect(facts['program:own-tool']).toEqual({ status: 'yes' });
+  expect(await run('own-tool')).toBe(7);
+  // Also through a program that the script starts.
+  expect(await run('/bin/sh -c own-tool')).toBe(7);
+});
+
+test('a user script takes the copy on the Agent PATH over the one in ~/.local/bin', async () => {
+  const { bin, own, place, run } = searchPath();
+  place(bin, 'both', 7);
+  place(own, 'both', 8);
+  expect(await run('both')).toBe(7);
+});
+
+test('a user script keeps an Agent PATH that already names ~/.local/bin', async () => {
+  const { agent, bin, home, own, place, run } = searchPath();
+  place(bin, 'both', 7);
+  place(own, 'both', 8);
+  const path = `${home}/.local/bin:${bin}:/usr/bin:/bin`;
+  expect(await run(`test "$PATH" = '${path}' || exit 9; both`, agent(path))).toBe(8);
+});
+
+test('a user script gets no entry for a home that holds a colon', async () => {
+  const { bin, run } = searchPath('a:b');
+  expect(await run(`test "$PATH" = '${bin}:/usr/bin:/bin'`)).toBe(0);
+});
+
+test('a root script gets no ~/.local/bin from the launcher', async () => {
+  // The scripted sudo passes the caller's PATH on, as sudo does without secure_path.
+  const { run } = fixture('root');
+  expect(await run(`test "$PATH" = '/usr/bin:/bin'`, 20)).toBe(0);
+});

@@ -69,11 +69,11 @@ function fixture() {
   return { home, run, runPlanned, kept, executor };
 }
 
-test('a non-login Bash check and change run at home with only declared inputs and the Agent PATH', async () => {
+test('a non-login Bash check and change run at home with only declared inputs and the Agent PATH, then ~/.local/bin', async () => {
   const { home, run } = fixture();
   writeFileSync(join(home, '.bash_profile'), 'exit 20');
   writeFileSync(join(home, '.bashrc'), 'exit 21');
-  const verify = `[[ "$PWD" = "$HOME" && "$PATH" = '/usr/bin:/bin' && -z "$KEEP" ]] || exit 9
+  const verify = `[[ "$PWD" = "$HOME" && "$PATH" = "/usr/bin:/bin:$HOME/.local/bin" && -z "$KEEP" ]] || exit 9
 shopt -q login_shell && exit 10
 [[ "$VALUE" = '$(exit 1)' ]] || exit 11`;
   const step = {

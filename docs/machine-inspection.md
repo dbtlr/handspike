@@ -93,7 +93,7 @@ time to receive a changed scope and report again.
 | `git` | The system Git reports a version. On macOS the check verifies a selected developer toolchain before trying the system shim. |
 | `xcode-tools` | The selected macOS developer directory includes an executable compiler. |
 | `homebrew` | An executable launcher and readable supporting files in a known installation tree. Inspection does not launch Homebrew. |
-| `program:NAME` | An executable file of that name appears on the inspecting account's `PATH`. |
+| `program:NAME` | An executable file of that name appears on the inspecting account's `PATH`. The Agent's inspection also looks in `~/.local/bin`. A script step [searches the same folders in another order](fleet-configuration.md#where-a-script-finds-programs). |
 | `writable:PATH` | The account can write and search the directory. Use a normalized absolute path or a path under `~/`. |
 
 The first three checks run by default. On macOS every inspection also checks
