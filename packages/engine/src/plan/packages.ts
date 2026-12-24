@@ -5,7 +5,7 @@ import { operation } from '../formula/formula.js';
 import { miseEntryHolds, packageFormula } from '../formulas/packages.js';
 import { dailySeconds, policyDigest, updateFormula, updatePolicy } from '../formulas/updates.js';
 import type { Composed } from '../layers/compose.js';
-import { placedIn } from '../layers/values.js';
+import { placedIn, scopeFiles } from '../layers/values.js';
 import { aptSatisfies, aptUpdate, matchesApt } from '../packages/apt.js';
 import type { AptGuards } from '../packages/apt.js';
 import { matchesPackage } from '../packages/brew.js';
@@ -435,7 +435,7 @@ export function packagePlaces(
     .flatMap((key) => [
       ...origins
         .filter(({ path }) => path.length === 2 && path[0] === 'packages' && path[1] === key)
-        .flatMap(({ scopes }) => scopes.map((scope) => `layers/${scope}/packages.yaml`)),
+        .flatMap(({ scopes }) => scopes.map((scope) => scopeFiles([scope], 'packages.yaml'))),
       ...(packages?.sources.get(key)?.placements ?? []).map(
         (placement) => `recipes.yaml: ${placedIn(placement)}`,
       ),
@@ -502,7 +502,7 @@ export const packagesPlanner: Planner = {
       changes.push(...planBrew(brew, data, stale, discovered));
     } else if (brew.length) {
       throw new InvalidFleetFileError(packagePlaces(composed, brew), [
-        `Homebrew packages require a macOS Node, and ${host.name} runs ${host.os}: ${brew.map(packageKey).join(', ')}. Declare ${brew.length === 1 ? 'it' : 'them'} where only Macs get ${brew.length === 1 ? 'it' : 'them'}, such as in layers/os-darwin`,
+        `Homebrew packages require a macOS Node, not ${host.os}: ${brew.map(packageKey).join(', ')}. Declare ${brew.length === 1 ? 'it' : 'them'} where only Macs get ${brew.length === 1 ? 'it' : 'them'}, such as in layers/os-darwin`,
       ]);
     }
     const skipped = observations.get('packages')?.status === 'skipped';

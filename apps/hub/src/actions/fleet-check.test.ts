@@ -2,13 +2,13 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { expect, test } from 'vite-plus/test';
 
 import { hub } from '../application.js';
 import { at, nodeReporter, writeCheckout } from '../apply/fixture.js';
-import { planNode } from '../apply/plan.js';
 import { openDatabase } from '../database/open.js';
 import { pairForTest } from '../database/pairing-fixture.js';
 
@@ -34,6 +34,11 @@ const check = async (files: Record<string, string>) => {
   expect(existsSync(join(database, '..'))).toBe(false);
   expect(filesOf(fleet)).toEqual(before);
   return { code, fleet, result: JSON.parse(mock.stdout.text), text: mock.stderr.text };
+};
+
+const procedureFolder = {
+  'fleet/hosts/node-a.yaml': debian('node-a', 'tags: [server]\n'),
+  'fleet/hosts/node-b.yaml': debian('node-b', 'tags: [server]\n'),
 };
 
 test('fleet check names the refused file of every Node in one run', async () => {
@@ -94,17 +99,54 @@ test('fleet check gives a problem several Nodes share once, with those Nodes', a
   expect(text.match(/state present requires apply/gu)).toHaveLength(1);
 });
 
+test('fleet check gives a procedure step that lacks a variable, and sudo checks over the limit, once for all their Nodes', async () => {
+  const steps = Array.from(
+    { length: 17 },
+    (_, index) =>
+      `s${index}: {check: 'true', apply: 'true', passwordlessSudo: [{command: /bin/x${index}, args: []}]}\n`,
+  );
+  const { result } = await check({
+    ...procedureFolder,
+    'fleet/procedures/up.yaml': `stages: [{name: first, on: {tag: server}, steps: [{name: go, apply: 'true', inputs: {PORT: '\${port}'}}]}]\n`,
+    'layers/base/scripts.yaml': steps.join(''),
+  });
+  expect(result.refusals).toMatchObject([{ nodes: ['node-a', 'node-b'], procedures: ['up'] }]);
+  expect(result.warnings).toMatchObject([{ nodes: ['node-a', 'node-b'] }]);
+});
+
+test('fleet check names the file of each scope whose step or key does not compose', async () => {
+  const step = `tool: {check: 'true', apply: 'true', inputs: {V: '\${port}'}}\n`;
+  const { result } = await check({
+    'fleet/hosts/node-a.yaml': debian('node-a'),
+    'fleet/hosts/node-b.yaml': debian('node-b'),
+    'fleet/hosts/node-c.yaml': debian('node-c'),
+    'fleet/hosts/node-d.yaml': debian('node-d'),
+    'layers/host-node-a/scripts.yaml': step,
+    'layers/host-node-b/scripts.yaml': step,
+    'layers/host-node-c/scripts.yaml':
+      "other: {check: 'true', apply: 'true', inputs: {V: {step: gone, output: V}}}\n",
+    'layers/host-node-d/keys.yaml': 'theme: {path: ~/.tool.json, format: json, key: [theme]}\n',
+  });
+  expect(result.refusals).toMatchObject([
+    { file: expect.stringContaining('layers/host-node-a/scripts.yaml'), nodes: ['node-a'] },
+    { file: expect.stringContaining('layers/host-node-b/scripts.yaml'), nodes: ['node-b'] },
+    { file: expect.stringContaining('layers/host-node-c/scripts.yaml'), nodes: ['node-c'] },
+    { file: 'layers/host-node-d/keys.yaml', nodes: ['node-d'] },
+  ]);
+});
+
 test('fleet check refuses what only planning refuses: a Homebrew package on a Debian Node', async () => {
   const { code, result } = await check({
     'fleet/hosts/node-a.yaml': debian('node-a'),
     'fleet/hosts/node-b.yaml': mac('node-b'),
+    'fleet/hosts/node-c.yaml': debian('node-c'),
     'layers/base/packages.yaml': 'items: [{manager: brew, name: jq}]\n',
   });
   expect(code).toBe(65);
   expect(result.refusals).toEqual([
     {
       file: 'layers/base/packages.yaml',
-      nodes: ['node-a'],
+      nodes: ['node-a', 'node-c'],
       problem: expect.stringContaining('brew:formula:jq'),
       procedures: [],
     },
@@ -117,11 +159,6 @@ test('fleet check refuses a Node name no command can address', async () => {
   expect(code).toBe(65);
   expect(result.refusals).toMatchObject([{ file: `fleet/hosts/${name}.yaml`, nodes: [name] }]);
 });
-
-const procedureFolder = {
-  'fleet/hosts/node-a.yaml': debian('node-a', 'tags: [server]\n'),
-  'fleet/hosts/node-b.yaml': debian('node-b', 'tags: [server]\n'),
-};
 
 test('fleet check names every procedure it refuses: its format, its Nodes, its variables and its size', async () => {
   const steps = Array.from({ length: 513 }, (_, index) => `{name: s${index}, apply: 'true'}`);
@@ -168,7 +205,28 @@ const rollout = {
 test('fleet check refuses a rollout stage whose entry no Node declares', async () => {
   const { code, result } = await check(rollout);
   expect(code).toBe(65);
-  expect(result.refusals).toMatchObject([{ file: 'fleet/procedures/release.yaml' }]);
+  expect(result.refusals).toMatchObject([
+    { file: 'fleet/procedures/release.yaml', procedures: ['release'] },
+  ]);
+});
+
+// The first stage lists `entry`, and the last one selects no Node.
+const lists = (entry: string) =>
+  `stages: [{name: first, on: {tag: server}, rollout: [{step: ${entry}}]}, {name: last, on: {tag: gone}, rollout: [{step: own}]}]\n`;
+
+test('fleet check gives the first refused rollout of each procedure', async () => {
+  const { result } = await check({
+    ...procedureFolder,
+    'fleet/procedures/one.yaml': lists('missing'),
+    'fleet/procedures/three.yaml': lists('own'),
+    'fleet/procedures/two.yaml': lists('absent'),
+    'layers/base/scripts.yaml': "own: {check: 'true', apply: 'true'}\n",
+  });
+  expect(result.refusals).toMatchObject([
+    { problem: expect.stringContaining('step missing'), procedures: ['one'] },
+    { problem: expect.stringContaining('selects no Node'), procedures: ['three'] },
+    { problem: expect.stringContaining('step absent'), procedures: ['two'] },
+  ]);
 });
 
 test('fleet check says when it left the rollout stages unchecked for another refusal', async () => {
@@ -225,12 +283,21 @@ test('fleet check warns of what the Hub accepts and no Node can get, and passes'
     '~/.large',
     'job report',
     'apt:jq',
-    'sudo checks for Node node-a exceed',
+    'sudo checks for the Node exceed',
   ]) {
     expect(problems).toContain(each);
     expect(text).toContain(each);
   }
   expect(result.warnings).toHaveLength(5);
+});
+
+test('fleet check does not warn of an apt package that a Mac is to lack, which it does', async () => {
+  const { code, result } = await check({
+    'fleet/hosts/node-a.yaml': mac('node-a'),
+    'layers/base/packages.yaml': 'items: [{manager: apt, name: jq, state: absent}]\n',
+  });
+  expect(code).toBe(0);
+  expect(result.warnings).toEqual([]);
 });
 
 test('fleet check warns of a first apply too large for one run', async () => {
@@ -293,6 +360,14 @@ test.each<[string, boolean, Record<string, string>]>([
       'layers/base/scripts.yaml': `? ${'n'.repeat(1100)}\n: {check: 'true', apply: 'true'}\n`,
     },
   ],
+  [
+    'a value the digest of a plan cannot carry',
+    false,
+    {
+      'layers/base/keys.yaml':
+        'offset: {path: ~/.tool.json, format: json, key: [offset], hold: enforce, value: -0}\n',
+    },
+  ],
   ['a procedure that does not read', false, { 'fleet/procedures/update.yaml': 'stages: []' }],
   [
     'a rollout entry nothing declares',
@@ -305,18 +380,13 @@ test.each<[string, boolean, Record<string, string>]>([
 ])('fleet check and node plan agree on %s', async (_, accepted, files) => {
   const { code, fleet } = await check({ 'fleet/hosts/node-a.yaml': debian('node-a'), ...files });
   expect(code).toBe(accepted ? 0 : 65);
-  const database = openDatabase(join(makeScratchDirectory('hub-fleet-check-plan'), 'hub.db'));
-  try {
-    const node = nodeIdentitySchema.parse('node-a');
-    pairForTest(database, node, at(0));
-    nodeReporter(database, node).report();
-    const outcome = await planNode(
-      { checkout: fleet, database, now: () => at(0) },
-      node,
-      'operator',
-    );
-    expect(outcome.kind).toBe(accepted ? 'planned' : 'refused');
-  } finally {
-    database.close();
-  }
+  const database = join(makeScratchDirectory('hub-fleet-check-plan'), 'hub.db');
+  const opened = openDatabase(database);
+  const node = nodeIdentitySchema.parse('node-a');
+  pairForTest(opened, node, at(0));
+  const formulas = [...builtInFormulas.values()].map(({ name, version }) => ({ name, version }));
+  nodeReporter(opened, node).report({ formulas });
+  opened.close();
+  const argv = ['node', 'plan', 'node-a', '--fleet', fleet, '--database', database];
+  expect((await hub.run({ process: mockProcess({ argv }) })) === 0).toBe(accepted);
 });

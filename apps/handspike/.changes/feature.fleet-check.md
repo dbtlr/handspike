@@ -1,3 +1,4 @@
-- Add `handspike-hub fleet check --fleet <folder>` to find what the Hub would refuse in a Fleet configuration before any Node has paired. One run names the refused file of every Node and procedure, and warns of declarations that the Hub accepts and no Node gets as declared, such as an apt package on a Mac. It needs no Hub database, serving Hub or network, writes nothing, and exits 65 when something is refused.
-- Name the file, the package and the Node when a plan refuses a Homebrew package on a Node that is not a Mac.
+- Add `handspike-hub fleet check --fleet <folder>` to find what the Hub would refuse in a Fleet configuration before any Node has paired. One run gives the first refusal of every Node and procedure, and warns of declarations that the Hub accepts and the Nodes named do not get as declared, such as an apt package on a Mac. It needs no Hub database, serving Hub or network, writes nothing, and exits 65 when something is refused.
+- Name the file and the package when a plan refuses a Homebrew package on a Node that is not a Mac.
+- Name the scope's file when a step of `scripts.yaml` or a key of `keys.yaml` does not compose, such as `layers/base/scripts.yaml` in place of `scripts.yaml`.
 - Say that a job for a named account needs `availability: unattended` before the Node has reported its jobs, not only after.

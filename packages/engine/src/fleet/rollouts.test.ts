@@ -285,6 +285,6 @@ test('a Node that does not compose refuses every plan, naming the procedure, the
     'layers/host-node-b/scripts.yaml': 'own: {check: test -f own}\n',
   });
   await expect(readRollouts(repo)).rejects.toThrow(
-    /^stage clients of procedure update selects node-b, which does not compose: scripts\.yaml: own is invalid: .*requires apply/u,
+    /^stage clients of procedure update selects node-b, which does not compose: layers\/host-node-b\/scripts\.yaml: own is invalid: .*requires apply/u,
   );
 });

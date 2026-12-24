@@ -1,4 +1,5 @@
 import { nodeIdentitySchema } from '@handspike/api/identity.js';
+import { canonicalJson } from '@handspike/api/json.js';
 import { runOperationSchema } from '@handspike/api/run.js';
 import {
   isRollout,
@@ -11,7 +12,7 @@ import {
 } from '@handspike/engine/fleet/procedures.js';
 import type { Procedure, StepStage } from '@handspike/engine/fleet/procedures.js';
 import { InvalidFleetFileError, readHosts, rejectRoles } from '@handspike/engine/fleet/repo.js';
-import { readRollouts, refuseOtherEndings } from '@handspike/engine/fleet/rollouts.js';
+import { collectRollouts, refuseOtherEndings } from '@handspike/engine/fleet/rollouts.js';
 import type { Host } from '@handspike/engine/fleet/schema.js';
 import { compose, composeNodeVariables } from '@handspike/engine/layers/compose.js';
 import type { Composed } from '@handspike/engine/layers/compose.js';
@@ -32,7 +33,11 @@ import { sizeProblem, stageOperations } from './procedures/operations.js';
 
 /** One thing wrong with the folder, with every Node and procedure it affects. */
 export type FleetProblem = {
-  /** The file, with the place in it where one is known, or null when no one file holds it. */
+  /**
+   * The file, or several joined by `and`, with the place in it where one is known. Some problems of
+   * what the scopes compose name only the document or the declaration. Null when the check does not
+   * know the file.
+   */
   readonly file: string | null;
   readonly problem: string;
   readonly nodes: readonly string[];
@@ -43,13 +48,19 @@ export type FleetCheck = {
   /** Every Node with a file under `fleet/hosts`, one the check refuses included. */
   readonly nodes: readonly string[];
   readonly procedures: readonly string[];
-  /** What the Hub refuses. Each Node and each procedure gives at most its first. */
+  /**
+   * What the Hub refuses: the first problem of each Node's configuration, and of each procedure. A
+   * step stage gives the first of each Node it selects.
+   */
   readonly refusals: readonly FleetProblem[];
-  /** What the Hub accepts, and no Node gets as it is declared. */
+  /** What the Hub accepts, and the Nodes named do not get as declared. A refused Node gives none. */
   readonly warnings: readonly FleetProblem[];
   /** What the check left out this time, then what it can never see. */
   readonly notChecked: readonly string[];
 };
+
+// Problems are joined by their text, so a text names no Node.
+const anyNode = 'the Node';
 
 const neverChecked = [
   'What depends on a Node itself: its installed packages, facts, sudo rights and existing files.',
@@ -107,7 +118,8 @@ async function attempt<T>(
 
 const hostFile = (node: string) => `fleet/hosts/${node}.yaml`;
 
-// With no report, every declaration that the Hub can carry out becomes an operation.
+// With no report, every declaration that the Hub can carry out becomes an operation, except the
+// removal of a file that nothing may have put there.
 async function planFromNothing(composed: Composed) {
   // Package setup joins the steps, which must not reach another reader of the composition.
   const own = { ...composed, scripts: new Map(composed.scripts) };
@@ -121,6 +133,8 @@ async function planFromNothing(composed: Composed) {
         `${op.id} cannot be sent: ${parsed.error.issues.map(({ message }) => message).join('; ')}`,
       );
     }
+    // The digest of a plan is taken from this text, so a value it cannot carry leaves no plan.
+    canonicalJson(parsed.data, op.id);
     return parsed.data;
   });
   return { changes, operations };
@@ -143,7 +157,8 @@ async function warnOf(
       warn(null, `job ${name} is always held: ${problem}`);
     }
   }
-  const apt = packages?.items.filter(({ manager }) => manager === 'apt') ?? [];
+  const apt =
+    packages?.items.filter(({ manager, state }) => manager === 'apt' && state !== 'absent') ?? [];
   if (host.os === 'darwin' && apt.length > 0) {
     warn(
       packagePlaces(composed, apt),
@@ -151,10 +166,10 @@ async function warnOf(
     );
   }
   const { reasons } = answerOf(composed, await procedureSudo(repo, host));
-  for (const { omission, text } of describeOmissions(node, reasons)) {
+  for (const { omission, text } of describeOmissions(anyNode, reasons)) {
     warn(omission === 'checkInInterval' ? hostFile(node) : null, text);
   }
-  const large = sizeProblem('a first apply', node, operations);
+  const large = sizeProblem('a first apply', anyNode, operations);
   if (large !== undefined) {
     warn(null, large);
   }
@@ -173,8 +188,8 @@ async function checkStage(
     const variables = await composeNodeVariables(repo, host);
     // Any text is a valid input, so one value stands for all.
     const values = new Map(inputs.map((input) => [input, 'value']));
-    const steps = stageSteps(variables, host, procedure, stage, values);
-    const large = sizeProblem(`stage ${stage.name}`, node, stageOperations('agent', steps));
+    const steps = stageSteps(variables, { ...host, name: anyNode }, procedure, stage, values);
+    const large = sizeProblem(`stage ${stage.name}`, anyNode, stageOperations('agent', steps));
     if (large !== undefined) {
       throw new InvalidFleetFileError(`fleet/procedures/${procedure}.yaml`, [large]);
     }
@@ -243,7 +258,10 @@ export async function checkFleet(repo: string): Promise<FleetCheck> {
   // A rollout stage is read from what its Nodes and every other procedure declare.
   const readable = refusals.all().length === 0;
   if (readable) {
-    await attempt(refusals, {}, () => readRollouts(repo, composed));
+    const rollouts = await attempt(refusals, {}, () => collectRollouts(repo, composed));
+    for (const { error, procedure } of rollouts?.errors ?? []) {
+      refusals.add(problemOf(error), { procedure });
+    }
   }
   return {
     nodes: [...hosts.map(({ name }) => name), ...errors.map(({ name }) => name)].toSorted(),
@@ -281,7 +299,7 @@ export function describeFleetCheck(check: FleetCheck): string[] {
       : `Checked ${counted(nodes.length, 'Node')} (${nodes.join(', ')}) and ${counted(procedures.length, 'procedure')}.`,
     ...list(`The Hub refuses (${refusals.length}):`, refusals.map(describeProblem)),
     ...list(
-      `The Hub accepts, and no Node gets as declared (${warnings.length}):`,
+      `The Hub accepts, but the Nodes named do not get as declared (${warnings.length}):`,
       warnings.map(describeProblem),
     ),
     ...list(

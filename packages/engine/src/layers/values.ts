@@ -27,6 +27,10 @@ export function placedIn({ uses, at }: { uses: { at: string; scopes: string[] }[
   return `${named(outer)}, through ${named(inner)} at ${at}`;
 }
 
+/** The files of `scopes` that hold the document `name`, such as `keys.yaml`, for a message. */
+export const scopeFiles = (scopes: readonly string[], name: string): string =>
+  [...new Set(scopes)].map((scope) => `layers/${scope}/${name}`).join(' and ');
+
 export const isMap = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 

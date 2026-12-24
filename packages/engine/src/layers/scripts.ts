@@ -4,7 +4,7 @@ import { InvalidFleetFileError } from '../fleet/repo.js';
 import { passwordlessSudoSchema } from '../inventory/permissions.js';
 import { needsFactsSchema } from '../inventory/schema.js';
 import type { Placement } from './recipes.js';
-import { isMap, placedIn, selectValue } from './values.js';
+import { isMap, placedIn, scopeFiles, selectValue } from './values.js';
 import type { Origin, Scoped } from './values.js';
 import { substituteText } from './variables.js';
 import type { Variables } from './variables.js';
@@ -297,18 +297,27 @@ export function composeScripts(
 ) {
   const scripts = new Map<string, Script>();
   const sources = new Map<string, string>();
+  // Where a message says a step of `scripts.yaml` is: the scopes that decide it.
+  const files = new Map<string, string>();
   for (const [name, choices] of parts) {
-    const step = selectValue(choices, ['scripts', name], origins);
+    const chosen: Origin[] = [];
+    const step = selectValue(choices, ['scripts', name], chosen);
+    origins.push(...chosen);
+    const file = scopeFiles(
+      chosen.flatMap(({ scopes }) => scopes),
+      'scripts.yaml',
+    );
     const inputs = Object.fromEntries(
       Object.entries(step.inputs).map(([key, value]) => [
         key,
         typeof value === 'string'
-          ? substituteText(value, variables, `scripts.yaml: ${name}.inputs.${key}`)
+          ? substituteText(value, variables, `${file}: ${name}.inputs.${key}`)
           : value,
       ]),
     );
-    scripts.set(name, scriptStep(`scripts.yaml: ${name}`, { ...step, name, inputs }));
+    scripts.set(name, scriptStep(`${file}: ${name}`, { ...step, name, inputs }));
     sources.set(name, 'scripts.yaml');
+    files.set(name, file);
   }
   for (const [file, placed] of [
     ['repeats.yaml', repeats],
@@ -327,7 +336,7 @@ export function composeScripts(
       sources.set(name, file);
     }
   }
-  const ordered = orderScripts(scripts, sources);
+  const ordered = orderScripts(scripts, new Map([...sources, ...files]));
   const scopesOf = new Map(origins.map((origin) => [origin.path.join('.'), origin.scopes]));
   const inScopes = (path: string) => {
     const found = scopesOf.get(path) ?? [];

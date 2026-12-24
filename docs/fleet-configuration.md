@@ -50,17 +50,22 @@ database, calls no Hub or Node, and writes nothing. It composes every Node that
 the folder declares, plans each one as if it had reported nothing, and reads
 every procedure.
 
-- **Refusals** are what the Hub would refuse, each with its file where one file
-  holds it, and the Nodes and procedures it affects. The check gives the first
-  refusal of each Node and each procedure. Fix them and check again, because a
-  fix can uncover the next one.
-- **Warnings** are declarations that the Hub accepts and no Node gets as
-  declared: an apt package on a Mac, a file that is not UTF-8 text or is over
-  262144 bytes, a job for a named account without `availability: unattended`, a
-  `checkInInterval` or a set of sudo checks out of bounds, or a first apply with
-  more work than one run carries.
-- **Not checked** lists what the check left out. It reads the rollout stages of
-  procedures only once nothing else is refused.
+- **Refusals** are what the Hub would refuse, with the Nodes and procedures each
+  affects. The check gives the first refusal of each Node and each procedure, and
+  for a stage that runs steps, the first of each Node it selects. Fix them and
+  check again, because a fix can uncover the next one. A refusal names its file
+  where the check knows it. Some problems that show only once the scopes are
+  combined, such as two tags that conflict, name the document or the declaration
+  in its place.
+- **Warnings** are declarations that the Hub accepts, and that the Nodes named do
+  not get as declared: an apt package on a Mac, a file that is not UTF-8 text or is
+  over 262144 bytes, a job for a named account without `availability: unattended`,
+  a `checkInInterval`, a set of sudo or inventory checks or a set of captured paths
+  out of bounds, or a first apply with more work than one run carries. A Node with
+  a refusal gives no warnings until you fix it.
+- **Not checked** lists what the check cannot see, and the stages of procedures it
+  left out this time. It reads the rollout stages only once nothing else is
+  refused.
 
 The check exits 0 when nothing is refused, also when it warns, and 65 when
 something is. The result is JSON on stdout.
