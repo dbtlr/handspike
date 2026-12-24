@@ -338,7 +338,10 @@ A script that runs as root gets the `PATH` that sudo sets. Where the sudo rules
 set no `secure_path`, as on macOS by default, sudo passes on the caller's `PATH`
 instead. A root step then gets the Agent's `PATH` without the added folder. A sudo
 call inside a managed-account script passes on that script's `PATH`, which ends
-with `~/.local/bin`. Give the full path of a program that such a call runs.
+with `~/.local/bin`. Give the full path of a program that such a call runs. That
+program can still start others by name from the same `PATH`. To limit them to the
+system folders, set `PATH` for the call:
+`PATH=/usr/bin:/bin:/usr/sbin:/sbin sudo -k -A -u root /full/path/program`.
 
 #### What happens at the limit
 
