@@ -3,6 +3,8 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 
+import { EX_UNAVAILABLE, FatalError } from '@loomcli/core';
+
 // The Hub's TLS identity: a trust anchor, which is a certificate authority of the Hub's
 // own, and the serving certificates its key signs. The private keys are made here, in memory.
 // `openssl` makes the certificates, and a private key reaches it only on standard input, so none is
@@ -48,7 +50,10 @@ export type RunOpenssl = (
  * names the step and how `openssl` ended, in handspike's own words. It never holds what `openssl`
  * printed, which can quote the key it was given.
  */
-export class OpensslError extends Error {
+export class OpensslError extends FatalError {
+  static override readonly code = 'openssl-failed';
+  static override readonly exitCode = EX_UNAVAILABLE;
+
   constructor(step: string, reason: string) {
     super(
       `openssl could not ${step}: ${reason}. Check that openssl is installed and on the Hub's PATH, and that it supports req -addext.`,

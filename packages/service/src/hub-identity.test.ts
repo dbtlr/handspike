@@ -97,10 +97,10 @@ test('each serving certificate has its own key and serial number', async () => {
 
 test('the anchor key reaches openssl on standard input, never in an argument or a file', async () => {
   const anchor = await makeTrustAnchor(openssl);
-  const seen: string[] = [];
+  const calls: (readonly string[])[] = [];
   const filesWhileRunning = new Set<string>();
   const watching: RunOpenssl = async (args, input) => {
-    seen.push(...args);
+    calls.push(args);
     for (const name of readdirSync(workFolder)) {
       filesWhileRunning.add(name.replace(/^[0-9a-f]+\./u, ''));
       expect(readFileSync(join(workFolder, name), 'utf8')).not.toContain('PRIVATE KEY');
@@ -108,8 +108,10 @@ test('the anchor key reaches openssl on standard input, never in an argument or 
     return openssl(args, input);
   };
   await issueServingCertificate({ anchor, names: ['127.0.0.1'], run: watching, workFolder });
-  expect(seen.join('\n')).not.toContain('PRIVATE KEY');
-  expect(seen.filter((arg) => arg === '/dev/stdin')).toHaveLength(2);
+  expect(calls.flat().join('\n')).not.toContain('PRIVATE KEY');
+  // A step that macOS keeps from its standard input runs again, so the number of calls can differ.
+  expect(new Set(calls.map(([command]) => command))).toEqual(new Set(['req', 'x509']));
+  expect(calls.every((args) => args.includes('/dev/stdin'))).toBe(true);
   expect([...filesWhileRunning].toSorted()).toEqual(['anchor.pem', 'csr', 'ext']);
 });
 

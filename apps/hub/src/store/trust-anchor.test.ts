@@ -127,6 +127,20 @@ test('serve makes the trust anchor the first time it starts, which a read then f
   }
 });
 
+test('serve that cannot make the trust anchor says how openssl ended', async () => {
+  const mock = mockProcess({
+    argv: ['serve', '--listen', '127.0.0.1:0', '--database', path],
+    programs: { openssl: () => ({ code: 7, stderr: 'what openssl printed' }) },
+  });
+  await hub.run({ process: mock });
+  // A distributed build shows the message of a fatal error only, and says nothing of any other.
+  expect(mock.stderr.text).toMatch(
+    /^openssl could not make the Hub's trust anchor: it exited with code 7\./u,
+  );
+  expect(mock.stderr.text).not.toContain('what openssl printed');
+  expect(mock.exitCode).toBe(69);
+});
+
 test('the anchor hash is the SHA-256 of the certificate in DER form', async () => {
   const anchor = await anchorOf();
   expect(anchorSha256(anchor.certificate)).toBe(
