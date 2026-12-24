@@ -22,10 +22,19 @@ Keep [additional accounts and SSH device keys](server-access.md) in a separate
 server recipe. The Hub reads it only when an operator selects it with
 `handspike-hub node access`. Ordinary applies never distribute these keys.
 
-Handspike reads every name and key in these files as text, spelled as the file
-spells it. `01` and `1` are two names, and `1` and `'1'` are the same name, which
-one map cannot hold twice. A list, a map or a YAML alias cannot be a key.
-Values keep their YAML types, so quote a value such as `"0600"` that must stay text.
+Handspike reads every key in the YAML files of the Fleet configuration as text,
+spelled as the file spells it. `01` and `1` are two names, and `1` and `'1'` are
+the same name, which one map cannot hold twice. A list, a map, a YAML alias or a
+key with a tag other than `!!str` cannot be a key.
+
+Values keep their YAML types, except that an alias to a key gives the key's text.
+Quote a value such as `"0600"` that must stay text. A name written as a value,
+such as a Node's `name`, a tag, a use's `recipe` or an input's `step`, also needs
+quotes when it looks like a number.
+
+Numbers in names do not set the order of steps: an unquoted `10` can run before
+`08`. A step that needs another must take its output or, in a recipe, name a
+reference to it. To number steps for the reader, use names such as `step-01`.
 
 ## Select scopes with tags
 

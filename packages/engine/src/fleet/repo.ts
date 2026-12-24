@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
 import { EX_DATAERR, FatalError } from '@loomcli/core';
-import { isScalar, parseDocument } from 'yaml';
+import { isNode, isScalar, parseDocument, visit } from 'yaml';
 
 import { hostSchema } from './schema.js';
 import type { Host } from './schema.js';
@@ -50,6 +50,14 @@ export function parseFleetYaml(text: string): unknown {
       `${problem.message}${problem.code === 'TAG_RESOLVE_FAILED' ? ' Quote list items that start with !.' : ''}`,
     );
   }
+  // `stringKeys` refuses a tag on any other key, but the YAML reader does not check an empty one.
+  visit(document, {
+    Pair(_, { key }) {
+      if (isNode(key) && key.tag !== undefined && key.tag !== 'tag:yaml.org,2002:str') {
+        throw new Error('All keys must be strings. Remove the tag from the empty key.');
+      }
+    },
+  });
   // An empty document contributes nothing. An explicit YAML null still needs validation.
   const root = document.contents;
   if (root === null || (isScalar(root) && root.value === null && root.source === '')) {

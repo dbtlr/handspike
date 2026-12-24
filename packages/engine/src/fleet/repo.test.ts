@@ -89,3 +89,10 @@ test.each([
 ])('refuses %s', (_, text) => {
   expect(() => parseFleetYaml(text)).toThrow(/keys must be (unique|strings)/);
 });
+
+test('an empty name may be tagged as text and as nothing else', () => {
+  expect(parseFleetYaml('!!str : first\n')).toEqual({ '': 'first' });
+  for (const text of ['!custom : first\n', 'outer: [{!!int : first}]\n']) {
+    expect(() => parseFleetYaml(text)).toThrow(/keys must be strings.*empty key/);
+  }
+});
