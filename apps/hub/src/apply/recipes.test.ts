@@ -289,6 +289,23 @@ const comparable = (planned: Awaited<ReturnType<typeof plan>>) => ({
   view: { ...planView(planned), plannedAt: undefined },
 });
 
+test('two uses whose names read as the same number are both planned', async () => {
+  const planned = await plan(
+    fleet(`use:
+  01: {recipe: t3-project, with: {directory: /srv/first}}
+  '1': {recipe: t3-project, with: {directory: /srv/second}}
+`),
+  );
+  expect(
+    Object.fromEntries(
+      planned.run.map(({ operation }) => [operation.id, target(operation).DIR] as const),
+    ),
+  ).toEqual({
+    'scripts.step:01.register': '/srv/first',
+    'scripts.step:1.register': '/srv/second',
+  });
+});
+
 test('the plan traces each recipe operation to its uses and scopes, and shows why it waits', async () => {
   const planned = await plan(fleet(forms.direct));
   const view = planViewSchema.parse(planView(planned));

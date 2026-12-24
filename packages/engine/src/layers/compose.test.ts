@@ -163,6 +163,31 @@ test('compose merges YAML across layers and lets a later file replace an earlier
   ]);
 });
 
+test('rendered data keeps each key as its file writes it, and scopes merge on that spelling', async () => {
+  const composed = await compose(
+    repo({
+      'layers/base/files/tool.json.yaml': "01: base\n'1': base\n1.0: base\n",
+      'layers/host-box/files/tool.json.yaml': '01: box\n',
+    }),
+    host,
+  );
+  expect(composed.data['files/tool.json']).toEqual({ '01': 'box', '1': 'base', '1.0': 'base' });
+});
+
+test.each([
+  ['layers/base/variables.yaml', '1.0: text', '"1.0"'],
+  [
+    'layers/base/recipes.yaml',
+    'recipes: {one: {steps: {run: {check: a, apply: b}}}}\nuse: {1.0: {recipe: one}}',
+    '"1.0"',
+  ],
+  ['layers/base/scripts.yaml', "1: {check: a, apply: b}\n'1': {check: c, apply: d}", 'unique'],
+])('a refused name in %s names the file', async (path, text, problem) => {
+  const refused = compose(repo({ [path]: text }), host);
+  await expect(refused).rejects.toThrow(path);
+  await expect(refused).rejects.toThrow(problem);
+});
+
 test.each([
   ['layers', 'elsewhere'],
   ['layers/base', 'elsewhere/base'],
