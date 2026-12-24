@@ -391,7 +391,8 @@ test('an Agent outside the window connects, gets only the update call, and is br
   expect(readFileSync(agentPath, 'utf8')).toBe(`agent ${hubVersion}`);
   expect(readFileSync(cliPath, 'utf8')).toBe(`cli ${hubVersion}`);
   expect(seen.served).toEqual(['update', 'status']);
-  expect(seen.reports.at(-1)).toBe('recorded');
+  // The step ends once the Hub holds the report, which can be before the Agent has its answer.
+  await until(() => seen.reports.at(-1) === 'recorded', 'the Agent heard its report was recorded');
 });
 
 test('a Node with no connection is offline, and the steps start again once its connection is open for calls', async () => {

@@ -471,9 +471,6 @@ test.skipIf(realMise === null && !process.env.CI)(
 
 // A closed local port stands in for unreachable sources, so the check fails without the network.
 const unreachable = 'http://127.0.0.1:9';
-// mise retries its sources before it gives up, which takes three to five seconds, so the check
-// needs more than the default five-second timeout.
-const unreachableCheckTimeout = 20_000;
 
 for (const settings of [
   'quiet = true',
@@ -502,7 +499,6 @@ for (const settings of [
         'mise could not reach its sources',
       );
     },
-    unreachableCheckTimeout,
   );
 }
 

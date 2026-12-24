@@ -1,5 +1,4 @@
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { userInfo } from 'node:os';
 
 import type { Channel } from '@handspike/engine/executor/remote/channel.js';
 import { linesOf } from '@handspike/engine/executor/remote/lines.js';
@@ -40,10 +39,21 @@ async function fixtureHere(): Promise<FarFixture> {
   return farFixture(localChannel(), makeScratchDirectory('far-fixture'));
 }
 
+/**
+ * The home the account database gives this account, whatever `HOME` says: the shell looks up
+ * `~<name>` there. Bun's `userInfo().homedir` follows `HOME`.
+ */
+function accountHome(): string {
+  const { stdout } = Bun.spawnSync(['/bin/sh', '-c', 'eval "printf %s ~$(id -un)"'], {
+    env: { PATH: '/usr/bin:/bin' },
+  });
+  return stdout.toString();
+}
+
 test("the account's home comes from the account database, and the root is a new folder that remove removes", async () => {
   const parent = makeScratchDirectory('far-fixture');
   const fixture = await farFixture(localChannel(), parent);
-  expect(fixture.accountHome).toBe(userInfo().homedir);
+  expect(fixture.accountHome).toBe(accountHome());
   expect(fixture.root.startsWith(`${parent}/handspike-contract-`)).toBe(true);
   expect(fixture.home).toBe(`${fixture.root}/fixture/home`);
   expect(statSync(fixture.home).isDirectory()).toBe(true);

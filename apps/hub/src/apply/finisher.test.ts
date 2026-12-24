@@ -862,7 +862,8 @@ test('a plan that never returns frees the Node’s lock, writes nothing, and war
 
 test('a failure inside the finisher is a warning, and stop waits for work in flight', async () => {
   markBehind();
-  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }));
+  // A bound that a busy machine cannot reach: `stop` returns because the work ended.
+  const f = finisher(nodeACheckout({ '.zshrc': 'a\n' }), undefined, { stopBoundMs: 60_000 });
   const working = f.afterReport(nodeA, reportOf());
   await f.stop();
   expect(pushes).toBe(1);
@@ -897,8 +898,10 @@ test('stop gives up on work that never ends once its bound passes', async () => 
     stopBoundMs: 20,
   });
   const after = f.afterReport(nodeA, reportOf());
-  // `stop` returns while the plan is still pending.
+  // `stop` returns while the plan is still pending, and long before the test's own limit.
+  const asked = performance.now();
   await f.stop();
+  expect(performance.now() - asked).toBeLessThan(5000);
   expect(pushes).toBe(0);
   release.resolve();
   await after;
