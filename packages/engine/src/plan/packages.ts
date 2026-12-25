@@ -306,7 +306,7 @@ function planApt(
   items: AptItem[],
   conflicts: ReadonlyMap<string, string>,
   guards: Required<AptGuards>,
-  staged: ReadonlySet<string>,
+  fixed: ReadonlySet<string>,
   data: PackageObservation | undefined,
   skipped: boolean,
   digest: string,
@@ -326,7 +326,7 @@ function planApt(
   for (const item of items) {
     const check = checks.get(item.name);
     monitored.delete(item.name);
-    const op = operation(packageFormula, guarded(item, guards, staged));
+    const op = operation(packageFormula, guarded(item, guards, fixed));
     const conflict = conflicts.get(item.name);
     if (conflict) {
       changes.push({
@@ -405,12 +405,15 @@ function planApt(
 }
 
 /** The item with what the other declared packages allow its change to do. */
-function guarded(item: AptItem, guards: AptGuards, staged: ReadonlySet<string> = new Set()) {
+function guarded(item: AptItem, guards: AptGuards, fixed: ReadonlySet<string> = new Set()) {
   const aptPins = guards.aptPins?.filter((name) => name !== item.name);
   const aptPeers = guards.aptPeers?.filter(({ name }) => name !== item.name);
-  // apt can install or move a package to keep what depends on the one it removes. Only one that
-  // waits for a stage may stop that: a declared range or pin never stops a removal.
-  const kept = [...staged].filter((name) => name !== item.name).map((name) => ({ name }));
+  // apt can install or move a package to keep what depends on the one it removes. Only the packages
+  // in `fixed` stop that: a declared range or pin never stops a removal.
+  const kept = [...fixed]
+    .filter((name) => name !== item.name)
+    .map((name) => ({ name }))
+    .toSorted(byName);
   return item.state === 'present'
     ? { ...item, ...(aptPins?.length && { aptPins }), ...(aptPeers?.length && { aptPeers }) }
     : { ...item, ...(kept.length > 0 && { aptPeers: kept }) };
@@ -500,6 +503,7 @@ export const packagesPlanner: Planner = {
         .filter((item) => waitsForStage?.(operation(packageFormula, item)))
         .map(({ name }) => name),
     );
+    const fixed = onNetwork.union(staged);
     const policy = updatePolicy.parse({
       intervalSeconds: host.packageUpdateInterval ?? dailySeconds,
       itemFormulaVersion: packageFormula.version,
@@ -532,8 +536,8 @@ export const packagesPlanner: Planner = {
       ...planApt(
         apt,
         conflicts,
-        { aptPins: pins, aptPeers: appliedPeers(unpinned, onNetwork.union(staged)) },
-        staged,
+        { aptPins: pins, aptPeers: appliedPeers(unpinned, fixed) },
+        fixed,
         data,
         skipped,
         selectionDigest(packages, 'apt'),

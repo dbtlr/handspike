@@ -326,9 +326,10 @@ An install or upgrade must preserve other pinned packages, including
 declarations with an equality term. The Agent simulates the transaction
 after refreshing the index. For an upgrade with the other pins installed,
 it passes their installed versions to apt as exact constraints in both the
-simulation and the real command. Only a pinned package's own operation
-can change its version. For example, if a client upgrade requires library
-19 and the library is pinned at 18.1, the Agent holds the scheduled upgrade.
+simulation and the real command. Among installs and upgrades, only a pinned
+package's own operation can change its version. For example, if a client upgrade
+requires library 19 and the library is pinned at 18.1, the Agent holds the
+scheduled upgrade.
 The next check can install a compatible client release.
 
 For a fresh install, naming a pinned dependency in the command can mark it
@@ -357,9 +358,15 @@ the connection afterward, moves it. Apply that one first.
 
 A package waits for a rollout stage while a stage lists it and has not released
 the declaration as the folder now has it. That holds whatever version it
-declares, and also when the package itself needs no change. A removal is refused
-too when apt would install or move the waiting package in its course, as when
-another package can depend on either of the two. Run the procedure first. Once the stage has released the declaration, the other rows apply.
+declares, and also when the package itself needs no change. Run the procedure
+first. Once the stage has released the declaration, the other rows apply to
+installs and upgrades.
+
+A removal can also install or move another package, as when a third one can
+depend on either of the two. Handspike refuses it when that would install or move
+a declared package that is a network change or that waits for a stage. It checks
+no other declaration: a range, a pin or `state: absent` never stops a removal. An
+Agent from before this check does not refuse such a removal.
 
 An undeclared dependency can therefore move to any version that apt selects.
 To limit it, declare it with a range or a pin.
@@ -517,9 +524,9 @@ mise about other globally requested tools with `mise outdated`. These
 checks run online. Failed update lookups preserve the installed inventory
 and leave availability unknown.
 
-apt's installed list comes from `dpkg-query` and holds every installed
-package, each with its architecture. The Agent also reports each package that
-dpkg has not finished installing, with dpkg's state for it. It reports those
+apt's installed list comes from `dpkg-query` and holds every package
+that dpkg lists as present, an unfinished one too, each with its architecture. The Agent also reports each package that
+dpkg has not finished installing or removing, with dpkg's state for it. It reports those
 for the whole Node, also under `inventory: false`, when the Node declares an apt
 item. A package that `apt-mark` lists as
 manually installed is a direct request, and one it lists as automatically

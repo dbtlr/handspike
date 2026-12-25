@@ -749,6 +749,30 @@ test('no apply of another package may move an apt package that changes the netwo
   });
 });
 
+test('no removal may bring in a package that changes the network, while a range or a pin never stops one', async () => {
+  const gone = deb({ name: 'fw-a', state: 'absent' });
+  const items = [
+    gone,
+    deb({ name: 'libranged', version: '>=3 <4' }),
+    deb({ name: 'libpinned', version: '18.1' }),
+    deb({ name: 'ufw' }),
+    { ...deb({ name: 'example-vpn', version: '1' }), changesNetwork: true },
+  ];
+  const changes = await plan(
+    'debian',
+    items,
+    aptObservation(items, {
+      checks: [],
+      removals: [{ name: 'fw-a', others: [] }],
+      rows: [aptRow('fw-a')],
+    }),
+  );
+  expect(changes.find((c) => c.item === 'fw-a')?.op?.inputs).toEqual({
+    ...gone,
+    aptPeers: [{ name: 'example-vpn' }, { name: 'ufw' }],
+  });
+});
+
 test('a policy that upgrades no apt package keeps the shape it had', async () => {
   const items = [{ ...node, autoUpdate: true }, deb({ name: 'libranged', version: '>=3 <4' })];
   const changes = await plan('debian', items, aptObservation(items, { checks: [], rows: [] }));

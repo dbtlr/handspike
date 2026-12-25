@@ -302,7 +302,7 @@ test('an unfinished package is named with the repair that works for it', () => {
       ...['a1', 'a2', 'a3', 'a4'].map((name) => of(name, 'unpacked')),
     ]),
   ).toBe(
-    `dpkg has not finished installing jq 1:2.0-1 (unpacked), libc6:armhf 1:2.0-1 (half-installed), a1 1:2.0-1 (unpacked), a2 1:2.0-1 (unpacked), a3 1:2.0-1 (unpacked) and 1 more, or removing tree 1:2.0-1 (half-installed), ${held} run sudo apt-get install --reinstall libc6:armhf=1:2.0-1, fix what made the removal of tree fail, run sudo apt-get remove tree, run sudo dpkg --configure -a on the Node, then plan again`,
+    `dpkg has not finished installing jq 1:2.0-1 (unpacked), libc6:armhf 1:2.0-1 (half-installed), a1 1:2.0-1 (unpacked), a2 1:2.0-1 (unpacked), a3 1:2.0-1 (unpacked) and 1 more, or removing tree 1:2.0-1 (half-installed), ${held} fix what made the removal of tree fail, run sudo apt-get install --reinstall libc6:armhf=1:2.0-1, run sudo apt-get remove tree, run sudo dpkg --configure -a on the Node, then plan again`,
   );
 });
 

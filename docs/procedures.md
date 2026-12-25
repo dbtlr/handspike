@@ -219,7 +219,7 @@ An apt package can also change as a dependency of another package. While a
 listed package that the Node declares waits for its stage, Handspike refuses any other apt install,
 upgrade or removal that would install or move it, as
 [apt items](packages.md#apt-items) describes. The refusal comes when the change
-runs, because the plan does not simulate apt.
+runs, because the plan does not show what else apt would install or move.
 
 A withdrawal is held when it takes away something a listing covers:
 

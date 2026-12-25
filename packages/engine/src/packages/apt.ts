@@ -245,18 +245,19 @@ export function describeUnfinished(unfinished: readonly AptUnfinished[]): string
     ...(installing.length ? [`installing ${nameUnfinished(installing)}`] : []),
     ...(removing.length ? [`removing ${nameUnfinished(removing)}`] : []),
   ];
+  // Any apt command first tries a failed removal again, so its cause comes before the rest.
   const steps = [
+    ...(removing.length
+      ? [
+          `fix what made ${unfinished.length === 1 ? 'its removal' : `the removal of ${names.join(', ')}`} fail`,
+        ]
+      : []),
     ...(reinstall.length
       ? [
           `run sudo apt-get install --reinstall ${reinstall.map(({ name, version }) => `${name}=${version}`).join(' ')}`,
         ]
       : []),
-    ...(removing.length
-      ? [
-          `fix what made ${unfinished.length === 1 ? 'its removal' : `the removal of ${names.join(', ')}`} fail`,
-          `run sudo apt-get remove ${names.join(' ')}`,
-        ]
-      : []),
+    ...(removing.length ? [`run sudo apt-get remove ${names.join(' ')}`] : []),
     ...(reinstall.length < installing.length ? ['run sudo dpkg --configure -a'] : []),
   ];
   return `dpkg has not finished ${left.join(', or ')}, so Handspike holds every apt change; ${steps.join(', ')} on the Node, then plan again`;
