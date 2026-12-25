@@ -949,8 +949,8 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
     const declareVersion = (version: string) =>
       declare([{ name: 'hello' }, { name: 'iperf3' }, { name: upgraded, version }]);
     declareVersion(older);
-    await untilAuthorizedPlans('records the exact pin', [itemOf(upgraded)]);
-    await appliedWithSudo();
+    // The held apply left the Node behind. Recording the pin changes no package, so it needs no
+    // sudo and reaches the Node by catch-up.
     await untilSettled();
     expect(await dpkg(upgraded)).toBe(`ii ${older}`);
     declareVersion('>=18 <19');
