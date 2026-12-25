@@ -348,8 +348,9 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
     expect(cleared.code, cleared.stderr).toBe(0);
     // Debian's daily apt timers would refresh the index and upgrade packages behind the test's back,
     // and the cleanup would then purge what they brought in. Pause them, and let a run end first.
+    // A oneshot unit reads `activating` while it works, never `active`.
     const paused = await asRoot(
-      `systemctl stop ${aptTimers}; for unit in apt-daily.service apt-daily-upgrade.service; do while systemctl is-active --quiet "$unit"; do sleep 2; done; done`,
+      `systemctl stop ${aptTimers}; for unit in apt-daily.service apt-daily-upgrade.service; do while systemctl is-active "$unit" | grep -qE "^(active|activating)$"; do sleep 2; done; done`,
     );
     expect(paused.code, paused.stderr).toBe(0);
     before = await dpkgList();
