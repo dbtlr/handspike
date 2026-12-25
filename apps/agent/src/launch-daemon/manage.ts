@@ -863,7 +863,7 @@ async function confirmStart(run: DaemonRun, label: string): Promise<void> {
   }
 }
 
-/** Reads the job as `readDaemon` does, twice when it runs, to see whether it keeps running. */
+/** Reads the job as `readDaemon` does until it is clear whether it keeps running (`watchReadings`). */
 export async function watchDaemon(run: DaemonRun, label: string): Promise<WatchedDaemon> {
   return watchReadings(
     async () => readDaemon(run, label),

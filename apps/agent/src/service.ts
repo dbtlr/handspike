@@ -277,8 +277,9 @@ export function serviceEnvironment(host: Host): Record<string, string> {
  *   when the unit cannot be read. It says
  *   so when a program other than the Agent answers there. It asks with `probeHealth` of
  *   `@handspike/service/health-probe.js`, naming the program it expects and the address to ask.
- * - `lingering`: on Linux, `on` or `off` from the session Loom read, or `unknown` when logind did
- *   not say.
+ * - `lingering`: on Linux, `on`, `off` with what that means, or `unknown` when logind did not say.
+ *   It asks logind itself: Loom 0.22.0 reports no session on Linux, since `loginctl` prints nothing
+ *   for the `--property=State,Linger` it asks with. Once LM-s174 ships, read `result.session`.
  */
 export async function probeService({
   host,
@@ -286,7 +287,7 @@ export async function probeService({
   signal,
 }: Pick<StatusContext, 'host' | 'result' | 'signal'>): Promise<{
   readonly health: string;
-  readonly lingering?: 'off' | 'on' | 'unknown';
+  readonly lingering?: string;
 }> {
   const health = await probeUnitHealth({
     kind: unitKindOf(host.platform),
@@ -296,11 +297,8 @@ export async function probeService({
   if (host.platform !== 'linux') {
     return { health };
   }
-  const lingers = result.session?.lingering;
-  if (lingers === undefined) {
-    return { health, lingering: 'unknown' };
-  }
-  return { health, lingering: lingers ? 'on' : 'off' };
+  const linger = host.uid === undefined ? undefined : await readLinger(host, String(host.uid));
+  return { health, lingering: linger === undefined ? 'unknown' : lingerTexts[linger] };
 }
 
 /**
@@ -330,6 +328,11 @@ export async function probeUnitHealth({
   return probeHealth({ listen: variables.HANDSPIKE_AGENT_LISTEN, program: 'agent', signal });
 }
 
+const lingerTexts = {
+  no: 'off: the Agent stops when the account logs out. Run loginctl enable-linger to keep it running.',
+  yes: 'on',
+} as const;
+
 /** How long a `loginctl` call may take before it counts as no answer. */
 const loginctlLimitMs = 5000;
 
@@ -350,8 +353,8 @@ function loginctl(host: Host, args: readonly string[]) {
 
 /**
  * After Loom's `service install` succeeds on Linux: reads `loginctl show-user <user>
- * --property=Linger`, and when lingering is off runs `loginctl enable-linger <user>` and says so,
- * since Loom's result, printed before, notes that it was off. When that fails, the install still succeeds, and a warning says the Agent stops when the account logs out
+ * --property=Linger`, and when lingering is off runs `loginctl enable-linger <user>` and says so.
+ * When that fails, the install still succeeds, and a warning says the Agent stops when the account logs out
  * and names `sudo loginctl enable-linger <user>` as the fix.
  */
 export async function ensureLingering(

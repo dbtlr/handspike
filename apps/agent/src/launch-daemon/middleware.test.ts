@@ -215,6 +215,22 @@ function programs(world: World, calls: string[]) {
   };
 }
 
+// logind for an account that is logged in, as `loginctl` answers for it: it takes each `--property`
+// as one name, so it prints nothing for `State,Linger`.
+const logind =
+  (linger: 'no' | 'yes', enables = true): Answer =>
+  (call) => {
+    if (!call.includes('show-user')) {
+      return enables ? {} : { code: 1 };
+    }
+    const asked = new Set(
+      [...call.matchAll(/--property=(?<name>\S+)/gu)].map((each) => each.groups?.name),
+    );
+    const properties = { Linger: linger, State: 'active' };
+    const shown = Object.entries(properties).filter(([name]) => asked.has(name));
+    return { stdout: shown.map(([name, value]) => `${name}=${value}\n`).join('') };
+  };
+
 type Run = {
   readonly argv: readonly string[];
   readonly platform: 'darwin' | 'linux';
@@ -742,9 +758,7 @@ describe('on Linux', () => {
       layout,
       platform: 'linux',
       uid: 1000,
-      world: {
-        loginctl: (call) => (call.includes('show-user') ? { stdout: 'Linger=no\n' } : { code: 1 }),
-      },
+      world: { loginctl: logind('no', false) },
     });
     expect(code).toBe(0);
     expect(calls).toContain(`systemctl --user restart ${label}.service`);
@@ -760,20 +774,33 @@ describe('on Linux', () => {
     expect(stderr).toContain('sudo loginctl enable-linger 1000');
   });
 
-  test('install says it turned lingering on, after Loom’s note that it was off', async () => {
-    const { code, stderr, stdout } = await runAgent({
+  test.each([
+    ['yes', /^ {2}lingering {2}on$/mu],
+    ['no', /^ {2}lingering {2}off: the Agent stops when the account logs out/mu],
+  ] as const)('status shows lingering as logind gives it: %s', async (linger, row) => {
+    const facts = {
+      home: makeScratchDirectory('home'),
+      layout: await scratchLayout(),
+      platform: 'linux',
+      uid: 1000,
+      world: { loginctl: logind(linger) },
+    } as const;
+    expect((await runAgent({ ...facts, argv: ['service', 'install'] })).code).toBe(0);
+    const { code, stdout } = await runAgent({ ...facts, argv: ['service', 'status'] });
+    expect(code).toBe(0);
+    expect(stdout).toMatch(row);
+  });
+
+  test('install says it turned lingering on', async () => {
+    const { code, stderr } = await runAgent({
       argv: ['service', 'install'],
       home: makeScratchDirectory('home'),
       layout: await scratchLayout(),
       platform: 'linux',
       uid: 1000,
-      world: {
-        loginctl: (call) =>
-          call.includes('show-user') ? { stdout: 'State=active\nLinger=no\n' } : {},
-      },
+      world: { loginctl: logind('no') },
     });
     expect(code).toBe(0);
-    expect(stdout).toContain('Lingering is off');
     expect(stderr).toContain('Turned lingering on for user 1000');
   });
 

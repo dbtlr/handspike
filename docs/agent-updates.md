@@ -54,8 +54,10 @@ Check the machine first:
   Agent starts only then.
 - If the machine is awake and connected, check the service with
   `handspike-agent service status --check` as the managed account. The command
-  fails unless the service stays up for three seconds. When it fails, the build
-  does not start. Put a working Agent back.
+  fails unless the service stays up for three seconds, and says why. If the
+  service is not loaded or is inactive, start it and check again. If the command
+  itself does not run, or the service exits or keeps stopping, even when one
+  check passes, the build does not work. Put a working Agent back.
 
 ## Put a working Agent back by hand
 

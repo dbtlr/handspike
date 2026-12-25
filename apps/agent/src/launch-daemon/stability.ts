@@ -6,8 +6,15 @@ import type { DaemonState } from './manage.js';
 // the same process runs in two readings three seconds apart. Loom exports no part of its check, so
 // the daemon, which Loom does not manage, has its own.
 
-/** How long after the first reading the second one follows, as in Loom's check. */
+/** How long after a running reading the last one follows, as in Loom's check. */
 const windowMs = 3000;
+
+/**
+ * How often, and how many times, to look for the first run of a job launchd has loaded and not yet
+ * run: for ten seconds, as long as the Hub waits for a service it installed. Loom waits only for
+ * its window.
+ */
+const firstRun = { looks: 40, pollMs: 250 };
 
 /** The daemon as the last reading found it, and whether another process replaced the first. */
 export type WatchedDaemon = {
@@ -25,32 +32,47 @@ export class DaemonNotRunningError extends FatalError {
   }
 }
 
+type Read = () => Promise<DaemonState>;
+type Wait = (milliseconds: number) => Promise<void>;
+
 /**
- * Reads the daemon, and when it runs, or launchd has yet to run it for the first time, waits and
+ * Reads the daemon until it runs, when launchd has yet to run it for the first time, then waits and
  * reads it again. A daemon found stopped is not read twice.
  */
-export async function watchReadings(
-  read: () => Promise<DaemonState>,
-  wait: (milliseconds: number) => Promise<void>,
-): Promise<WatchedDaemon> {
-  const first = await read();
-  const awaitsFirstRun = first.loaded && first.runs === 0 && first.lastExitCode === undefined;
-  if (!first.running && !awaitsFirstRun) {
+export async function watchReadings(read: Read, wait: Wait): Promise<WatchedDaemon> {
+  const found = await read();
+  const first = await readFirstRun(found, read, wait);
+  if (!first.running) {
     return { replaced: false, state: first };
+  }
+  if (!found.running && ranBefore(first)) {
+    return { replaced: true, state: first };
   }
   await wait(windowMs);
   const last = await read();
-  return { replaced: last.running && wasReplaced(first, last), state: last };
+  const replaced = differ(first.pid, last.pid) || differ(first.runs, last.runs);
+  return { replaced: last.running && replaced, state: last };
 }
 
-// Whether the process in `last` is not the one in `first`, or, when `first` had none, not the first
-// one launchd ran.
-function wasReplaced(first: DaemonState, last: DaemonState): boolean {
-  if (!first.running) {
-    return (last.runs ?? 1) > 1 || last.lastExitCode !== undefined;
+// The first reading after `state` in which launchd has run the job, or the last one it looked for.
+async function readFirstRun(
+  state: DaemonState,
+  read: Read,
+  wait: Wait,
+  looks = firstRun.looks,
+): Promise<DaemonState> {
+  const awaited =
+    state.loaded && !state.running && state.runs === 0 && state.lastExitCode === undefined;
+  if (!awaited || looks === 0) {
+    return state;
   }
-  return differ(first.pid, last.pid) || differ(first.runs, last.runs);
+  await wait(firstRun.pollMs);
+  return readFirstRun(await read(), read, wait, looks - 1);
 }
+
+// Whether the running process is not the first one launchd ran.
+const ranBefore = ({ lastExitCode, runs }: DaemonState): boolean =>
+  (runs ?? 1) > 1 || lastExitCode !== undefined;
 
 const differ = (before: number | undefined, after: number | undefined): boolean =>
   before !== undefined && after !== undefined && before !== after;

@@ -983,7 +983,7 @@ describe('a started daemon', () => {
     async (_, start) => {
       const { layout, mock, run } = await daemonRun({
         loaded: false,
-        prints: [neverRan, runningAs(42, 1)],
+        prints: [runningAs(42, 1), runningAs(42, 1)],
       });
       await writeFile(jobFile(layout), daemonPlist(userValues()));
       await start(run);
@@ -1001,6 +1001,29 @@ describe('a started daemon', () => {
     await expect(started).rejects.toThrow(DaemonNotRunningError);
     await expect(started).rejects.toThrow(/exited with 78/u);
     await expect(started).rejects.toThrow(`launchctl print system/${label}`);
+  });
+
+  test('install waits for a first run that launchd starts late, then three seconds more', async () => {
+    const { mock, run } = await daemonRun({
+      loaded: false,
+      prints: [neverRan, neverRan, neverRan],
+    });
+    await installDaemon(run, userValues());
+    expect(mock.waited).toEqual([250, 250, 250, 3000]);
+  });
+
+  test('install fails when a daemon that started late then stops', async () => {
+    const { run } = await daemonRun({
+      loaded: false,
+      prints: [neverRan, runningAs(42, 1), keepsExiting],
+    });
+    await expect(installDaemon(run, userValues())).rejects.toThrow(/exited with 78/u);
+  });
+
+  test('install fails when launchd starts nothing within ten seconds', async () => {
+    const { mock, run } = await daemonRun({ loaded: false, printed: neverRan });
+    await expect(installDaemon(run, userValues())).rejects.toThrow(DaemonNotRunningError);
+    expect(mock.waited.reduce((sum, each) => sum + each, 0)).toBe(10_000);
   });
 
   test.each([

@@ -446,24 +446,41 @@ describe('probeService', () => {
   });
 
   test.each([
-    ['on', { lingering: true, loggedIn: true }],
-    ['off', { lingering: false, loggedIn: true }],
-    ['unknown', { loggedIn: true }],
-    ['unknown', undefined],
-  ] as const)('reports lingering %s on Linux for the session %j', async (value, session) => {
-    const unit = `${scratchDirectory()}/agent.service`;
-    const { calls, host } = await mockHost({
-      env: { HOME: '/home/user' },
-      platform: 'linux',
-      uid: 1000,
-    });
+    ['yes', { stdout: 'Linger=yes\n' }, 'on'],
+    [
+      'no',
+      { stdout: 'Linger=no\n' },
+      'off: the Agent stops when the account logs out. Run loginctl enable-linger to keep it running.',
+    ],
+    ['a failure', { code: 1 }, 'unknown'],
+    ['another property', { stdout: 'Other=yes\n' }, 'unknown'],
+  ])('reports lingering on Linux when loginctl answers %s', async (_, answer, value) => {
+    const { calls, host } = await mockHost(
+      { env: { HOME: '/home/user' }, platform: 'linux', uid: 1000 },
+      () => answer,
+    );
     const members = await probeService({
       host,
-      result: { ...installed(unit), ...(session === undefined ? {} : { session }) },
+      result: installed(`${scratchDirectory()}/agent.service`),
       signal: new AbortController().signal,
     });
     expect(members.lingering).toBe(value);
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(['loginctl show-user 1000 --property=Linger']);
+  });
+
+  test('reports lingering unknown when loginctl cannot start', async () => {
+    const { host } = await mockHost(
+      { env: { HOME: '/home/user' }, platform: 'linux', uid: 1000 },
+      () => {
+        throw new Error('no loginctl');
+      },
+    );
+    const members = await probeService({
+      host,
+      result: installed(`${scratchDirectory()}/agent.service`),
+      signal: new AbortController().signal,
+    });
+    expect(members.lingering).toBe('unknown');
   });
 
   test('adds no lingering member on macOS, and asks no loginctl', async () => {
