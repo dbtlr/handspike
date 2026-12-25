@@ -90,6 +90,56 @@ test.each([
   expect(() => parseFleetYaml(text)).toThrow(/keys must be (unique|strings)/);
 });
 
+test.each([
+  ['an ordered map as the whole file', '!!omap\n- a: 1\n', '!!omap'],
+  ['a set', 'a: !!set {x, y}\n', '!!set'],
+  ['a set, spelled in full', 'a: !<tag:yaml.org,2002:set> {x}\n', '!!set'],
+  ['a set, behind an anchor', 'a: &x !!set {p}\nb: *x\n', '!!set'],
+  ['an ordered map deep in lists and tagged maps', 'a: !!map {b: [[!!omap [c: 1]]]}\n', '!!omap'],
+  [
+    'bytes, under a tag prefix',
+    '%TAG !y! tag:yaml.org,2002:\n---\na: !y!binary aGk=\n',
+    '!!binary',
+  ],
+  ['a date', 'a: !!timestamp 2026-01-31\n', '!!timestamp'],
+  ['a merge key as a value', 'a: !!merge x\n', '!!merge'],
+  ['a list of pairs', 'a: !!pairs [k: 1]\n', '!!pairs'],
+  ['a list of pairs that hides a set', 'a: !!pairs\n- !!set {x}\n', '!!pairs'],
+])('refuses %s, naming the tag', (_, text, tag) => {
+  expect(() => parseFleetYaml(text)).toThrow(`the tag ${tag}`);
+});
+
+test('the advice for a list of pairs keeps the value of an entry that is a bare name', () => {
+  // The reader gives `[a]` as `[{a: null}]` under the tag and as `['a']` without it.
+  expect(() => parseFleetYaml('v: !!pairs [a, k: 1]\n')).toThrow(
+    'Write each entry x that is not a map as {x: null}, then remove the tag.',
+  );
+  expect(parseFleetYaml('v: [{a: null}, k: 1]\n')).toEqual({ v: [{ a: null }, { k: 1 }] });
+});
+
+test('tags whose values the layers can merge keep them, and a plain date is text', () => {
+  expect(
+    parseFleetYaml(
+      "s: !!str 1\nn: !!int 3\nf: !!float 1.5\nb: !!bool true\nz: !!null ''\nm: !!map {k: !!seq [1]}\nd: 2026-01-31\n",
+    ),
+  ).toEqual({
+    s: '1',
+    n: 3,
+    f: 1.5,
+    b: true,
+    z: null,
+    m: { k: [1] },
+    d: '2026-01-31',
+  });
+});
+
+test('refuses YAML 1.1, which reads the same text as other values, and takes YAML 1.2', () => {
+  expect(() => parseFleetYaml('# shared\n%YAML 1.1\n---\nd: 2026-01-31\n')).toThrow('%YAML 1.1');
+  expect(parseFleetYaml('%YAML 1.2\n---\nd: 2026-01-31\n')).toEqual({ d: '2026-01-31' });
+  // Without the line `<<` is an ordinary key, so the message says what to do about it.
+  expect(() => parseFleetYaml('%YAML 1.1\n---\nb: &b {k: 1}\nu: {<<: *b}\n')).toThrow('<<');
+});
+
 test('an empty name may be tagged as text and as nothing else', () => {
   expect(parseFleetYaml('!!str : first\n')).toEqual({ '': 'first' });
   for (const text of ['!custom : first\n', 'outer: [{!!int : first}]\n']) {
