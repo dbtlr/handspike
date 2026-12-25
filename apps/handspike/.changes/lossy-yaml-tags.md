@@ -1,0 +1,1 @@
+- Refuse the YAML tags `!!omap`, `!!set`, `!!binary`, `!!timestamp` and `!!merge` on a value in a Fleet file, and a Fleet file with a `%YAML 1.1` line. Their values, and the declarations in them, were lost or changed without an error. The message names the file and what to write instead.

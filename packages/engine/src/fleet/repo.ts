@@ -46,6 +46,20 @@ export function isRepo(dir: string): boolean {
   }
 }
 
+const yamlTag = 'tag:yaml.org,2002:';
+
+/**
+ * The tags whose values are neither a map, a list nor a scalar that JSON has, so the layers would
+ * merge them into an empty or a different value, each with what to write in its place.
+ */
+const lossyTags = new Map([
+  ['omap', 'Write an ordinary map'],
+  ['set', 'Write a list'],
+  ['binary', 'Write quoted text'],
+  ['timestamp', 'Write quoted text'],
+  ['merge', 'Remove the tag'],
+]);
+
 // Keys stay the text the file holds. Read as numbers, `01` and `'1'` would be one name, and the
 // second declaration would replace the first. An unresolved YAML tag would otherwise be dropped,
 // turning e.g. "!apply apply" into "apply".
@@ -57,8 +71,23 @@ export function parseFleetYaml(text: string): unknown {
       `${problem.message}${problem.code === 'TAG_RESOLVE_FAILED' ? ' Quote list items that start with !.' : ''}`,
     );
   }
+  // The same text has other values in YAML 1.1: a plain date is no text there, and `yes` is `true`.
+  if (document.directives?.yaml.version === '1.1') {
+    throw new Error(
+      'the line %YAML 1.1 is refused, because YAML 1.1 reads values such as dates and yes differently. Remove the line, then check those values.',
+    );
+  }
   // `stringKeys` refuses a tag on any other key, but the YAML reader does not check an empty one.
   visit(document, {
+    Node(position, { tag }) {
+      const name = tag?.startsWith(yamlTag) ? tag.slice(yamlTag.length) : undefined;
+      const instead = position === 'key' ? undefined : lossyTags.get(name ?? '');
+      if (instead !== undefined) {
+        throw new Error(
+          `the tag !!${name} is refused, because its value would be lost. ${instead}.`,
+        );
+      }
+    },
     Pair(_, { key }) {
       if (isNode(key) && key.tag !== undefined && key.tag !== 'tag:yaml.org,2002:str') {
         throw new Error('All keys must be strings. Remove the tag from the empty key.');

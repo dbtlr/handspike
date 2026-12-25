@@ -175,6 +175,21 @@ test('rendered data keeps each key as its file writes it, and scopes merge on th
 });
 
 test.each([
+  ['layers/base/scripts.yaml', '!!omap\n- a: {check: test -e a, apply: touch a}\n', '!!omap'],
+  ['layers/base/variables.yaml', 'release: !!timestamp 2026-01-31\n', '!!timestamp'],
+  ['layers/base/files/tool.json.yaml', 'names: !!set {a, b}\n', '!!set'],
+  ['layers/base/files/tool.toml.yaml', 'keep: 1\nlost: !!merge x\n', '!!merge'],
+  ['layers/base/files/tool.json.yaml', '%YAML 1.1\n---\nrelease: 2026-01-31\n', '%YAML 1.1'],
+])(
+  'a value the layers would lose in %s is refused, naming the file',
+  async (path, text, problem) => {
+    const composed = compose(repo({ [path]: text }), host);
+    await expect(composed).rejects.toThrow(path);
+    await expect(composed).rejects.toThrow(problem);
+  },
+);
+
+test.each([
   ['layers/base/variables.yaml', '1.0: text', '"1.0"'],
   [
     'layers/base/recipes.yaml',
