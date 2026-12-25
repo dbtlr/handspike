@@ -161,11 +161,11 @@ function hubProcess({
   // The Hub serves only TLS: it is healthy once `service status`'s probe, which verifies
   // it by the trust anchor its store holds, finds it ok.
   const healthy = async (): Promise<boolean> => {
-    const [row] = await probeHub({
+    const { health } = await probeHub({
       host: { cwd: home, env: { HANDSPIKE_HUB_DATABASE: database, HANDSPIKE_HUB_LISTEN: listen } },
       signal: AbortSignal.timeout(5000),
     });
-    return row?.value.startsWith('ok,') ?? false;
+    return health.startsWith('ok,');
   };
   return {
     log,

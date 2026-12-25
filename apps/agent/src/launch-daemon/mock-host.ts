@@ -7,7 +7,7 @@ import type { MockFacts, ProgramAnswer } from '@loomcli/testing';
 // no test runs launchctl, systemctl, loginctl, sudo, or dscl.
 
 /** Answers one call, written as the command and its words joined by spaces; a throw is a program that could not start. */
-export type Script = (call: string) => ProgramAnswer;
+export type Script = (call: string) => ProgramAnswer | Promise<ProgramAnswer>;
 
 /** The programs the Agent's service code may start. Any other program fails the test. */
 const scripted = ['dscl', 'launchctl', 'loginctl'] as const;
@@ -19,7 +19,12 @@ const scripted = ['dscl', 'launchctl', 'loginctl'] as const;
 export async function mockHost(
   facts: Omit<MockFacts, 'programs'>,
   script: Script = () => ({}),
-): Promise<{ readonly host: Host; readonly calls: string[] }> {
+): Promise<{
+  readonly host: Host;
+  readonly calls: string[];
+  /** The process behind the host, whose `waited` lists each wait; a wait ends at once. */
+  readonly mock: ReturnType<typeof mockProcess>;
+}> {
   const calls: string[] = [];
   const programs = Object.fromEntries(
     scripted.map((name) => [
@@ -39,9 +44,10 @@ export async function mockHost(
       captured = host;
     }),
   );
-  await capture.run({ process: mockProcess({ ...facts, argv: ['capture'], programs }) });
+  const mock = mockProcess({ ...facts, argv: ['capture'], programs });
+  await capture.run({ process: mock });
   if (captured === undefined) {
     throw new Error('The mock run did not reach its action.');
   }
-  return { calls, host: captured };
+  return { calls, host: captured, mock };
 }

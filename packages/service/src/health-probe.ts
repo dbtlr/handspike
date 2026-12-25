@@ -4,7 +4,6 @@ import { healthAnswerSchema } from '@handspike/api/health.js';
 import type { HealthAnswer } from '@handspike/api/health.js';
 import { healthPath } from '@handspike/api/paths.js';
 import { escapeControlCharacters } from '@loomcli/core';
-import type { ServiceDetail } from '@loomcli/plugins/service';
 
 import { parseListen } from './listen.js';
 import { verifiedHub } from './verified-hub.js';
@@ -77,8 +76,8 @@ const displayName = (program: HealthAnswer['program']): string =>
 
 /**
  * Asks the program at `listen` for its health, over HTTPS verified by `tls` when given, and
- * reports the answer as a `health` row. It says
- * so when a program other than `program` answers there, and gives the reason when nothing does.
+ * answers the text `service status` shows as `health`. It says so when a program other than
+ * `program` answers there, and gives the reason when nothing does.
  * The answer's `version` and `cause` are escaped with `escapeControlCharacters`, so whatever
  * answers there cannot add a line to the status it is shown in, and an answer past 64 KiB is no
  * answer, read no further.
@@ -99,8 +98,7 @@ export async function probeHealth({
    * then asks over HTTPS alone, never unverified and never over plain HTTP.
    */
   readonly tls?: ProbeTls;
-}): Promise<readonly ServiceDetail[]> {
-  const name = 'health';
+}): Promise<string> {
   try {
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
     const verified =
@@ -115,25 +113,14 @@ export async function probeHealth({
     const response = await fetch(url, { ...verified, signal: timeout });
     const answer = healthAnswerSchema.parse(await readBoundedJson(response));
     if (answer.program !== program) {
-      return [
-        {
-          name,
-          value: `not the ${displayName(program)}: ${answer.program === 'agent' ? 'an' : 'a'} ${answer.program} answered at that address`,
-        },
-      ];
+      return `not the ${displayName(program)}: ${answer.program === 'agent' ? 'an' : 'a'} ${answer.program} answered at that address`;
     }
     const version = escapeControlCharacters(answer.version);
-    return [
-      {
-        name,
-        value:
-          answer.status === 'ok'
-            ? `ok, ${program} ${version}`
-            : `unavailable, ${program} ${version}: ${escapeControlCharacters(answer.cause)}`,
-      },
-    ];
+    return answer.status === 'ok'
+      ? `ok, ${program} ${version}`
+      : `unavailable, ${program} ${version}: ${escapeControlCharacters(answer.cause)}`;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    return [{ name, value: `no answer: ${reason}` }];
+    return `no answer: ${reason}`;
   }
 }

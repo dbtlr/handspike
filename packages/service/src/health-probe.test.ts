@@ -17,13 +17,12 @@ const answerFrom = async (
     port: 0,
   });
   try {
-    const [row] = await probeHealth({
+    const health = await probeHealth({
       listen: `127.0.0.1:${server.port}`,
       program,
       signal: new AbortController().signal,
     });
-    expect(row?.name).toBe('health');
-    return row?.value;
+    return health;
   } finally {
     await server.stop();
   }
@@ -74,12 +73,12 @@ test('an address nothing answers at gives the reason', async () => {
   const server = Bun.serve({ fetch: () => new Response(), hostname: '127.0.0.1', port: 0 });
   const port = server.port;
   await server.stop(true);
-  const [row] = await probeHealth({
+  const health = await probeHealth({
     listen: `127.0.0.1:${port}`,
     program: 'hub',
     signal: new AbortController().signal,
   });
-  expect(row?.value).toMatch(/^no answer: /);
+  expect(health).toMatch(/^no answer: /);
 });
 
 test('a wildcard address is asked at its loopback, and a bad address is no answer', async () => {
@@ -89,21 +88,21 @@ test('a wildcard address is asked at its loopback, and a bad address is no answe
     port: 0,
   });
   try {
-    const [row] = await probeHealth({
+    const health = await probeHealth({
       listen: `0.0.0.0:${server.port}`,
       program: 'hub',
       signal: new AbortController().signal,
     });
-    expect(row?.value).toBe('ok, hub 1.0.0');
+    expect(health).toBe('ok, hub 1.0.0');
   } finally {
     await server.stop();
   }
-  const [bad] = await probeHealth({
+  const bad = await probeHealth({
     listen: 'nonsense',
     program: 'hub',
     signal: new AbortController().signal,
   });
-  expect(bad?.value).toMatch(/^no answer: .*not host:port/);
+  expect(bad).toMatch(/^no answer: .*not host:port/);
 });
 
 test('a program that does not answer within 3 seconds is no answer', async () => {
@@ -114,12 +113,12 @@ test('a program that does not answer within 3 seconds is no answer', async () =>
   });
   try {
     const started = Date.now();
-    const [row] = await probeHealth({
+    const health = await probeHealth({
       listen: `127.0.0.1:${server.port}`,
       program: 'hub',
       signal: new AbortController().signal,
     });
-    expect(row?.value).toMatch(/^no answer: /);
+    expect(health).toMatch(/^no answer: /);
     expect(Date.now() - started).toBeGreaterThanOrEqual(2900);
   } finally {
     await server.stop(true);
@@ -158,12 +157,12 @@ test('an answer longer than 64 KiB is no answer, read no further', async () => {
     port: 0,
   });
   try {
-    const [row] = await probeHealth({
+    const health = await probeHealth({
       listen: `127.0.0.1:${server.port}`,
       program: 'agent',
       signal: new AbortController().signal,
     });
-    expect(row?.value).toMatch(/^no answer: .*64 KiB/u);
+    expect(health).toMatch(/^no answer: .*64 KiB/u);
   } finally {
     await server.stop(true);
   }
@@ -189,13 +188,13 @@ async function tlsAnswer(
     tls: { cert: serving.cert, key: serving.key },
   });
   try {
-    const [row] = await probeHealth({
+    const health = await probeHealth({
       listen: `127.0.0.1:${server.port}`,
       program: 'hub',
       signal: new AbortController().signal,
       tls: probeWith,
     });
-    return row?.value;
+    return health;
   } finally {
     await server.stop(true);
   }
@@ -241,13 +240,13 @@ test('with an anchor the probe never asks over plain HTTP', async () => {
     port: 0,
   });
   try {
-    const [row] = await probeHealth({
+    const health = await probeHealth({
       listen: `127.0.0.1:${server.port}`,
       program: 'hub',
       signal: new AbortController().signal,
       tls: { anchor: anchor.certificate, name: '127.0.0.1' },
     });
-    expect(row?.value).toMatch(/^no answer: /u);
+    expect(health).toMatch(/^no answer: /u);
     expect(asked).toEqual([]);
   } finally {
     await server.stop(true);
@@ -256,7 +255,7 @@ test('with an anchor the probe never asks over plain HTTP', async () => {
 
 test('a Hub that listens on port 443 is asked there, though its origin names no port', async () => {
   const anchor = await makeTrustAnchor(runOpenssl);
-  const [row] = await probeHealth({
+  const health = await probeHealth({
     listen: '127.0.0.1:443',
     program: 'hub',
     signal: new AbortController().signal,
@@ -264,6 +263,6 @@ test('a Hub that listens on port 443 is asked there, though its origin names no 
   });
   // Nothing of this Hub answers there, so the probe says why the connection failed. Before, it
   // refused its own origin, `https://127.0.0.1:443`, and never asked.
-  expect(row?.value).toMatch(/^no answer: /u);
-  expect(row?.value).not.toContain('HTTPS origin');
+  expect(health).toMatch(/^no answer: /u);
+  expect(health).not.toContain('HTTPS origin');
 });
