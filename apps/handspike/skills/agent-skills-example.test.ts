@@ -88,7 +88,11 @@ test('a shared rule reaches all five instructions files, and the others only whe
   }
 });
 
-describe('the pinned checkout', () => {
+// The system's Git and the one a person's shell finds can treat the same file differently.
+const gitFolders = [...new Set(['/usr/bin', dirname(Bun.which('git') ?? '/usr/bin/git')])];
+
+describe.each(gitFolders)('the pinned checkout, with the Git in %s', (gitFolder) => {
+  const searchPath = `${gitFolder}:/usr/bin:/bin`;
   const skill = '.local/share/fleet-skills/community/skills/review/SKILL.md';
   let home = '';
   let remote = '';
@@ -100,7 +104,7 @@ describe('the pinned checkout', () => {
       ['git', '-c', 'user.name=user', '-c', 'user.email=user@example.com', ...args],
       {
         cwd: folder,
-        env: { GIT_CONFIG_NOSYSTEM: '1', HOME: home, PATH: '/usr/bin:/bin' },
+        env: { GIT_CONFIG_NOSYSTEM: '1', HOME: home, PATH: searchPath },
       },
     );
     expect(ran.exitCode, ran.stderr.toString()).toBe(0);
@@ -139,7 +143,7 @@ describe('the pinned checkout', () => {
         GIT_CONFIG_NOSYSTEM: '1',
         HANDSPIKE_STATE: step.state,
         HOME: home,
-        PATH: '/usr/bin:/bin',
+        PATH: searchPath,
       },
       stderr: 'ignore',
       stdout: 'ignore',
@@ -207,7 +211,7 @@ describe('the pinned checkout', () => {
             GIT_PROTOCOL: request.headers.get('git-protocol') ?? '',
             HOME: home,
             HTTP_CONTENT_ENCODING: request.headers.get('content-encoding') ?? '',
-            PATH: '/usr/bin:/bin',
+            PATH: searchPath,
             PATH_INFO: url.pathname,
             QUERY_STRING: url.search.slice(1),
             REQUEST_METHOD: request.method,
@@ -259,6 +263,10 @@ describe('the pinned checkout', () => {
     expect(await run('check', lines)).toBe(0);
     expect(text()).toBe('one\ntwo\n');
     writeFileSync(join(home, skill), 'edited');
+    expect(await run('check', lines)).toBe(2);
+    expect(await run('apply', lines)).toBe(0);
+    expect(text()).toBe('one\ntwo\n');
+    writeFileSync(join(home, skill), 'one\r\ntwo\r\n');
     expect(await run('check', lines)).toBe(2);
     expect(await run('apply', lines)).toBe(0);
     expect(text()).toBe('one\ntwo\n');

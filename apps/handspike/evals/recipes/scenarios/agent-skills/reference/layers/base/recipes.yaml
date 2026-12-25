@@ -12,7 +12,8 @@ recipes:
           # Naming both folders keeps Git from using a repository that holds the home folder.
           export GIT_DIR="$PWD/$DIR/.git" GIT_WORK_TREE="$PWD/$DIR" GIT_OPTIONAL_LOCKS=0
           test "$(git rev-parse --verify --quiet HEAD 2>/dev/null)" = "$COMMIT" || exit 2
-          changes=$(git status --porcelain --untracked-files=no) || exit 3
+          # The account's own Git settings must not hide an edit, here or in apply.
+          changes=$(git -c core.autocrlf=false status --porcelain --untracked-files=no) || exit 3
           test -z "$changes" || exit 2
         apply: |
           export GIT_DIR="$PWD/$DIR/.git" GIT_WORK_TREE="$PWD/$DIR" GIT_TERMINAL_PROMPT=0
@@ -20,7 +21,7 @@ recipes:
           # With this limit Git keeps a download only when it is complete.
           git cat-file -e "$COMMIT^{commit}" 2>/dev/null ||
             git -c fetch.unpackLimit=1 fetch --quiet --depth 1 "$REMOTE" "$COMMIT" || exit 3
-          # The account's own Git settings must not change the files or hide a later edit.
+          # Nor may they change the files.
           git -c core.autocrlf=false -c core.ignoreStat=false checkout --quiet --force --detach "$COMMIT"
         down: |
           rm -rf -- "$DIR"
