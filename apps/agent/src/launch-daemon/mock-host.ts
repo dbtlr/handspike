@@ -7,7 +7,7 @@ import type { MockFacts, ProgramAnswer } from '@loomcli/testing';
 // no test runs launchctl, systemctl, loginctl, sudo, or dscl.
 
 /** Answers one call, written as the command and its words joined by spaces; a throw is a program that could not start. */
-export type Script = (call: string) => ProgramAnswer;
+export type Script = (call: string) => ProgramAnswer | Promise<ProgramAnswer>;
 
 /** The programs the Agent's service code may start. Any other program fails the test. */
 const scripted = ['dscl', 'launchctl', 'loginctl'] as const;

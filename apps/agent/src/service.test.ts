@@ -483,6 +483,23 @@ describe('probeService', () => {
     expect(members.lingering).toBe('unknown');
   });
 
+  test('ends a loginctl that hangs when the run is cancelled', async () => {
+    const cancelled = new AbortController();
+    const { host } = await mockHost(
+      { env: { HOME: '/home/user' }, platform: 'linux', uid: 1000 },
+      async () => {
+        cancelled.abort();
+        return Promise.withResolvers<never>().promise;
+      },
+    );
+    const members = await probeService({
+      host,
+      result: installed(`${scratchDirectory()}/agent.service`),
+      signal: cancelled.signal,
+    });
+    expect(members.lingering).toBe('unknown');
+  }, 2000);
+
   test('adds no lingering member on macOS, and asks no loginctl', async () => {
     const unit = `${scratchDirectory()}/agent.plist`;
     await Bun.write(unit, launchdAgent('/srv/agent', '127.0.0.1:1'));

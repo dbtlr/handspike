@@ -297,7 +297,8 @@ export async function probeService({
   if (host.platform !== 'linux') {
     return { health };
   }
-  const linger = host.uid === undefined ? undefined : await readLinger(host, String(host.uid));
+  const linger =
+    host.uid === undefined ? undefined : await readLinger(host, String(host.uid), signal);
   return { health, lingering: linger === undefined ? 'unknown' : lingerTexts[linger] };
 }
 
@@ -337,8 +338,12 @@ const lingerTexts = {
 const loginctlLimitMs = 5000;
 
 // What `loginctl show-user <user> --property=Linger` says, or `undefined` when it does not answer.
-async function readLinger(host: Host, user: string): Promise<'no' | 'yes' | undefined> {
-  const exit = await loginctl(host, ['show-user', user, '--property=Linger']);
+async function readLinger(
+  host: Host,
+  user: string,
+  signal?: AbortSignal,
+): Promise<'no' | 'yes' | undefined> {
+  const exit = await loginctl(host, ['show-user', user, '--property=Linger'], signal);
   if (exit.kind !== 'exited' || exit.code !== 0) {
     return undefined;
   }
@@ -346,9 +351,12 @@ async function readLinger(host: Host, user: string): Promise<'no' | 'yes' | unde
   return linger === 'yes' || linger === 'no' ? linger : undefined;
 }
 
-function loginctl(host: Host, args: readonly string[]) {
-  const signal = AbortSignal.timeout(loginctlLimitMs);
-  return host.spawn('loginctl', args, { signal, stderr: 'ignore' }).exited;
+function loginctl(host: Host, args: readonly string[], signal?: AbortSignal) {
+  const limit = AbortSignal.timeout(loginctlLimitMs);
+  return host.spawn('loginctl', args, {
+    signal: signal === undefined ? limit : AbortSignal.any([signal, limit]),
+    stderr: 'ignore',
+  }).exited;
 }
 
 /**
