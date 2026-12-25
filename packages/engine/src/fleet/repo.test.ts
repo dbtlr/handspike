@@ -109,6 +109,14 @@ test.each([
   expect(() => parseFleetYaml(text)).toThrow(`the tag ${tag}`);
 });
 
+test('the advice for a list of pairs keeps the value of an entry that is a bare name', () => {
+  // The reader gives `[a]` as `[{a: null}]` under the tag and as `['a']` without it.
+  expect(() => parseFleetYaml('v: !!pairs [a, k: 1]\n')).toThrow(
+    'Write each entry x that is not a map as {x: null}, then remove the tag.',
+  );
+  expect(parseFleetYaml('v: [{a: null}, k: 1]\n')).toEqual({ v: [{ a: null }, { k: 1 }] });
+});
+
 test('tags whose values the layers can merge keep them, and a plain date is text', () => {
   expect(
     parseFleetYaml(

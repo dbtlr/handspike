@@ -60,7 +60,7 @@ const lossyTags = new Map([
   ['binary', 'Write quoted text'],
   ['timestamp', 'Write quoted text'],
   ['merge', 'Remove the tag'],
-  ['pairs', 'Remove the tag'],
+  ['pairs', 'Write each entry x that is not a map as {x: null}, then remove the tag'],
 ]);
 
 // Keys stay the text the file holds. Read as numbers, `01` and `'1'` would be one name, and the

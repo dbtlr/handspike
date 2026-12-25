@@ -23,7 +23,7 @@ tool: {size: 1, color: true}
 
 **Steps.**
 
-1. Write an ordinary map for `!!omap`, a list for `!!set`, and quoted text for `!!binary` and `!!timestamp`. Remove the tags `!!merge` and `!!pairs`.
+1. Write an ordinary map for `!!omap`, a list for `!!set`, and quoted text for `!!binary` and `!!timestamp`. Remove the tag `!!merge`. For `!!pairs`, write each entry `x` that is not a map as `{x: null}`, then remove the tag.
 2. Remove the `%YAML 1.1` line and write out the entries that each `<<` key merged.
 3. In such a file, check the other values, such as dates, `yes`, `no`, `on`, `off`, `y` and `n`, and numbers written like `0600`, `1_000`, `1:30` or `0b11`.
 
