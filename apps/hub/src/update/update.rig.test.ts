@@ -189,14 +189,14 @@ describe.each(rigKinds.map((kind) => [kind, rigMachine(kind)] as const))('on %s'
       'the Hub answers its health check',
       // The Hub serves only TLS: `service status`'s probe verifies it by its anchor.
       async () => {
-        const [row] = await probeHub({
+        const { health } = await probeHub({
           host: {
             cwd: home,
             env: { HANDSPIKE_HUB_DATABASE: database, HANDSPIKE_HUB_LISTEN: listen },
           },
           signal: AbortSignal.timeout(5000),
         });
-        return row?.value.startsWith('ok,') ?? false;
+        return health.startsWith('ok,');
       },
       (up) => up,
       30_000,

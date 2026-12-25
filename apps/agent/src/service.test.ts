@@ -1,7 +1,7 @@
 import { InvalidListenError } from '@handspike/service/listen.js';
 import { NoStateFolderError } from '@handspike/service/state-folder.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import type { ServiceState } from '@loomcli/plugins/service';
+import type { ServiceStatus } from '@loomcli/plugins/service';
 import { describe, expect, test } from 'vite-plus/test';
 
 import { agentApp } from './http/app.js';
@@ -101,7 +101,7 @@ const installer = async (
 };
 
 // What status read from the manager about an installed unit at `unit`.
-const state = (unit: string): ServiceState => ({
+const installed = (unit: string): ServiceStatus => ({
   installed: true,
   label: 'dev.handspike.agent',
   notes: [],
@@ -110,25 +110,23 @@ const state = (unit: string): ServiceState => ({
   unit,
 });
 
-// A script for loginctl that answers the lingering query, and checks that it is the query.
-const lingering =
-  (answer: ReturnType<Script>): Script =>
-  (call) => {
-    expect(call).toBe('loginctl show-user 1000 --property=Linger');
-    return answer;
-  };
-
 // Runs ensureLingering as user ID 1000 on Linux against the script.
 const ensure = async (script: Script) => {
   const { calls, host } = await mockHost(
     { env: { HOME: '/home/user' }, platform: 'linux', uid: 1000 },
     script,
   );
+  const notices: string[] = [];
   const warnings: string[] = [];
-  await ensureLingering(host, async (message) => {
-    warnings.push(message);
+  await ensureLingering(host, {
+    info: async (message) => {
+      notices.push(message);
+    },
+    warn: async (message) => {
+      warnings.push(message);
+    },
   });
-  return { calls, warnings };
+  return { calls, notices, warnings };
 };
 
 describe('parseUnitListen', () => {
@@ -403,12 +401,12 @@ describe('probeService', () => {
         env: { HANDSPIKE_AGENT_LISTEN: '127.0.0.1:1', HOME: '/Users/user' },
         platform: 'darwin',
       });
-      const rows = await probeService({
+      const members = await probeService({
         host,
+        result: installed(unit),
         signal: new AbortController().signal,
-        state: state(unit),
       });
-      expect(rows).toEqual([{ name: 'health', value: 'ok, agent 0.5.2' }]);
+      expect(members).toEqual({ health: 'ok, agent 0.5.2' });
     } finally {
       await server.stop(true);
     }
@@ -424,14 +422,12 @@ describe('probeService', () => {
       const unit = `${scratchDirectory()}/agent.plist`;
       await Bun.write(unit, launchdAgent('/srv/agent', `127.0.0.1:${server.port}`));
       const { host } = await mockHost({ env: { HOME: '/Users/user' }, platform: 'darwin' });
-      const rows = await probeService({
+      const members = await probeService({
         host,
+        result: installed(unit),
         signal: new AbortController().signal,
-        state: state(unit),
       });
-      expect(rows).toEqual([
-        { name: 'health', value: 'not the Agent: a hub answered at that address' },
-      ]);
+      expect(members).toEqual({ health: 'not the Agent: a hub answered at that address' });
     } finally {
       await server.stop(true);
     }
@@ -440,68 +436,46 @@ describe('probeService', () => {
   test('reports health unknown, with the reason, when the unit cannot be read', async () => {
     const unit = `${scratchDirectory()}/missing.plist`;
     const { host } = await mockHost({ env: { HOME: '/Users/user' }, platform: 'darwin' });
-    const [row] = await probeService({
+    const { health } = await probeService({
       host,
+      result: installed(unit),
       signal: new AbortController().signal,
-      state: state(unit),
     });
-    expect(row?.name).toBe('health');
-    expect(row?.value).toMatch(/^unknown: /u);
-    expect(row?.value).toContain(unit);
+    expect(health).toMatch(/^unknown: /u);
+    expect(health).toContain(unit);
   });
 
   test.each([
-    [{ stdout: 'Linger=yes\n' }, 'on'],
-    [{ stdout: 'Linger=no\n' }, 'off'],
-    [{ code: 1 }, 'unknown'],
-    [{ stdout: 'Other=yes\n' }, 'unknown'],
-  ] as const)('reports lingering on Linux from loginctl: %j is %s', async (answer, value) => {
+    ['on', { lingering: true, loggedIn: true }],
+    ['off', { lingering: false, loggedIn: true }],
+    ['unknown', { loggedIn: true }],
+    ['unknown', undefined],
+  ] as const)('reports lingering %s on Linux for the session %j', async (value, session) => {
     const unit = `${scratchDirectory()}/agent.service`;
-    await Bun.write(
-      unit,
-      systemdUnit([
-        'Environment="HANDSPIKE_AGENT_LISTEN=127.0.0.1:1"',
-        'Environment="HANDSPIKE_AGENT_STATE=/srv/agent"',
-      ]),
-    );
-    const { host } = await mockHost(
-      { env: { HOME: '/home/user' }, platform: 'linux', uid: 1000 },
-      lingering(answer),
-    );
-    const rows = await probeService({
+    const { calls, host } = await mockHost({
+      env: { HOME: '/home/user' },
+      platform: 'linux',
+      uid: 1000,
+    });
+    const members = await probeService({
       host,
+      result: { ...installed(unit), ...(session === undefined ? {} : { session }) },
       signal: new AbortController().signal,
-      state: state(unit),
     });
-    expect(rows.find((row) => row.name === 'lingering')).toEqual({ name: 'lingering', value });
+    expect(members.lingering).toBe(value);
+    expect(calls).toEqual([]);
   });
 
-  test('reports lingering unknown when loginctl cannot start', async () => {
-    const unit = `${scratchDirectory()}/agent.service`;
-    const missing = await mockHost(
-      { env: { HOME: '/home/user' }, platform: 'linux', uid: 1000 },
-      () => {
-        throw new Error('no loginctl');
-      },
-    );
-    const rows = await probeService({
-      host: missing.host,
-      signal: new AbortController().signal,
-      state: state(unit),
-    });
-    expect(rows).toContainEqual({ name: 'lingering', value: 'unknown' });
-  });
-
-  test('adds no lingering row on macOS, and asks no loginctl', async () => {
+  test('adds no lingering member on macOS, and asks no loginctl', async () => {
     const unit = `${scratchDirectory()}/agent.plist`;
     await Bun.write(unit, launchdAgent('/srv/agent', '127.0.0.1:1'));
     const { calls, host } = await mockHost({ env: { HOME: '/Users/user' }, platform: 'darwin' });
-    const rows = await probeService({
+    const members = await probeService({
       host,
+      result: installed(unit),
       signal: new AbortController().signal,
-      state: state(unit),
     });
-    expect(rows.map((row) => row.name)).toEqual(['health']);
+    expect(Object.keys(members)).toEqual(['health']);
     expect(calls).toEqual([]);
   });
 });
@@ -510,15 +484,19 @@ describe('ensureLingering', () => {
   test('does nothing more when lingering is on', async () => {
     expect(await ensure(() => ({ stdout: 'Linger=yes\n' }))).toEqual({
       calls: ['loginctl show-user 1000 --property=Linger'],
+      notices: [],
       warnings: [],
     });
   });
 
-  test('turns lingering on when it is off', async () => {
+  test('turns lingering on when it is off, and says so', async () => {
     expect(
       await ensure((call) => (call.includes('show-user') ? { stdout: 'Linger=no\n' } : {})),
     ).toEqual({
       calls: ['loginctl show-user 1000 --property=Linger', 'loginctl enable-linger 1000'],
+      notices: [
+        'Turned lingering on for user 1000, so the Agent keeps running when the account logs out.',
+      ],
       warnings: [],
     });
   });

@@ -1,0 +1,2 @@
+- Fix `handspike-agent service status --check` on macOS, which exited 0 for a LaunchDaemon that was not running. It now exits 1 unless the daemon stays up for three seconds, as it does for a login-session agent and on Linux.
+- Fix `handspike-agent service install`, `start`, and `restart` for a LaunchDaemon on macOS, which reported success for an Agent that stopped right after it started. Each now succeeds only when the Agent stays up for three seconds, and otherwise says how it exited. When the Hub installs the daemon, that failure stops the run.

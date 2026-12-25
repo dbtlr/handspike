@@ -1,0 +1,4 @@
+- Change `handspike-hub service install`, and `handspike-agent service install` for a user service or a login-session agent, to end with a result on standard output: a headline, the unit's path, its log file, and the command that checks on it. The line `Started <label> (pid <pid>).` on standard error is gone.
+- Change `handspike-agent service install` on Linux to say when it turned lingering on.
+- Fix `service stop` and `service uninstall` on macOS, which failed for an account with no desktop session.
+- Change an unknown name in `--fields` to a warning with exit 0. It used to fail with exit 2 after the command had done its work.

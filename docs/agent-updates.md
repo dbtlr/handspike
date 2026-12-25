@@ -53,9 +53,9 @@ Check the machine first:
 - On a Mac whose Agent runs in the login session, log in to the desktop. The
   Agent starts only then.
 - If the machine is awake and connected, check the service with
-  `handspike-agent service status` as the managed account. When that command
-  itself fails, or the service keeps stopping, the build does not start. Put a
-  working Agent back.
+  `handspike-agent service status --check` as the managed account. The command
+  fails unless the service stays up for three seconds. When it fails, the build
+  does not start. Put a working Agent back.
 
 ## Put a working Agent back by hand
 

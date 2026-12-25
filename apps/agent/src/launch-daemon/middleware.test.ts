@@ -129,6 +129,10 @@ type Answer = (call: string) => ProgramAnswer;
 type World = {
   /** Whether the daemon's job is loaded. */
   loaded?: boolean;
+  /** What each print of the loaded daemon says, in turn, before `printed`. */
+  prints?: string[];
+  /** What the loaded daemon's other prints say, in place of running as pid 42. */
+  printed?: string;
   /** Whether the login-session agent's job is loaded in `gui/<uid>`. */
   guiLoaded?: boolean;
   /** Whether systemd runs the user unit. */
@@ -175,7 +179,7 @@ function programs(world: World, calls: string[]) {
       }
       if (call === `launchctl print system/${label}`) {
         return world.loaded === true
-          ? { stdout: '\tstate = running\n\tpid = 42\n' }
+          ? { stdout: world.prints?.shift() ?? world.printed ?? '\tstate = running\n\tpid = 42\n' }
           : { code: 113 };
       }
       if (call.startsWith('launchctl bootout system/')) {
@@ -244,7 +248,13 @@ async function runAgent({
   });
   touched.paths.length = 0;
   const code = await agentWith(layout).run({ process: mock });
-  return { calls, code, stderr: mock.stderr.text, stdout: mock.stdout.text };
+  return {
+    calls,
+    code,
+    stderr: mock.stderr.text,
+    stdout: mock.stdout.text,
+    waited: mock.waited,
+  };
 }
 
 const installedJob = (account: string) =>
@@ -260,11 +270,23 @@ const installedJob = (account: string) =>
     words: [binary, 'serve'],
   });
 
-// Loom's install reads a started job, waits three seconds, and reads it again, on the real clock,
-// so a test that installs through Loom needs room for that wait until a mock can script it (LM-s149).
-const loomInstallTimeout = 15_000;
-
 const guiAgentFile = (home: string) => join(home, 'Library', 'LaunchAgents', `${label}.plist`);
+
+// What launchd prints of a daemon that exits with 78 each time it runs.
+const exited = '\tstate = spawn scheduled\n\truns = 2\n\tlast exit code = 78: EX_CONFIG\n';
+// Runs `service status --check` as the account, with the daemon installed.
+const checkDaemon = async (world: World) => {
+  const layout = await scratchLayout();
+  await writeFile(jobFile(layout), installedJob('user'));
+  return runAgent({
+    argv: ['service', 'status', '--check'],
+    home: makeScratchDirectory('home'),
+    layout,
+    platform: 'darwin',
+    uid: 501,
+    world,
+  });
+};
 
 describe('on macOS', () => {
   test('status reports the installed daemon as Loom’s status would, asking nothing as root', async () => {
@@ -290,6 +312,59 @@ describe('on macOS', () => {
     ]);
     expect(lines[5]).toMatch(/^ {2}health {3}no answer: /u);
     expect(calls).toEqual([`launchctl print system/${label}`]);
+  });
+
+  test('status --check succeeds for a daemon that still runs three seconds later', async () => {
+    const { code, stdout, waited } = await checkDaemon({ loaded: true });
+    expect(code).toBe(0);
+    expect(stdout).toContain(`${label}: running (pid 42)`);
+    expect(waited).toEqual([3000]);
+  });
+
+  test.each([
+    ['is not loaded', { loaded: false }, 'not loaded', 'Run sudo handspike-agent service start'],
+    ['keeps exiting', { loaded: true, printed: exited }, 'spawn scheduled', 'exited with 78'],
+    [
+      'stops during the check',
+      { loaded: true, printed: exited, prints: ['\tstate = running\n\tpid = 42\n'] },
+      'spawn scheduled',
+      'exited with 78',
+    ],
+  ])('status --check reports a daemon that %s, then exits 1', async (_, world, state, reason) => {
+    const { code, stderr, stdout } = await checkDaemon(world);
+    expect(code).toBe(1);
+    expect(stdout).toContain(`${label}: ${state}`);
+    expect(stderr).toContain(reason);
+  });
+
+  test('status without --check exits 0 for a daemon that is not loaded', async () => {
+    const layout = await scratchLayout();
+    await writeFile(jobFile(layout), installedJob('user'));
+    const { code, stdout, waited } = await runAgent({
+      argv: ['service', 'status'],
+      home: makeScratchDirectory('home'),
+      layout,
+      platform: 'darwin',
+      uid: 501,
+      world: { loaded: false },
+    });
+    expect(code).toBe(0);
+    expect(stdout).toContain(`${label}: not loaded`);
+    expect(waited).toEqual([]);
+  });
+
+  test('install as root fails, saying why, when the daemon keeps exiting', async () => {
+    const { code, stderr } = await runAgent({
+      argv: ['service', 'install', '--account', 'user'],
+      home: '/var/root',
+      layout: await scratchLayout(),
+      platform: 'darwin',
+      uid: 0,
+      world: { loaded: false, printed: exited },
+    });
+    expect(code).toBe(1);
+    expect(stderr).toContain('exited with 78');
+    expect(stderr).not.toContain('Started');
   });
 
   test('install as root writes and starts the daemon, never reading the account’s home', async () => {
@@ -323,6 +398,8 @@ describe('on macOS', () => {
       `launchctl print system/${label}`,
       `launchctl enable system/${label}`,
       `launchctl bootstrap system ${jobFile(layout)}`,
+      `launchctl print system/${label}`,
+      `launchctl print system/${label}`,
     ]);
     expect(world.loaded).toBe(true);
     expect(underHome(home)).toEqual([]);
@@ -463,6 +540,8 @@ describe('on macOS', () => {
     expect(restart.calls).toEqual([
       `launchctl print system/${label}`,
       `launchctl kickstart -k system/${label}`,
+      `launchctl print system/${label}`,
+      `launchctl print system/${label}`,
     ]);
     const uninstall = await runAgent({
       argv: ['service', 'uninstall'],
@@ -480,33 +559,27 @@ describe('on macOS', () => {
     expect(await readdir(layout.daemonsFolder)).toEqual([]);
   });
 
-  test(
-    'install without root falls back to the login session, saying how to move to the daemon',
-    async () => {
-      const layout = await scratchLayout();
-      const home = makeScratchDirectory('home');
-      const { calls, code, stderr } = await runAgent({
-        argv: ['service', 'install'],
-        home,
-        layout,
-        platform: 'darwin',
-        uid: 501,
-      });
-      expect(code).toBe(0);
-      expect(stderr).toContain('starts at login and stops at logout');
-      expect(stderr).toContain(
-        `sudo handspike-agent service install --account user --unit-state ${home}/.local/state/handspike-agent/state`,
-      );
-      expect(calls).toContain(`launchctl bootstrap gui/501 ${guiAgentFile(home)}`);
-      expect(installedUnitVariables(await readFile(guiAgentFile(home), 'utf8'), 'launchd')).toEqual(
-        {
-          HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
-          HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent/state`,
-        },
-      );
-    },
-    loomInstallTimeout,
-  );
+  test('install without root falls back to the login session, saying how to move to the daemon', async () => {
+    const layout = await scratchLayout();
+    const home = makeScratchDirectory('home');
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'install'],
+      home,
+      layout,
+      platform: 'darwin',
+      uid: 501,
+    });
+    expect(code).toBe(0);
+    expect(stderr).toContain('starts at login and stops at logout');
+    expect(stderr).toContain(
+      `sudo handspike-agent service install --account user --unit-state ${home}/.local/state/handspike-agent/state`,
+    );
+    expect(calls).toContain(`launchctl bootstrap gui/501 ${guiAgentFile(home)}`);
+    expect(installedUnitVariables(await readFile(guiAgentFile(home), 'utf8'), 'launchd')).toEqual({
+      HANDSPIKE_AGENT_LISTEN: '127.0.0.1:7421',
+      HANDSPIKE_AGENT_STATE: `${home}/.local/state/handspike-agent/state`,
+    });
+  });
 
   test('install without root and with no desktop session writes the login-session agent to start at the next login, and succeeds', async () => {
     const layout = await scratchLayout();
@@ -520,9 +593,7 @@ describe('on macOS', () => {
       world: { session: false },
     });
     expect(code, stderr).toBe(0);
-    expect(`${stdout}${stderr}`).toContain(
-      'user has no desktop session, so the Agent starts at their next login',
-    );
+    expect(stdout).toContain(`Installed ${label}. It starts at the next login.`);
     expect(calls).toContain('launchctl print gui/501');
     expect(calls.some((call) => call.startsWith('launchctl bootstrap'))).toBe(false);
     expect(installedUnitVariables(await readFile(guiAgentFile(home), 'utf8'), 'launchd')).toEqual({
@@ -531,28 +602,24 @@ describe('on macOS', () => {
     });
   });
 
-  test(
-    'no desktop session does not hide a refused install over a changed unit with the same settings',
-    async () => {
-      const run = {
-        argv: ['service', 'install'],
-        home: makeScratchDirectory('home'),
-        layout: await scratchLayout(),
-        platform: 'darwin',
-        uid: 501,
-      } as const;
-      expect((await runAgent(run)).code).toBe(0);
-      const file = guiAgentFile(run.home);
-      const changed = (await readFile(file, 'utf8')).replace(binary, '/other/program');
-      await writeFile(file, changed);
-      const { code, stderr } = await runAgent({ ...run, world: { session: false } });
-      expect(code).not.toBe(0);
-      expect(stderr).toContain('changed since');
-      expect(stderr).not.toContain('next login');
-      expect(await readFile(file, 'utf8')).toBe(changed);
-    },
-    loomInstallTimeout,
-  );
+  test('no desktop session does not hide a refused install over a changed unit with the same settings', async () => {
+    const run = {
+      argv: ['service', 'install'],
+      home: makeScratchDirectory('home'),
+      layout: await scratchLayout(),
+      platform: 'darwin',
+      uid: 501,
+    } as const;
+    expect((await runAgent(run)).code).toBe(0);
+    const file = guiAgentFile(run.home);
+    const changed = (await readFile(file, 'utf8')).replace(binary, '/other/program');
+    await writeFile(file, changed);
+    const { code, stderr } = await runAgent({ ...run, world: { session: false } });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('changed since');
+    expect(stderr).not.toContain('next login');
+    expect(await readFile(file, 'utf8')).toBe(changed);
+  });
 
   test('install without root, with a desktop session, still fails when launchd refuses the agent', async () => {
     const layout = await scratchLayout();
@@ -569,41 +636,33 @@ describe('on macOS', () => {
     expect(stderr).not.toContain('next login');
   });
 
-  test(
-    'a non-root uninstall removes the login-session agent beside the daemon, naming its state folder',
-    async () => {
-      const layout = await scratchLayout();
-      const home = makeScratchDirectory('home');
-      const env = { HANDSPIKE_AGENT_STATE: '/srv/agent state' };
-      const facts = { home, layout, platform: 'darwin', uid: 501 } as const;
-      expect((await runAgent({ ...facts, argv: ['service', 'install'], env })).code).toBe(0);
-      await writeFile(jobFile(layout), installedJob('user'));
-      const { code, stderr } = await runAgent({ ...facts, argv: ['service', 'uninstall'] });
-      expect(code).toBe(0);
-      expect(stderr).toContain(
-        "sudo handspike-agent service install --account user --unit-state '/srv/agent state'",
-      );
-      expect(await stat(guiAgentFile(home)).catch(() => 'gone')).toBe('gone');
-    },
-    loomInstallTimeout,
-  );
+  test('a non-root uninstall removes the login-session agent beside the daemon, naming its state folder', async () => {
+    const layout = await scratchLayout();
+    const home = makeScratchDirectory('home');
+    const env = { HANDSPIKE_AGENT_STATE: '/srv/agent state' };
+    const facts = { home, layout, platform: 'darwin', uid: 501 } as const;
+    expect((await runAgent({ ...facts, argv: ['service', 'install'], env })).code).toBe(0);
+    await writeFile(jobFile(layout), installedJob('user'));
+    const { code, stderr } = await runAgent({ ...facts, argv: ['service', 'uninstall'] });
+    expect(code).toBe(0);
+    expect(stderr).toContain(
+      "sudo handspike-agent service install --account user --unit-state '/srv/agent state'",
+    );
+    expect(await stat(guiAgentFile(home)).catch(() => 'gone')).toBe('gone');
+  });
 
-  test(
-    'a non-root uninstall names no state folder when the login-session agent’s file cannot be read',
-    async () => {
-      const layout = await scratchLayout();
-      const home = makeScratchDirectory('home');
-      const facts = { home, layout, platform: 'darwin', uid: 501 } as const;
-      expect((await runAgent({ ...facts, argv: ['service', 'install'] })).code).toBe(0);
-      await writeFile(guiAgentFile(home), 'changed by hand');
-      const { code, stderr } = await runAgent({ ...facts, argv: ['service', 'uninstall'] });
-      expect(code).toBe(0);
-      expect(stderr).toContain('No pinned state folder was found');
-      expect(stderr).toContain('sudo handspike-agent service install --account user.');
-      expect(stderr).not.toContain('--unit-state');
-    },
-    loomInstallTimeout,
-  );
+  test('a non-root uninstall names no state folder when the login-session agent’s file cannot be read', async () => {
+    const layout = await scratchLayout();
+    const home = makeScratchDirectory('home');
+    const facts = { home, layout, platform: 'darwin', uid: 501 } as const;
+    expect((await runAgent({ ...facts, argv: ['service', 'install'] })).code).toBe(0);
+    await writeFile(guiAgentFile(home), 'changed by hand');
+    const { code, stderr } = await runAgent({ ...facts, argv: ['service', 'uninstall'] });
+    expect(code).toBe(0);
+    expect(stderr).toContain('No pinned state folder was found');
+    expect(stderr).toContain('sudo handspike-agent service install --account user.');
+    expect(stderr).not.toContain('--unit-state');
+  });
 
   test('a child with an input fault goes on to Loom, which reports the usage error', async () => {
     const layout = await scratchLayout();
@@ -653,60 +712,70 @@ describe('on Linux', () => {
     expect(await readdir(home)).toEqual([]);
   });
 
-  test(
-    'install pins the state folder and address in Loom’s unit, and a reinstall keeps them',
-    async () => {
-      const layout = await scratchLayout();
-      const home = makeScratchDirectory('home');
-      const facts = { home, layout, platform: 'linux', uid: 1000 } as const;
-      const env = {
-        HANDSPIKE_AGENT_LISTEN: '127.0.0.2:7500',
-        HANDSPIKE_AGENT_STATE: 'agent-state',
-      };
-      const first = await runAgent({ ...facts, argv: ['service', 'install'], env });
-      expect(first.code).toBe(0);
-      const unit = join(home, '.config', 'systemd', 'user', `${label}.service`);
-      const pinned = {
-        HANDSPIKE_AGENT_LISTEN: '127.0.0.2:7500',
-        HANDSPIKE_AGENT_STATE: '/loom-test/agent-state',
-      };
-      expect(installedUnitVariables(await readFile(unit, 'utf8'), 'systemd')).toEqual(pinned);
-      const second = await runAgent({ ...facts, argv: ['service', 'install'] });
-      expect(second.code).toBe(0);
-      expect(installedUnitVariables(await readFile(unit, 'utf8'), 'systemd')).toEqual(pinned);
-    },
-    loomInstallTimeout,
-  );
+  test('install pins the state folder and address in Loom’s unit, and a reinstall keeps them', async () => {
+    const layout = await scratchLayout();
+    const home = makeScratchDirectory('home');
+    const facts = { home, layout, platform: 'linux', uid: 1000 } as const;
+    const env = {
+      HANDSPIKE_AGENT_LISTEN: '127.0.0.2:7500',
+      HANDSPIKE_AGENT_STATE: 'agent-state',
+    };
+    const first = await runAgent({ ...facts, argv: ['service', 'install'], env });
+    expect(first.code).toBe(0);
+    const unit = join(home, '.config', 'systemd', 'user', `${label}.service`);
+    const pinned = {
+      HANDSPIKE_AGENT_LISTEN: '127.0.0.2:7500',
+      HANDSPIKE_AGENT_STATE: '/loom-test/agent-state',
+    };
+    expect(installedUnitVariables(await readFile(unit, 'utf8'), 'systemd')).toEqual(pinned);
+    const second = await runAgent({ ...facts, argv: ['service', 'install'] });
+    expect(second.code).toBe(0);
+    expect(installedUnitVariables(await readFile(unit, 'utf8'), 'systemd')).toEqual(pinned);
+  });
 
-  test(
-    'install turns lingering on after Loom installs the unit, and warns when it cannot',
-    async () => {
-      const layout = await scratchLayout();
-      const home = makeScratchDirectory('home');
-      const { calls, code, stderr } = await runAgent({
-        argv: ['service', 'install'],
-        home,
-        layout,
-        platform: 'linux',
-        uid: 1000,
-        world: {
-          loginctl: (call) =>
-            call.includes('show-user') ? { stdout: 'Linger=no\n' } : { code: 1 },
-        },
-      });
-      expect(code).toBe(0);
-      expect(calls).toContain(`systemctl --user restart ${label}.service`);
-      expect(calls.filter((call) => call.startsWith('loginctl'))).toEqual([
-        'loginctl show-user 1000 --property=Linger',
-        'loginctl enable-linger 1000',
-      ]);
-      expect(calls.indexOf('loginctl show-user 1000 --property=Linger')).toBeGreaterThan(
-        calls.findLastIndex((call) => call.startsWith('systemctl')),
-      );
-      expect(stderr).toContain('sudo loginctl enable-linger 1000');
-    },
-    loomInstallTimeout,
-  );
+  test('install turns lingering on after Loom installs the unit, and warns when it cannot', async () => {
+    const layout = await scratchLayout();
+    const home = makeScratchDirectory('home');
+    const { calls, code, stderr } = await runAgent({
+      argv: ['service', 'install'],
+      home,
+      layout,
+      platform: 'linux',
+      uid: 1000,
+      world: {
+        loginctl: (call) => (call.includes('show-user') ? { stdout: 'Linger=no\n' } : { code: 1 }),
+      },
+    });
+    expect(code).toBe(0);
+    expect(calls).toContain(`systemctl --user restart ${label}.service`);
+    expect(calls.filter((call) => call.startsWith('loginctl'))).toEqual([
+      // Loom's own read of the session, for its result, then the Agent's.
+      'loginctl show-user 1000 --property=State,Linger',
+      'loginctl show-user 1000 --property=Linger',
+      'loginctl enable-linger 1000',
+    ]);
+    expect(calls.indexOf('loginctl show-user 1000 --property=Linger')).toBeGreaterThan(
+      calls.findLastIndex((call) => call.startsWith('systemctl')),
+    );
+    expect(stderr).toContain('sudo loginctl enable-linger 1000');
+  });
+
+  test('install says it turned lingering on, after Loom’s note that it was off', async () => {
+    const { code, stderr, stdout } = await runAgent({
+      argv: ['service', 'install'],
+      home: makeScratchDirectory('home'),
+      layout: await scratchLayout(),
+      platform: 'linux',
+      uid: 1000,
+      world: {
+        loginctl: (call) =>
+          call.includes('show-user') ? { stdout: 'State=active\nLinger=no\n' } : {},
+      },
+    });
+    expect(code).toBe(0);
+    expect(stdout).toContain('Lingering is off');
+    expect(stderr).toContain('Turned lingering on for user 1000');
+  });
 
   test('a failed install does not touch lingering', async () => {
     const layout = await scratchLayout();

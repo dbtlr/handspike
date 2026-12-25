@@ -10,7 +10,7 @@
     "test": "bun --bun vp test"
   },
   "dependencies": {
-    "@loomcli/core": "0.21.0",
+    "@loomcli/core": "0.22.0",
     "jsonc-parser": "^3.3.1",
     "smol-toml": "^1.9.1",
     "toml-eslint-parser": "^1.0.3",

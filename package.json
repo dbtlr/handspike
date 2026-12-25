@@ -18,7 +18,7 @@
     "prepare": "vp config"
   },
   "devDependencies": {
-    "@loomcli/eslint-plugin": "0.21.0",
+    "@loomcli/eslint-plugin": "0.22.0",
     "@types/bun": "^1.4.5",
     "typescript": "^7",
     "vite": "catalog:",

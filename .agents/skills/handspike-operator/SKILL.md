@@ -274,8 +274,8 @@ start. The Hub cannot tell which.
 2. Check whether the machine is on, awake and has a route to the Hub. If it was
    away, bring it back and wait for a report. The Hub then clears the state by
    itself. A macOS login agent also needs a desktop session.
-3. If the machine is up and `handspike-agent service status` fails, or the
-   service keeps stopping, the build does not start. Through the console or the
+3. If the machine is up and `handspike-agent service status --check` fails, the
+   service does not stay up, so the build does not start. Through the console or the
    operator's own SSH access, as the managed account, put a working build in
    place and restart the service. Get approval first if you do not hold it.
 

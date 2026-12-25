@@ -1,7 +1,6 @@
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import { syncDescriptor, syncFolder } from '@handspike/service/durable.js';
 import {
@@ -13,7 +12,6 @@ import {
   FatalError,
 } from '@loomcli/core';
 import type { ChildExit, Host } from '@loomcli/core';
-import type { ServiceDetail } from '@loomcli/plugins/service';
 
 import { defaultListen } from '../serve-rules.js';
 import {
@@ -35,6 +33,8 @@ import {
   readPlist,
 } from './plist.js';
 import type { DaemonValues } from './plist.js';
+import { daemonFault, watchReadings } from './stability.js';
+import type { WatchedDaemon } from './stability.js';
 
 // Installing, controlling, and reading the Agent's LaunchDaemon with `launchctl` in the `system`
 // domain. Every change needs root; reading the job's state does not. Each call runs through
@@ -97,6 +97,10 @@ export type DaemonState = {
   /** launchd's state word, or `not installed`, `not loaded`, or `unknown`. */
   readonly state: string;
   readonly pid?: number;
+  /** How many times launchd ran the job since it was loaded. */
+  readonly runs?: number;
+  /** The code the job's last process exited with, or 128 plus the signal that ended it. */
+  readonly lastExitCode?: number;
   /** The account the installed job runs as, from its `UserName`. */
   readonly account?: string;
 };
@@ -415,11 +419,20 @@ async function bootOut(run: DaemonRun, label: string): Promise<void> {
   await waitUntilGone(run, label);
 }
 
+// Waits through the run's host, so a test spends no real time. A run's own host always has `wait`;
+// skipping it would turn the start check into two readings of the same moment.
+async function pause({ host, signal }: DaemonRun, milliseconds: number): Promise<void> {
+  if (host.wait === undefined) {
+    throw new Error('The host cannot wait.');
+  }
+  await host.wait(milliseconds, { signal });
+}
+
 async function waitUntilGone(run: DaemonRun, label: string): Promise<void> {
   if (!(await isLoaded(run, label))) {
     return;
   }
-  await sleep(pollMs, undefined, { signal: run.signal });
+  await pause(run, pollMs);
   await waitUntilGone(run, label);
 }
 
@@ -462,20 +475,6 @@ export async function guiAgentLoaded(
     run,
     ['print', `gui/${String(account.uid)}/${label}`],
     [succeeded, noSuchDomain, notLoaded, unsupported],
-  );
-  return code === succeeded;
-}
-
-/**
- * Whether the account with user ID `uid` has a desktop session, so a `gui/<uid>` domain its
- * login-session agent can run in, from `launchctl print gui/<uid>`: exit 0 is a session; 125 and
- * 112, as `guiAgentLoaded` reads them, are none. Any other exit throws.
- */
-export async function desktopSession(run: DaemonRun, uid: number): Promise<boolean> {
-  const code = await launchctl(
-    run,
-    ['print', `gui/${String(uid)}`],
-    [succeeded, noSuchDomain, unsupported],
   );
   return code === succeeded;
 }
@@ -661,6 +660,8 @@ function userNameOf(text: string): string | undefined {
  *    alone. Each bootstrap follows `launchctl enable system/<label>`, so a job someone disabled is
  *    enabled again, not refused. A loaded job is always booted out, even when its file is unchanged, since an install
  *    interrupted after writing the file leaves a loaded job that still runs the old one.
+ * 6. Throws `DaemonNotRunningError` unless the job then keeps running (`confirmStart`). The job
+ *    stays installed, so launchd keeps trying it.
  *
  * The state folder named in `values.environment` is only a path here: the Agent makes it.
  */
@@ -681,6 +682,7 @@ export async function installDaemon(run: DaemonRun, values: DaemonValues): Promi
     await bootOut(run, values.label);
   }
   await bootstrap(run, values.label);
+  await confirmStart(run, values.label);
 }
 
 // Makes the log folder, or checks the one there, through a handle opened without following a
@@ -831,7 +833,8 @@ export async function uninstallDaemon(run: DaemonRun, label: string): Promise<vo
  * `start` bootstraps it again (`launchctl enable system/<label>`, then `launchctl bootstrap system
  * <file>`), or kickstarts it when it is
  * still loaded; `restart` runs `kickstart -k system/<label>` on a loaded job and `start` on one that
- * is not. A stopped job also starts again at the next boot, since its file stays in place.
+ * is not. `start` and `restart` throw `DaemonNotRunningError` unless the job then keeps running
+ * (`confirmStart`). A stopped job also starts again at the next boot, since its file stays in place.
  */
 export async function controlDaemon(
   run: DaemonRun,
@@ -845,10 +848,27 @@ export async function controlDaemon(
   }
   if (!(await isLoaded(run, label))) {
     await bootstrap(run, label);
-    return;
+  } else {
+    const flags = verb === 'restart' ? ['-k'] : [];
+    await launchctl(run, ['kickstart', ...flags, systemTarget(label)]);
   }
-  const flags = verb === 'restart' ? ['-k'] : [];
-  await launchctl(run, ['kickstart', ...flags, systemTarget(label)]);
+  await confirmStart(run, label);
+}
+
+// Throws unless the job launchd accepted keeps running.
+async function confirmStart(run: DaemonRun, label: string): Promise<void> {
+  const fault = daemonFault(label, await watchDaemon(run, label));
+  if (fault !== undefined) {
+    throw fault;
+  }
+}
+
+/** Reads the job as `readDaemon` does, twice when it runs, to see whether it keeps running. */
+export async function watchDaemon(run: DaemonRun, label: string): Promise<WatchedDaemon> {
+  return watchReadings(
+    async () => readDaemon(run, label),
+    async (milliseconds) => pause(run, milliseconds),
+  );
 }
 
 /** Reads the job's state with `launchctl print system/<label>` and its file, neither of which needs root. */
@@ -884,13 +904,34 @@ function readingOf(exit: ChildExit, installed: boolean): Reading {
     }
   }
   const state = members.get('state') ?? 'unknown';
-  const digits = members.get('pid');
-  const pid = digits !== undefined && /^\d+$/u.test(digits) ? Number(digits) : undefined;
-  const running = state === 'running' || pid !== undefined;
-  return pid === undefined
-    ? { loaded: true, running, state }
-    : { loaded: true, pid, running, state };
+  const pid = leadingNumber(members.get('pid'));
+  const runs = leadingNumber(members.get('runs'));
+  const lastExitCode = lastExitOf(members);
+  return {
+    loaded: true,
+    running: state === 'running' || pid !== undefined,
+    state,
+    ...(pid === undefined ? {} : { pid }),
+    ...(runs === undefined ? {} : { runs }),
+    ...(lastExitCode === undefined ? {} : { lastExitCode }),
+  };
 }
+
+// launchd names a code after its number, such as `78: EX_CONFIG`, and says `(never exited)` of a
+// job that has not; it gives a signal as its name and number, such as `Killed: 9`.
+function lastExitOf(members: ReadonlyMap<string, string>): number | undefined {
+  const code = leadingNumber(members.get('last exit code'));
+  const signal = /\d+$/u.exec(members.get('last terminating signal') ?? '')?.[0];
+  return code ?? (signal === undefined ? undefined : 128 + Number(signal));
+}
+
+function leadingNumber(text: string | undefined): number | undefined {
+  const digits = /^\d+/u.exec(text ?? '')?.[0];
+  return digits === undefined ? undefined : Number(digits);
+}
+
+/** One row of the daemon's status: its name and its value. */
+export type StatusRow = readonly [name: string, value: string];
 
 /**
  * The rows `service status` adds for the daemon: the domain (`system`), the account it runs as, the
@@ -904,19 +945,19 @@ function readingOf(exit: ChildExit, installed: boolean): Reading {
 export async function daemonDetails(
   run: DaemonRun,
   state: DaemonState,
-): Promise<readonly ServiceDetail[]> {
+): Promise<readonly StatusRow[]> {
   const health = await probeUnitHealth({
     kind: 'launchd',
     signal: run.signal,
     unit: daemonFile(run, serviceLabel),
   });
-  const rows: ServiceDetail[] = [
-    { name: 'domain', value: 'system' },
-    { name: 'account', value: state.account ?? 'unknown' },
-    ...health,
-  ];
   const conflict = await guiConflict(run, state);
-  return conflict === undefined ? rows : [...rows, { name: 'conflict', value: conflict }];
+  const rows: readonly StatusRow[] = [
+    ['domain', 'system'],
+    ['account', state.account ?? 'unknown'],
+    ['health', health],
+  ];
+  return conflict === undefined ? rows : [...rows, ['conflict', conflict]];
 }
 
 // The `conflict` row's text when the login-session agent is installed beside the daemon, or

@@ -6,7 +6,7 @@ import { probeHealth } from '@handspike/service/health-probe.js';
 import { agentStateFolder, defaultStateFolder } from '@handspike/service/state-folder.js';
 import { EX_CONFIG, EX_USAGE, FatalError } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
-import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
+import type { ServiceSettings, StatusContext } from '@loomcli/plugins/service';
 
 import { readPlist } from './launch-daemon/plist.js';
 import {
@@ -270,37 +270,41 @@ export function serviceEnvironment(host: Host): Record<string, string> {
 }
 
 /**
- * The rows `service status` adds under a Loom unit:
+ * The members `service status` adds for a Loom unit, which its text shows as rows:
  *
  * - `health`: the running Agent's health, asked at the `HANDSPIKE_AGENT_LISTEN` the installed unit
- *   at `state.unit` sets, never at the status caller's environment, and `unknown` with the reason
+ *   at `result.unit` sets, never at the status caller's environment, and `unknown` with the reason
  *   when the unit cannot be read. It says
  *   so when a program other than the Agent answers there. It asks with `probeHealth` of
  *   `@handspike/service/health-probe.js`, naming the program it expects and the address to ask.
- * - `lingering`: on Linux, `on` or `off` from `loginctl show-user <uid> --property=Linger`, or
- *   `unknown` when it does not answer.
+ * - `lingering`: on Linux, `on` or `off` from the session Loom read, or `unknown` when logind did
+ *   not say.
  */
 export async function probeService({
   host,
+  result,
   signal,
-  state,
-}: Pick<ProbeContext, 'host' | 'signal' | 'state'>): Promise<readonly ServiceDetail[]> {
+}: Pick<StatusContext, 'host' | 'result' | 'signal'>): Promise<{
+  readonly health: string;
+  readonly lingering?: 'off' | 'on' | 'unknown';
+}> {
   const health = await probeUnitHealth({
     kind: unitKindOf(host.platform),
     signal,
-    unit: state.unit,
+    unit: result.unit,
   });
   if (host.platform !== 'linux') {
-    return health;
+    return { health };
   }
-  const linger =
-    host.uid === undefined ? undefined : await readLinger(host, String(host.uid), signal);
-  const lingering = linger === undefined ? 'unknown' : lingerRows[linger];
-  return [...health, { name: 'lingering', value: lingering }];
+  const lingers = result.session?.lingering;
+  if (lingers === undefined) {
+    return { health, lingering: 'unknown' };
+  }
+  return { health, lingering: lingers ? 'on' : 'off' };
 }
 
 /**
- * The `health` row for an installed unit: the Agent's health asked at the `HANDSPIKE_AGENT_LISTEN`
+ * The `health` text for an installed unit: the Agent's health asked at the `HANDSPIKE_AGENT_LISTEN`
  * the unit file sets, or `unknown` with the reason when the file cannot be read or sets none.
  */
 export async function probeUnitHealth({
@@ -312,7 +316,7 @@ export async function probeUnitHealth({
   readonly signal: AbortSignal;
   /** The unit file's path. */
   readonly unit: string;
-}): Promise<readonly ServiceDetail[]> {
+}): Promise<string> {
   let text: string | undefined;
   try {
     text = await readFile(unit, 'utf8');
@@ -321,28 +325,17 @@ export async function probeUnitHealth({
   }
   const variables = text === undefined ? undefined : installedUnitVariables(text, kind);
   if (variables === undefined) {
-    return [
-      {
-        name: 'health',
-        value: `unknown: ${unit} cannot be read, or does not set HANDSPIKE_AGENT_LISTEN and HANDSPIKE_AGENT_STATE`,
-      },
-    ];
+    return `unknown: ${unit} cannot be read, or does not set HANDSPIKE_AGENT_LISTEN and HANDSPIKE_AGENT_STATE`;
   }
   return probeHealth({ listen: variables.HANDSPIKE_AGENT_LISTEN, program: 'agent', signal });
 }
-
-const lingerRows = { no: 'off', yes: 'on' } as const;
 
 /** How long a `loginctl` call may take before it counts as no answer. */
 const loginctlLimitMs = 5000;
 
 // What `loginctl show-user <user> --property=Linger` says, or `undefined` when it does not answer.
-async function readLinger(
-  host: Host,
-  user: string,
-  signal?: AbortSignal,
-): Promise<'no' | 'yes' | undefined> {
-  const exit = await loginctl(host, ['show-user', user, '--property=Linger'], signal);
+async function readLinger(host: Host, user: string): Promise<'no' | 'yes' | undefined> {
+  const exit = await loginctl(host, ['show-user', user, '--property=Linger']);
   if (exit.kind !== 'exited' || exit.code !== 0) {
     return undefined;
   }
@@ -350,23 +343,23 @@ async function readLinger(
   return linger === 'yes' || linger === 'no' ? linger : undefined;
 }
 
-function loginctl(host: Host, args: readonly string[], signal?: AbortSignal) {
-  const limit = AbortSignal.timeout(loginctlLimitMs);
-  return host.spawn('loginctl', args, {
-    signal: signal === undefined ? limit : AbortSignal.any([signal, limit]),
-    stderr: 'ignore',
-  }).exited;
+function loginctl(host: Host, args: readonly string[]) {
+  const signal = AbortSignal.timeout(loginctlLimitMs);
+  return host.spawn('loginctl', args, { signal, stderr: 'ignore' }).exited;
 }
 
 /**
  * After Loom's `service install` succeeds on Linux: reads `loginctl show-user <user>
- * --property=Linger`, and when lingering is off runs `loginctl enable-linger <user>`. When that
- * fails, the install still succeeds, and a warning says the Agent stops when the account logs out
+ * --property=Linger`, and when lingering is off runs `loginctl enable-linger <user>` and says so,
+ * since Loom's result, printed before, notes that it was off. When that fails, the install still succeeds, and a warning says the Agent stops when the account logs out
  * and names `sudo loginctl enable-linger <user>` as the fix.
  */
 export async function ensureLingering(
   host: Host,
-  warn: (message: string) => Promise<void>,
+  out: {
+    readonly info: (message: string) => Promise<void>;
+    readonly warn: (message: string) => Promise<void>;
+  },
 ): Promise<void> {
   const user = host.uid === undefined ? (host.env.USER ?? '') : String(host.uid);
   if ((await readLinger(host, user)) === 'yes') {
@@ -374,9 +367,12 @@ export async function ensureLingering(
   }
   const exit = await loginctl(host, ['enable-linger', user]);
   if (exit.kind === 'exited' && exit.code === 0) {
+    await out.info(
+      `Turned lingering on for user ${user}, so the Agent keeps running when the account logs out.`,
+    );
     return;
   }
-  await warn(
+  await out.warn(
     `Lingering is off for user ${user} and could not be turned on, so the Agent stops when the account logs out. Run sudo loginctl enable-linger ${user} to keep it running.`,
   );
 }
@@ -386,6 +382,6 @@ export const agentService: ServiceSettings = {
   environment: serviceEnvironment,
   label: serviceLabel,
   output: serviceOutput,
-  probe: probeService,
   run: ['serve'],
+  status: probeService,
 };
