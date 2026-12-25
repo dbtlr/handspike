@@ -103,6 +103,8 @@ test.each([
   ],
   ['a date', 'a: !!timestamp 2026-01-31\n', '!!timestamp'],
   ['a merge key as a value', 'a: !!merge x\n', '!!merge'],
+  ['a list of pairs', 'a: !!pairs [k: 1]\n', '!!pairs'],
+  ['a list of pairs that hides a set', 'a: !!pairs\n- !!set {x}\n', '!!pairs'],
 ])('refuses %s, naming the tag', (_, text, tag) => {
   expect(() => parseFleetYaml(text)).toThrow(`the tag ${tag}`);
 });
@@ -110,7 +112,7 @@ test.each([
 test('tags whose values the layers can merge keep them, and a plain date is text', () => {
   expect(
     parseFleetYaml(
-      "s: !!str 1\nn: !!int 3\nf: !!float 1.5\nb: !!bool true\nz: !!null ''\nm: !!map {k: !!seq [1]}\np: !!pairs [k: 1]\nd: 2026-01-31\n",
+      "s: !!str 1\nn: !!int 3\nf: !!float 1.5\nb: !!bool true\nz: !!null ''\nm: !!map {k: !!seq [1]}\nd: 2026-01-31\n",
     ),
   ).toEqual({
     s: '1',
@@ -119,7 +121,6 @@ test('tags whose values the layers can merge keep them, and a plain date is text
     b: true,
     z: null,
     m: { k: [1] },
-    p: [{ k: 1 }],
     d: '2026-01-31',
   });
 });
@@ -127,6 +128,8 @@ test('tags whose values the layers can merge keep them, and a plain date is text
 test('refuses YAML 1.1, which reads the same text as other values, and takes YAML 1.2', () => {
   expect(() => parseFleetYaml('# shared\n%YAML 1.1\n---\nd: 2026-01-31\n')).toThrow('%YAML 1.1');
   expect(parseFleetYaml('%YAML 1.2\n---\nd: 2026-01-31\n')).toEqual({ d: '2026-01-31' });
+  // Without the line `<<` is an ordinary key, so the message says what to do about it.
+  expect(() => parseFleetYaml('%YAML 1.1\n---\nb: &b {k: 1}\nu: {<<: *b}\n')).toThrow('<<');
 });
 
 test('an empty name may be tagged as text and as nothing else', () => {

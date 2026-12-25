@@ -49,8 +49,10 @@ export function isRepo(dir: string): boolean {
 const yamlTag = 'tag:yaml.org,2002:';
 
 /**
- * The tags whose values are neither a map, a list nor a scalar that JSON has, so the layers would
- * merge them into an empty or a different value, each with what to write in its place.
+ * The tags that can lose a value, each with what to write in its place. The values of most are
+ * neither a map, a list nor a scalar that JSON has, so the layers would merge them into an empty or
+ * a different value. The YAML reader drops the tag of an entry directly in `!!pairs`, so nothing
+ * could tell that such an entry had one of the others.
  */
 const lossyTags = new Map([
   ['omap', 'Write an ordinary map'],
@@ -58,6 +60,7 @@ const lossyTags = new Map([
   ['binary', 'Write quoted text'],
   ['timestamp', 'Write quoted text'],
   ['merge', 'Remove the tag'],
+  ['pairs', 'Remove the tag'],
 ]);
 
 // Keys stay the text the file holds. Read as numbers, `01` and `'1'` would be one name, and the
@@ -71,10 +74,11 @@ export function parseFleetYaml(text: string): unknown {
       `${problem.message}${problem.code === 'TAG_RESOLVE_FAILED' ? ' Quote list items that start with !.' : ''}`,
     );
   }
-  // The same text has other values in YAML 1.1: a plain date is no text there, and `yes` is `true`.
+  // The same text has other values in YAML 1.1: a plain date is no text there, `yes` is `true`, and
+  // `<<` merges a map.
   if (document.directives?.yaml.version === '1.1') {
     throw new Error(
-      'the line %YAML 1.1 is refused, because YAML 1.1 reads values such as dates and yes differently. Remove the line, then check those values.',
+      'the line %YAML 1.1 is refused, because YAML 1.1 reads values such as dates and yes differently and merges the map that a << key names. Remove the line, write out the entries each << key merged, then check the other values.',
     );
   }
   // `stringKeys` refuses a tag on any other key, but the YAML reader does not check an empty one.
@@ -84,7 +88,7 @@ export function parseFleetYaml(text: string): unknown {
       const instead = position === 'key' ? undefined : lossyTags.get(name ?? '');
       if (instead !== undefined) {
         throw new Error(
-          `the tag !!${name} is refused, because its value would be lost. ${instead}.`,
+          `the tag !!${name} is refused, because its value could be lost. ${instead}.`,
         );
       }
     },
