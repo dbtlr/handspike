@@ -354,11 +354,6 @@ const aptRow = z.object({
   outdated: z.boolean().optional(),
   /** `apt-mark hold` keeps the package as it is. */
   held: z.boolean(),
-  /**
-   * dpkg's state for a package that is not fully installed, such as `half-configured`. Such a
-   * package meets no declaration. Absent when it is installed, and from an Agent that does not say.
-   */
-  unfinished: z.string().min(1).optional(),
   candidate: z.string().optional(),
   update: packageUpdate.optional(),
   declared: z.boolean(),
@@ -366,15 +361,29 @@ const aptRow = z.object({
 });
 
 /**
+ * One package dpkg lists in a state between installed and removed, such as `half-configured`. It
+ * meets no declaration, and any apt command first tries to finish it.
+ */
+const aptUnfinished = z.object({
+  name: z.string().min(1),
+  architecture: z.string().min(1),
+  version: z.string(),
+  state: z.string().min(1),
+});
+export type AptUnfinished = z.infer<typeof aptUnfinished>;
+
+/**
  * What the Hub reports of apt: whether its tools are in `/usr/bin`, when its package index was
- * last refreshed (null when the Node has none), whether dpkg reports an interrupted run, and the
- * installed packages.
+ * last refreshed (null when the Node has none), whether dpkg reports an interrupted run, the
+ * installed packages, and every package dpkg has not finished installing, whatever the inventory
+ * leaves out. An Agent from before that check leaves `unfinished` out.
  */
 const aptState = z.object({
   installed: z.boolean(),
   refreshedAt: z.string().nullable(),
   interrupted: z.boolean(),
   rows: z.array(aptRow),
+  unfinished: z.array(aptUnfinished).optional(),
 });
 
 /**

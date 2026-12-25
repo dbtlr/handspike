@@ -412,15 +412,23 @@ interrupted, Handspike holds every apt change and tells the operator to run
 `sudo dpkg --configure -a`.
 
 A package counts as installed only when dpkg lists it as fully installed. One
-that dpkg unpacked but did not finish configuring does not meet a declaration,
-whatever its version, even when dpkg reports no interrupted run. Handspike
-holds an item that declares it present, names dpkg's state for it, and starts
-no drift check. A scheduled upgrade of it is held too. Run
-`sudo dpkg --configure -a` on the Node, then plan again. That command does not
-repair a package that dpkg lists as `half-installed`, so for that state
-Handspike tells you to run `sudo apt-get install --reinstall <name>` instead.
-A `state: absent` item for an unfinished package still removes it. An Agent
-from before this check reports an unfinished package as installed.
+that dpkg unpacked but did not finish configuring meets no declaration,
+whatever its version, even when dpkg reports no interrupted run. Any apt
+command, a removal included, makes apt finish such a package first, and fails
+when it cannot. That happens to a held package and to one that waits for a
+rollout stage too. So while dpkg lists any package as unfinished, declared or
+not, Handspike holds every apt change on the Node, scheduled upgrades included.
+It names the package, dpkg's state for it and the repair:
+
+| dpkg's state | Repair on the Node |
+| --- | --- |
+| `half-installed` | Run `sudo apt-get install --reinstall <name>=<version>` with the version that dpkg lists. Without the version, apt can install a newer one than you declare. When apt has no archive of that version, make one available, or name an offered version that the declaration allows. |
+| Any other, such as `unpacked` or `half-configured` | Run `sudo dpkg --configure -a`. |
+
+Then plan again. One change can still run: a `state: absent` item removes the
+unfinished package itself, when it is the only one and is not `half-installed`.
+dpkg refuses to remove a `half-installed` package until it is reinstalled. An
+Agent from before this check reports an unfinished package as installed.
 
 #### The package index
 
@@ -446,14 +454,15 @@ apt change runs `apt-get` through sudo. That is a fact about the tool, not a
 policy. A plan can also contain an apt item that changes no package, such as one
 that takes an installed package under management or stops checking one. That
 work runs no `apt-get`, so it waits for no authorization. If the package is
-gone by the time the work runs, the Agent tries to install it, and the item
-fails as needing sudo unless the Node's rules allow that. Choose when the Hub
+gone by the time the work runs, or the index offers a newer version that the
+declaration allows, the Agent tries to install it, and the item fails as
+needing sudo unless the Node's rules allow that. Choose when the Hub
 needs an operator's authorization for apt changes with `apt.elevation` in `packages.yaml`. A narrower scope replaces
 the value, as for `inventory`.
 
 | `apt.elevation` | What the Hub does |
 | --- | --- |
-| `sudo` (default) | Treats every apt change as a declared need for sudo: holds it until an operator [authorizes one apply](fleet-configuration.md#authorize-one-apply), and marks it attended. On a Node with [full passwordless sudo](fleet-configuration.md#use-full-passwordless-sudo), sends it with ordinary work. |
+| `sudo` (default) | Treats every apt change that the plan expects as a declared need for sudo: holds it until an operator [authorizes one apply](fleet-configuration.md#authorize-one-apply), and marks it attended. On a Node with [full passwordless sudo](fleet-configuration.md#use-full-passwordless-sudo), sends it with ordinary work. |
 | `user` | Treats the Node's sudo rules as granting `apt-get` to the managed account without a password, so the need for authorization is unknown. Sends apt changes with ordinary work. A change that asks the password helper for a password fails as needing sudo, and from then on the Hub holds it as a [discovered need](fleet-configuration.md#authorize-one-apply) until an apply completes it: an authorized one, or one an operator starts once the Node has full passwordless sudo. |
 
 Choose `user` for a Node whose rules let the managed account run `apt-get`
@@ -504,8 +513,9 @@ checks run online. Failed update lookups preserve the installed inventory
 and leave availability unknown.
 
 apt's installed list comes from `dpkg-query` and holds every installed
-package, each with its architecture. It also holds each package that dpkg has
-not finished installing, with dpkg's state for it, such as `half-configured`. A package that `apt-mark` lists as
+package, each with its architecture. The Agent also reports each package that
+dpkg has not finished installing, with dpkg's state for it. It reports those
+for the whole Node, also under `inventory: false`. A package that `apt-mark` lists as
 manually installed is a direct request, and one it lists as automatically
 installed is a dependency. A Debian install marks many base-system packages
 as manual, so expect a long undeclared list on a fresh Node. A package has an
@@ -528,8 +538,9 @@ is needed.
 
 A mise item drifts when its entry leaves `handspike.toml`, another file
 overrides it, the entry stops resolving locally or the active release no
-longer meets the declaration. An apt item drifts when the package disappears
-or its installed version violates the range or pin. A newer release in the
+longer meets the declaration. An apt item drifts when the package disappears,
+when dpkg no longer lists it as fully installed, or when its installed version
+violates the range or pin. A newer release in the
 index alone causes no drift. Removing a package retires its check, so a later
 reinstall is not drift. The next plan still compares a `state: absent`
 declaration with what is installed.
