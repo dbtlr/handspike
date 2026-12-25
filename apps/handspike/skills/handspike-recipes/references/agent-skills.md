@@ -163,7 +163,7 @@ Deleting a use leaves its links, and the harness goes on loading the skill. So d
 "~/.claude/skills/review": {state: absent}
 ```
 
-To remove a repository, withdraw all of its skills that way and set `state: absent` on its use. That deletes the checkout with everything in it.
+To remove a repository, set `state: absent` on its use, and withdraw all of its skills that way in the same edit or before. The plan refuses to remove a checkout that a link still waits for. The removal deletes the checkout with everything in it.
 
 ## Write instructions files
 

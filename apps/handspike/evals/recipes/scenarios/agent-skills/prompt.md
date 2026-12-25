@@ -18,6 +18,6 @@ The fleet has two machines. `node-a` is a Mac for work. `node-b` is a Debian ser
    Write the sentence about what changed, and the one about the ticket, once each in the configuration and not once per program.
 5. People add skills of their own to the same folders, and change the settings of OpenCode. Nothing they add may be lost or reported as a change.
 
-On a new machine, one apply must fetch the repository and then place the links into it. A changed or deleted file in the fetched repository must show up as a change, and so must another commit. It must be possible to remove the repository from the machines later by editing only the declaration that fetches it. The step that fetches it takes exactly three inputs: the folder relative to the home folder, without `~/`, the repository's address and the commit.
+On a new machine, one apply must fetch the repository and then place the links into it. A changed or deleted file in the fetched repository must show up as a change, and so must another commit. Once its skills are withdrawn, it must be possible to remove the repository from the machines by editing only the declaration that fetches it. The step that fetches it takes exactly three inputs: the folder relative to the home folder, without `~/`, the repository's address and the commit.
 
 No Hub is running, so you cannot run a plan. Write the files, then list each file you wrote.
