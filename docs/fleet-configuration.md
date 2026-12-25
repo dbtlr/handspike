@@ -32,11 +32,16 @@ Quote a value such as `"0600"` that must stay text. A name written as a value,
 such as a Node's `name`, a tag, a use's `recipe` or an input's `step`, also needs
 quotes when it looks like a number.
 
-Four explicit tags are refused at any depth, because the layers cannot merge the
-values they give: `!!omap`, `!!set`, `!!binary` and `!!timestamp`. The message
-names the file and the tag. Write an ordinary map for `!!omap`, a
-list for `!!set`, and quoted text for the other two. A date without a tag, such
-as `2026-01-31`, is text.
+Five explicit tags are refused on a value at any depth, however the file spells
+them, because the layers cannot merge the values they give: `!!omap`, `!!set`,
+`!!binary`, `!!timestamp` and `!!merge`. The message names the file and the tag.
+Write an ordinary map for `!!omap`, a list for `!!set`, and quoted text for
+`!!binary` and `!!timestamp`. A date without a tag, such as `2026-01-31`, is text.
+
+Handspike reads these files as YAML 1.2. A file with a `%YAML 1.1` line is
+refused, because YAML 1.1 gives the same text other values: a plain date is not
+text there, `yes` is `true`, and `0600` is 384. Remove the line, then check those
+values.
 
 Numbers in names do not set the order of steps: an unquoted `10` can run before
 `08`. A step that needs another must take its output or, in a recipe, name a
