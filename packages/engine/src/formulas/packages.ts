@@ -9,6 +9,7 @@ import {
   canonicalAptName,
   describeUnfinished,
   matchesApt,
+  removalRefusal,
   unfinishedInTheWay,
   unfinishedPackages,
 } from '../packages/apt.js';
@@ -570,18 +571,22 @@ async function applyApt(ctx: FormulaContext, item: AptOperation, found: AptFound
     if (blocked.length > 0) {
       return { ok: false, detail: describeUnfinished(blocked) };
     }
-    const others = await aptAdapter.removes(ctx.executor, item.name, apt.native);
-    if (others === null) {
+    const removal = await aptAdapter.removes(ctx.executor, item.name, apt.native);
+    if (removal === null) {
       return {
         ok: false,
         detail: `apt-get -s remove ${item.name} refused the removal, so nothing was removed`,
       };
     }
-    if (others.length > 0) {
+    if (removal.others.length > 0) {
       return {
         ok: false,
-        detail: `apt would also remove ${others.join(', ')}, so nothing was removed`,
+        detail: `apt would also remove ${removal.others.join(', ')}, so nothing was removed`,
       };
+    }
+    const refused = removalRefusal(item.aptPeers ?? [], removal.moves, apt.native);
+    if (refused !== undefined) {
+      return { ok: false, detail: `apt cannot remove ${item.name}: it would also ${refused}` };
     }
     return aptAdapter.remove(ctx.executor, item.name);
   }

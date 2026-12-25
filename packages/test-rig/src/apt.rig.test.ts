@@ -1149,6 +1149,7 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
       true,
     );
     say(`unfinished hold: ${JSON.stringify(heldOf(planned, 'hello'))}`);
+    expect(JSON.stringify(heldOf(planned, 'hello')?.reason)).toContain('sudo dpkg --configure -a');
     expect(planned.run).toEqual([]);
     expect((await apply(true)).code).toBe(heldExit);
     expect(await dpkg('hello')).toMatch(/^ii /u);

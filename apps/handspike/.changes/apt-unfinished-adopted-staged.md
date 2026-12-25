@@ -1,3 +1,3 @@
 - Hold every apt change on a Node while dpkg lists any package as unfinished, such as `half-configured`. The plan and `handspike state` name the package and the command that repairs it. Such a package no longer counts as installed.
 - Take an installed apt package under management without waiting for sudo, because nothing on the Node changes.
-- Refuse an apt install or upgrade that would move a declared package before its rollout stage releases it. This covers packages declared with a range, with `latest`, with no version, or as absent.
+- Refuse an apt install, upgrade or removal that would install or move a declared package before its rollout stage releases it. This covers packages declared with a range, with `latest`, with no version, or as absent.

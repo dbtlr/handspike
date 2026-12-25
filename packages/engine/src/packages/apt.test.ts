@@ -21,16 +21,16 @@ import { aptItem } from './schema.js';
 // packages: armhf added as a foreign architecture, openssl held, iperf3 removed with its
 // configuration files kept, and sl held without ever being installed.
 const dpkgList = [
-  'adduser\tall\t3.152\tinstall\tinstalled',
-  'curl\tarm64\t8.14.1-2+deb13u7\tinstall\tinstalled',
-  'dpkg\tarm64\t1.22.22\tinstall\tinstalled',
-  'iperf3\tarm64\t3.18-2+deb13u2\tdeinstall\tconfig-files',
-  'libc6\tarm64\t2.41-12+deb13u6\tinstall\tinstalled',
-  'libc6\tarmhf\t2.41-12+deb13u6\tinstall\tinstalled',
-  'libzstd1\tarm64\t1.5.7+dfsg-1+deb13u1\tinstall\tinstalled',
-  'libzstd1\tarmhf\t1.5.7+dfsg-1+deb13u1\tinstall\tinstalled',
-  'openssl\tarm64\t3.5.7-1~deb13u3\thold\tinstalled',
-  'sl\tarm64\t\thold\tnot-installed',
+  'adduser\tall\t3.152\tinstall\tok\tinstalled',
+  'curl\tarm64\t8.14.1-2+deb13u7\tinstall\tok\tinstalled',
+  'dpkg\tarm64\t1.22.22\tinstall\tok\tinstalled',
+  'iperf3\tarm64\t3.18-2+deb13u2\tdeinstall\tok\tconfig-files',
+  'libc6\tarm64\t2.41-12+deb13u6\tinstall\tok\tinstalled',
+  'libc6\tarmhf\t2.41-12+deb13u6\tinstall\tok\tinstalled',
+  'libzstd1\tarm64\t1.5.7+dfsg-1+deb13u1\tinstall\tok\tinstalled',
+  'libzstd1\tarmhf\t1.5.7+dfsg-1+deb13u1\tinstall\tok\tinstalled',
+  'openssl\tarm64\t3.5.7-1~deb13u3\thold\tok\tinstalled',
+  'sl\tarm64\t\thold\tok\tnot-installed',
   '',
 ].join('\n');
 
@@ -105,7 +105,7 @@ test('dpkg-query lists present packages by the names apt prints, with the native
     { name: 'sl', architecture: 'arm64' },
   ]);
   expect(() => parseDpkgList('curl arm64 8.14.1\n')).toThrow('shape');
-  expect(() => parseDpkgList('curl\tarm64\t1\tinstall\tinstalled\n')).toThrow('architecture');
+  expect(() => parseDpkgList('curl\tarm64\t1\tinstall\tok\tinstalled\n')).toThrow('architecture');
 });
 
 test('apt-mark names a foreign package with its architecture and a native one without', () => {
@@ -260,27 +260,49 @@ test.each([
   },
 );
 
-test('an unfinished package is named with the repair that works for its state', () => {
-  const of = (name: string, state: string, version = '1:2.0-1') => ({
+test('dpkg’s error flag, not the state, says that a package must be unpacked again', async () => {
+  const m = machine();
+  m.install('failed-unpack', '1', { reinstall: true, status: 'half-installed' });
+  m.install('failed-removal', '1', { status: 'half-installed', want: 'deinstall' });
+  expect((await readApt(m.executor)).unfinished).toEqual([
+    {
+      name: 'failed-unpack',
+      architecture: 'arm64',
+      version: '1',
+      state: 'half-installed',
+      reinstall: true,
+    },
+    { name: 'failed-removal', architecture: 'arm64', version: '1', state: 'half-installed' },
+  ]);
+});
+
+test('an unfinished package is named with the repair that works for it', () => {
+  const of = (name: string, state: string, reinstall?: true) => ({
     name,
     architecture: 'arm64',
     state,
-    version,
+    version: '1:2.0-1',
+    ...(reinstall && { reinstall }),
   });
+  const held = 'so Handspike holds every apt change;';
   expect(describeUnfinished([of('jq', 'half-configured')])).toBe(
-    'dpkg has not finished installing jq 1:2.0-1 (half-configured), so Handspike holds every apt change; run sudo dpkg --configure -a on the Node, then plan again',
+    `dpkg has not finished installing jq 1:2.0-1 (half-configured), ${held} run sudo dpkg --configure -a on the Node, then plan again`,
+  );
+  expect(describeUnfinished([of('jq', 'half-installed', true)])).toBe(
+    `dpkg has not finished installing jq 1:2.0-1 (half-installed), ${held} run sudo apt-get install --reinstall jq=1:2.0-1 on the Node, then plan again`,
   );
   expect(describeUnfinished([of('jq', 'half-installed')])).toBe(
-    'dpkg has not finished installing jq 1:2.0-1 (half-installed), so Handspike holds every apt change; run sudo apt-get install --reinstall jq=1:2.0-1 on the Node, then plan again',
+    `dpkg has not finished removing jq 1:2.0-1 (half-installed), ${held} fix what made its removal fail, run sudo apt-get remove jq on the Node, then plan again`,
   );
   expect(
     describeUnfinished([
       of('jq', 'unpacked'),
-      of('libc6:armhf', 'half-installed'),
-      ...['a1', 'a2', 'a3', 'a4', 'a5'].map((name) => of(name, 'unpacked')),
+      of('libc6:armhf', 'half-installed', true),
+      of('tree', 'half-installed'),
+      ...['a1', 'a2', 'a3', 'a4'].map((name) => of(name, 'unpacked')),
     ]),
   ).toBe(
-    'dpkg has not finished installing jq 1:2.0-1 (unpacked), libc6:armhf 1:2.0-1 (half-installed), a1 1:2.0-1 (unpacked), a2 1:2.0-1 (unpacked), a3 1:2.0-1 (unpacked) and 2 more, so Handspike holds every apt change; run sudo apt-get install --reinstall libc6:armhf=1:2.0-1 and then sudo dpkg --configure -a on the Node, then plan again',
+    `dpkg has not finished installing jq 1:2.0-1 (unpacked), libc6:armhf 1:2.0-1 (half-installed), a1 1:2.0-1 (unpacked), a2 1:2.0-1 (unpacked), a3 1:2.0-1 (unpacked) and 1 more, or removing tree 1:2.0-1 (half-installed), ${held} run sudo apt-get install --reinstall libc6:armhf=1:2.0-1, fix what made the removal of tree fail, run sudo apt-get remove tree, run sudo dpkg --configure -a on the Node, then plan again`,
   );
 });
 
@@ -296,8 +318,10 @@ test('a simulated removal names the other packages apt would remove, or null whe
   m.install('curl', '8.14.1-2+deb13u7');
   m.install('libcurl4t64', '8.14.1-2+deb13u7', { mark: 'auto' });
   m.state.dependents.set('libcurl4t64', ['curl']);
-  expect(await aptAdapter.removes(m.executor, 'libcurl4t64', 'arm64')).toEqual(['curl']);
-  expect(await aptAdapter.removes(m.executor, 'curl', 'arm64')).toEqual([]);
+  expect(await aptAdapter.removes(m.executor, 'libcurl4t64', 'arm64')).toMatchObject({
+    others: ['curl'],
+  });
+  expect(await aptAdapter.removes(m.executor, 'curl', 'arm64')).toEqual({ others: [], moves: [] });
   m.state.protectedPackages.add('curl');
   expect(await aptAdapter.removes(m.executor, 'curl', 'arm64')).toBeNull();
   expect(m.state.runs.filter((run) => run.startsWith('apt-get'))).toEqual([

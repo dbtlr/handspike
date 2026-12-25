@@ -449,11 +449,12 @@ test('an interrupted dpkg holds every apt change', async () => {
   ]);
 });
 
-const unfinished = (name: string, state: string) => ({
+const unfinished = (name: string, state: string, reinstall?: true) => ({
   name,
   architecture: 'arm64',
   state,
   version: '1.0-1',
+  ...(reinstall && { reinstall }),
 });
 
 test('one unfinished package, declared or not, holds every apt change and names its repair', async () => {
@@ -488,7 +489,7 @@ test('an unfinished package meets no declaration, even one the Agent already che
   expect((await plan('debian', [curl], observed))[0]?.hold).toContain('curl 1.0-1');
 });
 
-test('an absence may remove the one unfinished package unless it is half-installed', async () => {
+test('an absence may remove the one unfinished package unless dpkg wants it unpacked again', async () => {
   const gone = deb({ name: 'curl', state: 'absent' });
   const holdWith = async (...packages: ReturnType<typeof unfinished>[]) =>
     (
@@ -503,7 +504,10 @@ test('an absence may remove the one unfinished package unless it is half-install
       )
     )[0]?.hold;
   expect(await holdWith(unfinished('curl', 'unpacked'))).toBeUndefined();
-  expect(await holdWith(unfinished('curl', 'half-installed'))).toContain('--reinstall curl=1.0-1');
+  expect(await holdWith(unfinished('curl', 'half-installed'))).toBeUndefined();
+  expect(await holdWith(unfinished('curl', 'half-installed', true))).toContain(
+    '--reinstall curl=1.0-1',
+  );
   expect(await holdWith(unfinished('curl', 'unpacked'), unfinished('other', 'unpacked'))).toContain(
     'other 1.0-1',
   );

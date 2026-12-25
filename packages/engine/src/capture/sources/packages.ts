@@ -141,7 +141,7 @@ async function aptPart(ctx: CaptureContext, scope: PackageScope) {
     if (item.state === 'absent' && row !== undefined && native !== null) {
       removals.push({
         name: item.name,
-        others: await aptAdapter.removes(ctx.executor, item.name, native),
+        others: (await aptAdapter.removes(ctx.executor, item.name, native))?.others ?? null,
       });
     }
   }

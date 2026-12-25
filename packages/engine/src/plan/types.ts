@@ -44,8 +44,8 @@ export type Change = {
    */
   checkOnly?: true;
   /**
-   * Set when the Node already has the package `op` declares, so apply is expected only to record it
-   * and to run no command that changes a package.
+   * Set when the Node already matches what `op` declares of a package, present or absent, so apply
+   * is expected only to update its record and to run no command that changes a package.
    */
   recordsOnly?: true;
   /** A settled script included only to supply fresh outputs or renew one-run evidence. */

@@ -357,8 +357,9 @@ the connection afterward, moves it. Apply that one first.
 
 A package waits for a rollout stage while a stage lists it and has not released
 the declaration as the folder now has it. That holds whatever version it
-declares, and also when the package itself needs no change. Run the procedure
-first. Once the stage has released the declaration, the other rows apply.
+declares, and also when the package itself needs no change. A removal is refused
+too when apt would install or move the waiting package in its course, as when
+another package can depend on either of the two. Run the procedure first. Once the stage has released the declaration, the other rows apply.
 
 An undeclared dependency can therefore move to any version that apt selects.
 To limit it, declare it with a range or a pin.
@@ -420,15 +421,15 @@ rollout stage too. So while dpkg lists any package as unfinished, declared or
 not, Handspike holds every apt change on the Node, scheduled upgrades included.
 It names the package, dpkg's state for it and the repair:
 
-| dpkg's state | Repair on the Node |
+| What dpkg lists | Repair on the Node |
 | --- | --- |
-| `half-installed` | Run `sudo apt-get install --reinstall <name>=<version>` with the version that dpkg lists. Without the version, apt can install a newer one than you declare. When apt has no archive of that version, make one available, or name an offered version that the declaration allows. |
-| Any other, such as `unpacked` or `half-configured` | Run `sudo dpkg --configure -a`. |
+| A package it marks `reinstreq`, as after a failed unpack | Run `sudo apt-get install --reinstall <name>=<version>` with the version that dpkg lists. Without the version, apt can install a newer one than you declare. When apt has no archive of that version, make one available, or name an offered version that the declaration allows. |
+| `half-installed` without that mark, as after a failed removal | Fix what made its removal script fail, then run `sudo apt-get remove <name>`. |
+| Any other state, such as `unpacked` or `half-configured` | Run `sudo dpkg --configure -a`. |
 
 Then plan again. One change can still run: a `state: absent` item removes the
-unfinished package itself, when it is the only one and is not `half-installed`.
-dpkg refuses to remove a `half-installed` package until it is reinstalled. An
-Agent from before this check reports an unfinished package as installed.
+unfinished package itself, when it is the only one and has no `reinstreq` mark.
+dpkg refuses to remove a marked package until it is reinstalled. An Agent from before this check reports an unfinished package as installed.
 
 #### The package index
 
@@ -453,10 +454,13 @@ nothing outdated.
 apt change runs `apt-get` through sudo. That is a fact about the tool, not a
 policy. A plan can also contain an apt item that changes no package, such as one
 that takes an installed package under management or stops checking one. That
-work runs no `apt-get`, so it waits for no authorization. If the package is
+work runs no `apt-get`, so it declares no need for sudo. A
+[network change](network-recovery.md) still waits for its reviewed digest, and a
+listed package for its stage. If the package is
 gone by the time the work runs, or the index offers a newer version that the
 declaration allows, the Agent tries to install it, and the item fails as
-needing sudo unless the Node's rules allow that. Choose when the Hub
+needing sudo unless the Node's rules allow that. In the same way the Agent tries
+to remove a package declared absent that is back by then. Choose when the Hub
 needs an operator's authorization for apt changes with `apt.elevation` in `packages.yaml`. A narrower scope replaces
 the value, as for `inventory`.
 
@@ -515,7 +519,8 @@ and leave availability unknown.
 apt's installed list comes from `dpkg-query` and holds every installed
 package, each with its architecture. The Agent also reports each package that
 dpkg has not finished installing, with dpkg's state for it. It reports those
-for the whole Node, also under `inventory: false`. A package that `apt-mark` lists as
+for the whole Node, also under `inventory: false`, when the Node declares an apt
+item. A package that `apt-mark` lists as
 manually installed is a direct request, and one it lists as automatically
 installed is a dependency. A Debian install marks many base-system packages
 as manual, so expect a long undeclared list on a fresh Node. A package has an

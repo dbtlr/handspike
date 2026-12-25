@@ -1080,10 +1080,10 @@ test('an unfinished package meets no declaration, and fails every apt change by 
   expect(m.changesSince()).toEqual([]);
 });
 
-test('an absence removes the one unfinished package, but never a half-installed one or beside another', async () => {
+test('an absence removes the one unfinished package, but never one dpkg wants unpacked again or beside another', async () => {
   const m = aptMachine();
   const gone = deb({ name: 'broken', state: 'absent' });
-  m.install('broken', '1.0-1', { status: 'half-installed' });
+  m.install('broken', '1.0-1', { reinstall: true, status: 'half-installed' });
   expect(await m.run(gone)).toMatchObject({
     status: 'failed',
     detail: expect.stringContaining('sudo apt-get install --reinstall broken=1.0-1'),
@@ -1095,6 +1095,29 @@ test('an absence removes the one unfinished package, but never a half-installed 
   m.install('other', '2');
   expect(await m.run(gone)).toMatchObject({ status: 'completed' });
   expect(m.changesSince()).toEqual(['apt-get remove broken']);
+});
+
+test('a removal that failed is tried again', async () => {
+  const m = aptMachine();
+  m.install('broken', '1.0-1', { status: 'half-installed', want: 'deinstall' });
+  expect(await m.run(deb({ name: 'broken', state: 'absent' }))).toMatchObject({
+    status: 'completed',
+  });
+  expect(m.changesSince()).toEqual(['apt-get remove broken']);
+});
+
+test('a removal is refused when apt would install or move a package that may not change', async () => {
+  const m = aptMachine();
+  m.install('mta-a', '1.0');
+  m.state.index.set('mta-b', '1.0');
+  m.state.replacements.set('mta-a', 'mta-b');
+  const gone = deb({ name: 'mta-a', state: 'absent' });
+  expect(await m.run({ ...gone, aptPeers: [{ name: 'mta-b' }] })).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('apt cannot remove mta-a: it would also install mta-b 1.0'),
+  });
+  expect(m.changesSince()).toEqual([]);
+  expect(await m.run(gone)).toMatchObject({ status: 'completed' });
 });
 
 test('a package left unfinished between the check and the change stops the change', async () => {

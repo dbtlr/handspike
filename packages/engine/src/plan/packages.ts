@@ -306,6 +306,7 @@ function planApt(
   items: AptItem[],
   conflicts: ReadonlyMap<string, string>,
   guards: Required<AptGuards>,
+  staged: ReadonlySet<string>,
   data: PackageObservation | undefined,
   skipped: boolean,
   digest: string,
@@ -325,7 +326,7 @@ function planApt(
   for (const item of items) {
     const check = checks.get(item.name);
     monitored.delete(item.name);
-    const op = operation(packageFormula, guarded(item, guards));
+    const op = operation(packageFormula, guarded(item, guards, staged));
     const conflict = conflicts.get(item.name);
     if (conflict) {
       changes.push({
@@ -404,12 +405,15 @@ function planApt(
 }
 
 /** The item with what the other declared packages allow its change to do. */
-function guarded(item: AptItem, guards: AptGuards) {
+function guarded(item: AptItem, guards: AptGuards, staged: ReadonlySet<string> = new Set()) {
   const aptPins = guards.aptPins?.filter((name) => name !== item.name);
   const aptPeers = guards.aptPeers?.filter(({ name }) => name !== item.name);
+  // apt can install or move a package to keep what depends on the one it removes. Only one that
+  // waits for a stage may stop that: a declared range or pin never stops a removal.
+  const kept = [...staged].filter((name) => name !== item.name).map((name) => ({ name }));
   return item.state === 'present'
     ? { ...item, ...(aptPins?.length && { aptPins }), ...(aptPeers?.length && { aptPeers }) }
-    : item;
+    : { ...item, ...(kept.length > 0 && { aptPeers: kept }) };
 }
 
 const byName = (a: AptPeer, b: AptPeer) => (a.name < b.name ? -1 : 1);
@@ -529,6 +533,7 @@ export const packagesPlanner: Planner = {
         apt,
         conflicts,
         { aptPins: pins, aptPeers: appliedPeers(unpinned, onNetwork.union(staged)) },
+        staged,
         data,
         skipped,
         selectionDigest(packages, 'apt'),

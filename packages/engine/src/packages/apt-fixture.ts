@@ -36,6 +36,8 @@ type Known = {
     | 'triggers-awaited'
     | 'triggers-pending';
   want: 'install' | 'hold' | 'deinstall';
+  /** dpkg wants the package unpacked again before anything else, as after a failed unpack. */
+  reinstall?: boolean;
   mark: 'manual' | 'auto';
 };
 
@@ -80,6 +82,8 @@ export function scriptedApt() {
     interrupted: false,
     /** The other packages apt removes with each, as reverse dependencies. */
     dependents: new Map<string, string[]>(),
+    /** The package apt installs in place of each when it removes it, for one that depends on either. */
+    replacements: new Map<string, string>(),
     /** Packages apt refuses to plan the removal of, such as a protected one. */
     protectedPackages: new Set<string>(),
     /**
@@ -142,7 +146,7 @@ export function scriptedApt() {
       [...state.packages]
         .map(([name, known]) => {
           const base = name.split(':')[0];
-          return `${base}\t${known.architecture}\t${known.version}\t${known.want}\t${known.status}\n`;
+          return `${base}\t${known.architecture}\t${known.version}\t${known.want}\t${known.reinstall ? 'reinstreq' : 'ok'}\t${known.status}\n`;
         })
         .join(''),
     );
@@ -264,7 +268,7 @@ export function scriptedApt() {
       );
     }
     return ok(
-      `${simulationNote}${removed.map((each) => `${purges(options) ? 'Purg' : 'Remv'} ${each} [${state.packages.get(each)!.version}]\n`).join('')}`,
+      `${simulationNote}${state.replacements.has(name) ? `Inst ${state.replacements.get(name)!} (${state.index.get(state.replacements.get(name)!)!} localhost [${state.native}])\n` : ''}${removed.map((each) => `${purges(options) ? 'Purg' : 'Remv'} ${each} [${state.packages.get(each)!.version}]\n`).join('')}`,
     );
   };
   /** One change: apt-get's arguments after sudo's prefix, and the options the whole run sets. */

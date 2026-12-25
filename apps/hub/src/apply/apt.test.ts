@@ -121,6 +121,27 @@ test.each([
   },
 );
 
+test.each([
+  ['a range', '>=19 <20'],
+  ['a pin', '19'],
+])('a removal carries the packages a stage holds, one declared with %s too', async (_, version) => {
+  const gone = '{manager: apt, name: client, state: absent}';
+  const { checkout, database, plan } = await fleet(
+    `${library(version)}, {manager: apt, name: other, version: ">=1 <2"}, ${gone}`,
+    { ...outdated, removals: [{ name: 'client', others: [] }] },
+    { [update]: `stages:\n${listing('clients', 'library')}` },
+  );
+  expect(inputsOf(await plan('operator', true))).toEqual({
+    aptPeers: [{ name: 'library' }],
+    manager: 'apt',
+    name: 'client',
+    state: 'absent',
+  });
+  // Its own range or pin never stops a removal, only a stage does.
+  await release(database, checkout);
+  expect(inputsOf(await plan('operator', true))).not.toHaveProperty('aptPeers');
+});
+
 test('a held package that already matches, so that it has no operation, stays protected', async () => {
   const item = { manager: 'apt', name: 'library', state: 'present', version: '>=18 <20' } as const;
   const { plan } = await fleet(

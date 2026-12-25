@@ -122,7 +122,7 @@ const itemPrefix = (manager: 'brew' | 'mise' | 'apt') => `${packageFormula.name}
  * The `apt.elevation` of each apt change among `operations` (docs/packages.md, "Authorize apt
  * changes"): every one runs apt-get through sudo, and the setting chooses only when the Hub needs
  * authorization for it. A retirement runs nothing, and neither does an operation in `changes` that
- * only records what the Node has, so they have none.
+ * only updates the record of what the Node matches, so they have none.
  */
 export function aptElevations(
   composed: Composed,
