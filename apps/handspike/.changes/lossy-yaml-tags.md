@@ -1,2 +1,0 @@
-- Refuse the YAML tags `!!omap`, `!!set`, `!!binary`, `!!timestamp`, `!!merge` and `!!pairs` on a value in a Fleet file. A value or a declaration in them could be lost without an error. The message names the file and, in most cases, what to write instead.
-- Refuse a Fleet file that a `%YAML 1.1` line applies to, because plain dates in it were lost without an error. Remove the line, write out the entries that each `<<` key merged, then check dates, `yes` and `no`, and numbers that start with a zero.
