@@ -121,19 +121,25 @@ const itemPrefix = (manager: 'brew' | 'mise' | 'apt') => `${packageFormula.name}
 /**
  * The `apt.elevation` of each apt change among `operations` (docs/packages.md, "Authorize apt
  * changes"): every one runs apt-get through sudo, and the setting chooses only when the Hub needs
- * authorization for it. A retirement runs nothing, so it has none.
+ * authorization for it. A retirement runs nothing, and neither does an operation in `changes` that
+ * only updates the record of what the Node matches, so they have none.
  */
 export function aptElevations(
   composed: Composed,
   operations: readonly { id: string; formula: string; inputs: unknown }[],
+  changes: readonly Change[],
 ): Map<string, 'sudo' | 'user'> {
   const elevation = composed.packages?.aptElevation ?? 'sudo';
+  const records = new Set(
+    changes.flatMap(({ op, recordsOnly }) => (op && recordsOnly ? [op.id] : [])),
+  );
   return new Map(
     operations
       .filter(
         (op) =>
           op.formula === packageFormula.name &&
           op.id.startsWith(itemPrefix('apt')) &&
+          !records.has(op.id) &&
           !isRetirement(op),
       )
       .map((op) => [op.id, elevation] as const),

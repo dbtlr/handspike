@@ -10,6 +10,7 @@ import { builtInFormulas } from '@handspike/engine/formulas/index.js';
 import { scriptDigest } from '@handspike/engine/formulas/scripts.js';
 import { jobDigest } from '@handspike/engine/jobs/schema.js';
 import type { Script } from '@handspike/engine/layers/scripts.js';
+import type { PackageObservation } from '@handspike/engine/packages/schema.js';
 import { selectionDigest } from '@handspike/engine/packages/selection.js';
 import { z } from 'zod';
 
@@ -131,8 +132,12 @@ export const guideCheckout = () =>
     'layers/tag-service-client/recipes.yaml': 'use: {service-client: {recipe: service-client}}\n',
   });
 
-/** A capture of no installed package, under the selection the folder now gives `node`. */
-export async function observedPackages(checkout: string, node: string) {
+/** A capture of the packages `found` names, or none, under the selection the folder now gives `node`. */
+export async function observedPackages(
+  checkout: string,
+  node: string,
+  found: Partial<NonNullable<PackageObservation['apt']>> = {},
+) {
   const { packages } = await composeNode(checkout, node);
   const nothing = { checks: [], installed: false, markers: [], rows: [] };
   return {
@@ -147,6 +152,7 @@ export async function observedPackages(checkout: string, node: string) {
         refreshedAt: at(0),
         removals: [],
         selection: selectionDigest(packages, 'apt'),
+        ...found,
       },
       otherOwner: false,
       selection: selectionDigest(packages, 'brew'),

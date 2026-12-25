@@ -27,8 +27,17 @@ function aptArguments(args: readonly string[]) {
 type Known = {
   architecture: string;
   version: string;
-  status: 'installed' | 'config-files';
+  status:
+    | 'installed'
+    | 'config-files'
+    | 'half-installed'
+    | 'unpacked'
+    | 'half-configured'
+    | 'triggers-awaited'
+    | 'triggers-pending';
   want: 'install' | 'hold' | 'deinstall';
+  /** dpkg wants the package unpacked again before anything else, as after a failed unpack. */
+  reinstall?: boolean;
   mark: 'manual' | 'auto';
 };
 
@@ -73,6 +82,8 @@ export function scriptedApt() {
     interrupted: false,
     /** The other packages apt removes with each, as reverse dependencies. */
     dependents: new Map<string, string[]>(),
+    /** The package apt installs in place of each when it removes it, for one that depends on either. */
+    replacements: new Map<string, string>(),
     /** Packages apt refuses to plan the removal of, such as a protected one. */
     protectedPackages: new Set<string>(),
     /**
@@ -97,6 +108,8 @@ export function scriptedApt() {
     passwordless: false,
     /** The version a refresh makes the index offer, by package. */
     published: new Map<string, string>(),
+    /** What another program does on the Node while a refresh runs. */
+    onRefresh: undefined as (() => void) | undefined,
     fail: new Map<string, RunResult | undefined>(),
     /** Every program run, as `<program> <args>`, with sudo's prefix left out. */
     runs: [] as string[],
@@ -133,7 +146,7 @@ export function scriptedApt() {
       [...state.packages]
         .map(([name, known]) => {
           const base = name.split(':')[0];
-          return `${base}\t${known.architecture}\t${known.version}\t${known.want}\t${known.status}\n`;
+          return `${base}\t${known.architecture}\t${known.version}\t${known.want}\t${known.reinstall ? 'reinstreq' : 'ok'}\t${known.status}\n`;
         })
         .join(''),
     );
@@ -212,7 +225,10 @@ export function scriptedApt() {
       return undefined;
     }
     const removed = targets.flatMap((each) => [each, ...(state.dependents.get(each) ?? [])]);
-    return [...new Set(removed)].filter(installed);
+    return [...new Set(removed)].filter((each) => {
+      const status = state.packages.get(each)?.status;
+      return status !== undefined && status !== 'config-files';
+    });
   };
   /** Whether a run with these options purges: an option given overrides apt's configuration. */
   const purges = (options: ReadonlyMap<string, string>) =>
@@ -252,7 +268,7 @@ export function scriptedApt() {
       );
     }
     return ok(
-      `${simulationNote}${removed.map((each) => `${purges(options) ? 'Purg' : 'Remv'} ${each} [${state.packages.get(each)!.version}]\n`).join('')}`,
+      `${simulationNote}${state.replacements.has(name) ? `Inst ${state.replacements.get(name)!} (${state.index.get(state.replacements.get(name)!)!} localhost [${state.native}])\n` : ''}${removed.map((each) => `${purges(options) ? 'Purg' : 'Remv'} ${each} [${state.packages.get(each)!.version}]\n`).join('')}`,
     );
   };
   /** One change: apt-get's arguments after sudo's prefix, and the options the whole run sets. */
@@ -276,6 +292,7 @@ export function scriptedApt() {
           : { code: 0, stdout: '', stderr: `W: ${failed}` };
       }
       state.refreshed = (state.refreshed ?? 1_797_378_520) + 60;
+      state.onRefresh?.();
       for (const [each, version] of state.published) {
         state.index.set(each, version);
       }

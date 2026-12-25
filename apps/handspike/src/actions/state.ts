@@ -4,6 +4,7 @@ import {
   describeOperationChange,
 } from '@handspike/api/describe.js';
 import type { RunRecord, StateAnswer } from '@handspike/api/requests.js';
+import { describeUnfinished } from '@handspike/engine/packages/apt.js';
 import type { ActionHandler } from '@loomcli/core';
 
 import type { stateCommand } from '../commands/state.js';
@@ -133,6 +134,8 @@ function describePackages(packages: StateAnswer['packages']): string[] {
       lines.push(
         'dpkg reports that an earlier run was interrupted. Run sudo dpkg --configure -a on the Node.',
       );
+    } else if (apt.unfinished?.length) {
+      lines.push(`${describeUnfinished(apt.unfinished)}.`);
     }
     lines.push(
       ...apt.rows.map((row) =>

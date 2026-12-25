@@ -6,7 +6,13 @@ import { miseEntryHolds, packageFormula } from '../formulas/packages.js';
 import { dailySeconds, policyDigest, updateFormula, updatePolicy } from '../formulas/updates.js';
 import type { Composed } from '../layers/compose.js';
 import { placedIn, scopeFiles } from '../layers/values.js';
-import { aptSatisfies, aptUpdate, matchesApt } from '../packages/apt.js';
+import {
+  aptSatisfies,
+  aptUpdate,
+  describeUnfinished,
+  matchesApt,
+  unfinishedInTheWay,
+} from '../packages/apt.js';
 import type { AptGuards } from '../packages/apt.js';
 import { matchesPackage } from '../packages/brew.js';
 import { handspikeMiseFile, miseOverride } from '../packages/mise.js';
@@ -300,6 +306,7 @@ function planApt(
   items: AptItem[],
   conflicts: ReadonlyMap<string, string>,
   guards: Required<AptGuards>,
+  fixed: ReadonlySet<string>,
   data: PackageObservation | undefined,
   skipped: boolean,
   digest: string,
@@ -319,7 +326,7 @@ function planApt(
   for (const item of items) {
     const check = checks.get(item.name);
     monitored.delete(item.name);
-    const op = operation(packageFormula, guarded(item, guards));
+    const op = operation(packageFormula, guarded(item, guards, fixed));
     const conflict = conflicts.get(item.name);
     if (conflict) {
       changes.push({
@@ -344,6 +351,7 @@ function planApt(
     const write = absent
       ? Boolean(row)
       : !row ||
+        apt?.unfinished?.some((each) => matchesApt(each, item)) ||
         (update !== undefined &&
           update.status !== 'current' &&
           !(item.version === 'latest' && !row.candidate && row.outdated === false));
@@ -353,6 +361,7 @@ function planApt(
     if (!waiting && !stale && !apt?.markers.includes(op.id) && !discovered?.has(op.id) && settled) {
       continue;
     }
+    const blocked = write ? unfinishedInTheWay(item, apt?.unfinished) : [];
     const others = apt?.removals.find((removal) => removal.name === item.name)?.others;
     let hold;
     let detail = packageFormula.describe(item);
@@ -366,6 +375,8 @@ function planApt(
       hold = aptHolds.notPresent;
     } else if (write && apt.interrupted) {
       hold = aptHolds.interrupted;
+    } else if (blocked.length > 0) {
+      hold = `packages:update:${describeUnfinished(blocked)}`;
     } else if (write && held) {
       hold = aptHolds.held(held.name);
     } else if (
@@ -387,30 +398,38 @@ function planApt(
       detail,
       op,
       ...(hold ? { hold } : {}),
+      ...(write || waiting || stale ? {} : { recordsOnly: true }),
     });
   }
   return [...changes, ...[...monitored.values()].map(retirement)];
 }
 
 /** The item with what the other declared packages allow its change to do. */
-function guarded(item: AptItem, guards: AptGuards) {
+function guarded(item: AptItem, guards: AptGuards, fixed: ReadonlySet<string> = new Set()) {
   const aptPins = guards.aptPins?.filter((name) => name !== item.name);
   const aptPeers = guards.aptPeers?.filter(({ name }) => name !== item.name);
+  // apt can install or move a package to keep what depends on the one it removes. Only the packages
+  // in `fixed` stop that: a declared range or pin never stops a removal.
+  const kept = [...fixed]
+    .filter((name) => name !== item.name)
+    .map((name) => ({ name }))
+    .toSorted(byName);
   return item.state === 'present'
     ? { ...item, ...(aptPins?.length && { aptPins }), ...(aptPeers?.length && { aptPeers }) }
-    : item;
+    : { ...item, ...(kept.length > 0 && { aptPeers: kept }) };
 }
 
 const byName = (a: AptPeer, b: AptPeer) => (a.name < b.name ? -1 : 1);
 
 /**
- * What an operator's apply of one package may do to the others: their ranges bind, not opt-ins. One
- * that changes the network never moves with another, since only its own operation has the proof.
+ * What an operator's apply of one package may do to the others: their ranges bind, not opt-ins.
+ * Those in `fixed` never move with another. One that changes the network has the proof only in its
+ * own operation, and one that waits for a stage of a procedure moves only when that releases it.
  */
-const appliedPeers = (items: readonly AptItem[], onNetwork: ReadonlySet<string>) =>
+const appliedPeers = (items: readonly AptItem[], fixed: ReadonlySet<string>) =>
   items
     .flatMap(({ name, version }): AptPeer[] => {
-      if (onNetwork.has(name)) {
+      if (fixed.has(name)) {
         return [{ name }];
       }
       return version && version !== 'latest' ? [{ name, within: version }] : [];
@@ -445,7 +464,7 @@ export function packagePlaces(
 
 export const packagesPlanner: Planner = {
   provider: 'packages',
-  async plan(composed, observations, _home, _run, discovered) {
+  async plan(composed, observations, _home, _run, discovered, _holds, waitsForStage) {
     const { packages, host } = composed;
     const items = selectedItems(packages);
     const brew = items.filter((item) => item.manager === 'brew');
@@ -479,6 +498,12 @@ export const packagesPlanner: Planner = {
           : [],
       ),
     );
+    const staged = new Set(
+      apt
+        .filter((item) => waitsForStage?.(operation(packageFormula, item)))
+        .map(({ name }) => name),
+    );
+    const fixed = onNetwork.union(staged);
     const policy = updatePolicy.parse({
       intervalSeconds: host.packageUpdateInterval ?? dailySeconds,
       itemFormulaVersion: packageFormula.version,
@@ -511,7 +536,8 @@ export const packagesPlanner: Planner = {
       ...planApt(
         apt,
         conflicts,
-        { aptPins: pins, aptPeers: appliedPeers(unpinned, onNetwork) },
+        { aptPins: pins, aptPeers: appliedPeers(unpinned, fixed) },
+        fixed,
         data,
         skipped,
         selectionDigest(packages, 'apt'),

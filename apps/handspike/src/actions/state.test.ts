@@ -247,6 +247,18 @@ test("state lists apt's packages with holds and updates, the index's age, and an
     '  apt curl 8.14.1-2+deb13u7 (declared, direct, outdated, installed by Handspike)',
   );
   expect(lines).toContain('  apt libc6:armhf 2.41-12+deb13u6 (undeclared, dependency, held)');
+  const broken = {
+    architecture: 'arm64',
+    name: 'jq',
+    state: 'half-configured',
+    version: '1.7.1-6',
+  };
+  expect(
+    describeState({
+      ...answer(),
+      packages: { ...homebrew, apt: { ...apt, interrupted: false, unfinished: [broken] } },
+    }).join('\n'),
+  ).toContain('dpkg has not finished installing jq 1.7.1-6 (half-configured)');
   const unknown = describeState({
     ...answer(),
     packages: {

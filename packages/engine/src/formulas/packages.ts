@@ -7,7 +7,11 @@ import {
   aptSatisfies,
   aptUpdate,
   canonicalAptName,
+  describeUnfinished,
   matchesApt,
+  removalRefusal,
+  unfinishedInTheWay,
+  unfinishedPackages,
 } from '../packages/apt.js';
 import type { AptPackage } from '../packages/apt.js';
 import { brewAdapter, brewOffer, matchesPackage, namesake } from '../packages/brew.js';
@@ -18,6 +22,7 @@ import { aptOperation, networkPackage, packageItem, packageKey } from '../packag
 import type {
   AptItem,
   AptOperation,
+  AptUnfinished,
   BrewItem,
   MiseItem,
   PackageItem,
@@ -72,6 +77,8 @@ export type AptPackageState = {
   candidate?: string;
   /** dpkg reports that an earlier run was interrupted. */
   interrupted: boolean;
+  /** Every package on the Node that dpkg has not finished installing. */
+  unfinished: AptUnfinished[];
   /** The Node's native architecture. */
   native: string;
 };
@@ -477,6 +484,7 @@ export async function observeApt(
     ...(update ? { update } : {}),
     ...(candidate && { candidate }),
     interrupted: inspected.interrupted,
+    unfinished: unfinishedPackages(packages),
     native,
   };
 }
@@ -488,6 +496,7 @@ function aptNeedsChange(item: AptItem, apt: AptPackageState) {
   }
   return (
     apt.row === null ||
+    apt.row.state !== 'installed' ||
     !aptSatisfies(item, apt.row.version) ||
     (apt.update !== undefined && apt.update.status !== 'current')
   );
@@ -498,6 +507,13 @@ async function probeApt(ctx: FormulaContext, item: AptItem): Promise<Probed<Pack
   try {
     const written = targetWritten.safeParse(ctx.written);
     apt = await observeApt(ctx, item, item.state === 'present' && !written.success);
+    const blocked =
+      apt !== null && !apt.interrupted && aptNeedsChange(item, apt)
+        ? unfinishedInTheWay(item, apt.unfinished)
+        : [];
+    if (blocked.length > 0) {
+      return unknown(item, describeUnfinished(blocked));
+    }
     if (written.success && apt?.row?.version !== written.data.target) {
       return unknown(item, `apt did not install ${written.data.target}`);
     }
@@ -547,18 +563,30 @@ async function applyApt(ctx: FormulaContext, item: AptOperation, found: AptFound
     return { ok: false, detail: 'nothing to change' };
   }
   if (item.state === 'absent') {
-    const others = await aptAdapter.removes(ctx.executor, item.name, apt.native);
-    if (others === null) {
+    // Another program can leave a package unfinished after the probe.
+    const blocked = unfinishedInTheWay(
+      item,
+      unfinishedPackages((await aptAdapter.packages(ctx.executor)).packages),
+    );
+    if (blocked.length > 0) {
+      return { ok: false, detail: describeUnfinished(blocked) };
+    }
+    const removal = await aptAdapter.removes(ctx.executor, item.name, apt.native);
+    if (removal === null) {
       return {
         ok: false,
         detail: `apt-get -s remove ${item.name} refused the removal, so nothing was removed`,
       };
     }
-    if (others.length > 0) {
+    if (removal.others.length > 0) {
       return {
         ok: false,
-        detail: `apt would also remove ${others.join(', ')}, so nothing was removed`,
+        detail: `apt would also remove ${removal.others.join(', ')}, so nothing was removed`,
       };
+    }
+    const refused = removalRefusal(item.aptPeers ?? [], removal.moves, apt.native);
+    if (refused !== undefined) {
+      return { ok: false, detail: `apt cannot remove ${item.name}: it would also ${refused}` };
     }
     return aptAdapter.remove(ctx.executor, item.name);
   }
@@ -566,14 +594,18 @@ async function applyApt(ctx: FormulaContext, item: AptOperation, found: AptFound
   if (!refreshed.ok) {
     return refreshed;
   }
+  // Ignore pre-refresh memos. The version in the command closes the gap after this lookup.
+  const { packages, held, native } = await aptAdapter.packages(ctx.executor);
+  const blocked = unfinishedInTheWay(item, unfinishedPackages(packages));
+  if (blocked.length > 0) {
+    return { ok: false, detail: describeUnfinished(blocked) };
+  }
   if (!item.version) {
     const installed = await aptAdapter.install(ctx.executor, item.name, item);
     return installed.ok
       ? { ...installed, written: new Map([[0, { installed: true }]]) }
       : installed;
   }
-  // Ignore pre-refresh memos. The version in the command closes the gap after this lookup.
-  const { packages, held, native } = await aptAdapter.packages(ctx.executor);
   const row = packages.find((each) => matchesApt(each, item));
   if (held.some((each) => matchesApt(each, item))) {
     return { ok: false, detail: `${item.name} is held by apt-mark hold` };
@@ -641,7 +673,8 @@ const isBrew = (found: PackageFound): found is BrewFound => 'row' in found;
  * For apt, every change runs apt-get through sudo, never letting apt remove another package; a run
  * refreshes the index once, before its first install or upgrade. After refresh the preferred
  * candidate must still meet the range. An absence removes the package alone, keeping its configuration files, and fails when
- * apt would remove anything else. A held package, or an interrupted dpkg, holds a change.
+ * apt would remove anything else. A held package, an interrupted dpkg, or a package that dpkg has
+ * not finished installing, holds a change.
  */
 export const packageFormula: Formula<PackageInputs, PackageFound> = {
   name,
@@ -777,6 +810,7 @@ export const packageFormula: Formula<PackageInputs, PackageFound> = {
           isApt(found) &&
           found.apt !== null &&
           found.apt.row !== null &&
+          found.apt.row.state === 'installed' &&
           aptSatisfies(item, found.apt.row.version)
         );
       }

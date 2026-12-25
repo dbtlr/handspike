@@ -1,7 +1,14 @@
 import { unknownAtLimit } from '../executor/bounded.js';
 import type { Executor } from '../executor/executor.js';
 import { asRoot } from '../executor/sudo.js';
-import type { AptItem, AptObservation, AptOperation, AptPeer, PackageUpdate } from './schema.js';
+import type {
+  AptItem,
+  AptObservation,
+  AptOperation,
+  AptPeer,
+  AptUnfinished,
+  PackageUpdate,
+} from './schema.js';
 import { comparisons, debianRelease, within } from './versions.js';
 
 /**
@@ -23,7 +30,7 @@ export const aptLists = '/var/lib/apt/lists';
 export const dpkgJournal = '/var/lib/dpkg/updates';
 
 /** What `dpkg-query -W` prints for each package, one tab-separated line each. */
-export const dpkgFormat = `\${Package}\\t\${Architecture}\\t\${Version}\\t\${db:Status-Want}\\t\${db:Status-Status}\\n`;
+export const dpkgFormat = `\${Package}\\t\${Architecture}\\t\${Version}\\t\${db:Status-Want}\\t\${db:Status-Eflag}\\t\${db:Status-Status}\\n`;
 
 /**
  * apt-get's options for every run that names a package: the name stands for the one package of
@@ -97,9 +104,14 @@ export type AptPackage = {
   version: string;
   /** `apt-mark hold` keeps the package as it is. */
   held: boolean;
+  /** dpkg's state for the package, `installed` when nothing is left to do for it. */
+  state: string;
+  /** dpkg does nothing with the package until it is unpacked again, as after a failed unpack. */
+  reinstall: boolean;
 };
 
-/** One installed package with why it was installed and, when the Node has an index, its update. */
+/**
+ * One package dpkg lists as present, an unfinished one too, with why it was installed and, when the Node has an index, its update. */
 export type AptRow = {
   manager: 'apt';
   name: string;
@@ -123,6 +135,8 @@ export type AptReading = {
   rows: AptRow[];
   /** Every package `apt-mark hold` keeps, installed or not. */
   held: AptHeld[];
+  /** Every package dpkg has not finished installing, whichever packages the reading asked for. */
+  unfinished: AptUnfinished[];
 };
 
 /** The outcome of one change. The detail names the command, never what apt printed. */
@@ -152,22 +166,26 @@ export function parseDpkgList(text: string): {
     .split('\n')
     .filter((line) => line !== '')
     .map((line) => line.split('\t'));
-  if (lines.some((fields) => fields.length !== 5)) {
+  if (lines.some((fields) => fields.length !== 6)) {
     throw new Error('dpkg-query answered in a shape handspike does not know');
   }
   const native = lines.find(([name]) => name === 'dpkg')?.[1];
   if (native === undefined || native === '') {
     throw new Error("dpkg-query did not list dpkg, so the Node's architecture is unknown");
   }
-  const listed = lines.map(([name = '', architecture = '', version = '', want, status = '']) => ({
-    row: {
-      name: canonicalAptName(`${name}:${architecture}`, native),
-      architecture,
-      version,
-      held: want === 'hold',
-    },
-    present: !gone.has(status),
-  }));
+  const listed = lines.map(
+    ([name = '', architecture = '', version = '', want, flag, status = '']) => ({
+      row: {
+        name: canonicalAptName(`${name}:${architecture}`, native),
+        architecture,
+        version,
+        held: want === 'hold',
+        state: status,
+        reinstall: flag === 'reinstreq',
+      },
+      present: !gone.has(status),
+    }),
+  );
   return {
     native,
     packages: listed.flatMap(({ row, present }) => (present ? [row] : [])),
@@ -175,6 +193,74 @@ export function parseDpkgList(text: string): {
       held ? [{ name, architecture }] : [],
     ),
   };
+}
+
+/** The packages dpkg has not finished with: any apt command tries to finish them first. */
+export const unfinishedPackages = (packages: readonly AptPackage[]): AptUnfinished[] =>
+  packages.flatMap(({ architecture, name, reinstall, state, version }) =>
+    state === 'installed'
+      ? []
+      : [{ architecture, name, state, version, ...(reinstall && { reinstall }) }],
+  );
+
+/**
+ * The unfinished packages that hold a change of `item`: all of them, since any apt command also
+ * finishes them or fails. The one change that works is the removal of the only one itself, unless
+ * dpkg wants it unpacked again first.
+ */
+export function unfinishedInTheWay(
+  item: AptItem,
+  unfinished: readonly AptUnfinished[] = [],
+): readonly AptUnfinished[] {
+  const [only] = unfinished;
+  const removesIt =
+    item.state === 'absent' &&
+    unfinished.length === 1 &&
+    only !== undefined &&
+    !only.reinstall &&
+    matchesApt(only, item);
+  return removesIt ? [] : unfinished;
+}
+
+const namedUnfinished = 5;
+
+function nameUnfinished(packages: readonly AptUnfinished[]) {
+  const rest = packages.length - namedUnfinished;
+  const named = packages
+    .slice(0, namedUnfinished)
+    .map(({ name, state, version }) => `${name} ${version} (${state})`)
+    .join(', ');
+  return rest > 0 ? `${named} and ${String(rest)} more` : named;
+}
+
+/** Names the unfinished packages, what they hold, and the operator's next step, for a person. */
+export function describeUnfinished(unfinished: readonly AptUnfinished[]): string {
+  // dpkg leaves a package half-installed with no error flag when a script of its removal fails, and
+  // `dpkg --configure -a` does nothing for it.
+  const removing = unfinished.filter((each) => each.state === 'half-installed' && !each.reinstall);
+  const installing = unfinished.filter((each) => !removing.includes(each));
+  const reinstall = installing.filter((each) => each.reinstall);
+  const names = removing.map(({ name }) => name);
+  const left = [
+    ...(installing.length ? [`installing ${nameUnfinished(installing)}`] : []),
+    ...(removing.length ? [`removing ${nameUnfinished(removing)}`] : []),
+  ];
+  // Any apt command first tries a failed removal again, so its cause comes before the rest.
+  const steps = [
+    ...(removing.length
+      ? [
+          `fix what made ${unfinished.length === 1 ? 'its removal' : `the removal of ${names.join(', ')}`} fail`,
+        ]
+      : []),
+    ...(reinstall.length
+      ? [
+          `run sudo apt-get install --reinstall ${reinstall.map(({ name, version }) => `${name}=${version}`).join(' ')}`,
+        ]
+      : []),
+    ...(removing.length ? [`run sudo apt-get remove ${names.join(' ')}`] : []),
+    ...(reinstall.length < installing.length ? ['run sudo dpkg --configure -a'] : []),
+  ];
+  return `dpkg has not finished ${left.join(', or ')}, so Handspike holds every apt change; ${steps.join(', ')} on the Node, then plan again`;
 }
 
 /** The names `apt-mark showmanual` or `showauto` prints, one a line. */
@@ -412,6 +498,22 @@ function refusal({ within: range }: AptPeer, move: AptMove) {
   return `${describeMove(move)}, ${range ? `outside ${range}` : 'which has no permission to change automatically'}`;
 }
 
+/** Why one of `peers` refuses what else a removal would do, or undefined when none does. */
+export function removalRefusal(
+  peers: readonly AptPeer[],
+  moves: readonly AptMove[],
+  native: string,
+): string | undefined {
+  for (const peer of peers) {
+    const move = moves.find(({ name }) => name === canonicalAptName(peer.name, native));
+    const refused = move && refusal(peer, move);
+    if (refused) {
+      return refused;
+    }
+  }
+  return undefined;
+}
+
 /** What apt would install or move, by name, or undefined when it refuses to plan the change. */
 async function simulate(executor: Executor, args: string[], native: string) {
   const ran = await executor.run(aptTools.aptGet, [...aptGetOptions, '-s', ...args], {
@@ -594,10 +696,15 @@ export const aptAdapter = {
     return result;
   },
   /**
-   * The other packages apt would remove with the named one, from an unprivileged simulation, or
-   * null when apt refuses to plan the removal.
+   * What else apt would do as it removes the named package, from an unprivileged simulation: the
+   * other packages it would remove, and those it would install or move, as when another package can
+   * depend on either of two. Null when apt refuses to plan the removal.
    */
-  async removes(executor: Executor, name: string, native: string): Promise<string[] | null> {
+  async removes(
+    executor: Executor,
+    name: string,
+    native: string,
+  ): Promise<{ others: string[]; moves: AptMove[] } | null> {
     const ran = await executor.run(aptTools.aptGet, [...aptGetOptions, '-s', 'remove', name], {
       cwd: '/',
       env: { LC_ALL: 'C' },
@@ -610,9 +717,12 @@ export const aptAdapter = {
       return null;
     }
     const own = canonicalAptName(name, native);
-    return parseRemovals(ran.stdout)
-      .map((removed) => canonicalAptName(removed, native))
-      .filter((removed) => removed !== own);
+    return {
+      others: parseRemovals(ran.stdout)
+        .map((removed) => canonicalAptName(removed, native))
+        .filter((removed) => removed !== own),
+      moves: parseMoves(ran.stdout, native),
+    };
   },
   /** Refreshes the package index through sudo, failing when any source fails to download. */
   refresh: (executor: Executor) => change(executor, ['update', '--error-on=any'], refreshTimeout),
@@ -632,7 +742,7 @@ export const aptAdapter = {
  * the Node has a package index, whether the index offers a newer version, with every held package,
  * read as the managed account. `wanted` limits the packages read, such as to the declared ones
  * when the inventory is off. A reading that fails rejects, so it never stands for an empty
- * inventory.
+ * inventory. Unfinished packages are read whatever `wanted` limits, since each holds all apt work.
  */
 export async function readApt(
   executor: Executor,
@@ -648,6 +758,7 @@ export async function readApt(
       interrupted: false,
       rows: [],
       held: [],
+      unfinished: [],
     };
   }
   const { native, packages, held } = await aptAdapter.packages(executor);
@@ -686,5 +797,6 @@ export async function readApt(
       };
     }),
     held: held.filter(wanted),
+    unfinished: unfinishedPackages(packages),
   };
 }

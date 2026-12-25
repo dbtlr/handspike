@@ -573,6 +573,7 @@ async function planFor(
     finishingRun,
     unproven,
     ({ name, version }) => heldFormulas.has(`${name}\n${version}`),
+    (op) => gate.hold(op, part && [part]) !== undefined,
   );
   const lost = startedBy === 'operator' ? versionLostThings(database, node) : unreported;
   const again = await againChanges(
@@ -651,7 +652,7 @@ async function planFor(
     }
   }
   // apt changes run through sudo; under `apt.elevation: sudo` that is a need known at planning.
-  const apt = aptElevations(composed, operations);
+  const apt = aptElevations(composed, operations, changes);
   for (const [id, elevation] of apt) {
     if (elevation === 'sudo') {
       needs.set(id, 'declared');

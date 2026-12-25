@@ -449,6 +449,70 @@ test('an interrupted dpkg holds every apt change', async () => {
   ]);
 });
 
+const unfinished = (name: string, state: string, reinstall?: true) => ({
+  name,
+  architecture: 'arm64',
+  state,
+  version: '1.0-1',
+  ...(reinstall && { reinstall }),
+});
+
+test('one unfinished package, declared or not, holds every apt change and names its repair', async () => {
+  const jq = deb({ name: 'jq' });
+  const gone = deb({ name: 'curl', state: 'absent' });
+  const changes = await plan(
+    'debian',
+    [gone, jq],
+    aptObservation([gone, jq], {
+      checks: [],
+      removals: [{ name: 'curl', others: [] }],
+      unfinished: [unfinished('broken', 'half-configured')],
+    }),
+  );
+  expect(changes).toHaveLength(2);
+  for (const { hold } of changes) {
+    expect(hold).toMatch(/^packages:update:.*broken 1\.0-1 .*sudo dpkg --configure -a/u);
+  }
+  // Work that changes no package is no apt change.
+  const adopted = await plan(
+    'debian',
+    [curl],
+    aptObservation([curl], { checks: [], unfinished: [unfinished('broken', 'unpacked')] }),
+  );
+  expect(planned(adopted)).toEqual([['packages.item:apt:curl', 'update', undefined]]);
+});
+
+test('an unfinished package meets no declaration, even one the Agent already checks', async () => {
+  const observed = aptObservation([curl], {
+    unfinished: [unfinished('curl', 'half-configured')],
+  });
+  expect((await plan('debian', [curl], observed))[0]?.hold).toContain('curl 1.0-1');
+});
+
+test('an absence may remove the one unfinished package unless dpkg wants it unpacked again', async () => {
+  const gone = deb({ name: 'curl', state: 'absent' });
+  const holdWith = async (...packages: ReturnType<typeof unfinished>[]) =>
+    (
+      await plan(
+        'debian',
+        [gone],
+        aptObservation([gone], {
+          checks: [],
+          removals: [{ name: 'curl', others: [] }],
+          unfinished: packages,
+        }),
+      )
+    )[0]?.hold;
+  expect(await holdWith(unfinished('curl', 'unpacked'))).toBeUndefined();
+  expect(await holdWith(unfinished('curl', 'half-installed'))).toBeUndefined();
+  expect(await holdWith(unfinished('curl', 'half-installed', true))).toContain(
+    '--reinstall curl=1.0-1',
+  );
+  expect(await holdWith(unfinished('curl', 'unpacked'), unfinished('other', 'unpacked'))).toContain(
+    'other 1.0-1',
+  );
+});
+
 test('a Node without apt holds present apt items as apt not present, on Linux or a Mac', async () => {
   const gone = deb({ name: 'jq', state: 'absent' });
   const absent = { installed: false, refreshedAt: null, rows: [], checks: [] };
@@ -682,6 +746,30 @@ test('no apply of another package may move an apt package that changes the netwo
   // Its own operation is approved as a network change, and can still move the others in their ranges.
   expect(peersOf('ufw')).toMatchObject({
     aptPeers: expect.arrayContaining([{ name: 'app', within: '>=1 <2' }]),
+  });
+});
+
+test('no removal may bring in a package that changes the network, while a range or a pin never stops one', async () => {
+  const gone = deb({ name: 'fw-a', state: 'absent' });
+  const items = [
+    gone,
+    deb({ name: 'libranged', version: '>=3 <4' }),
+    deb({ name: 'libpinned', version: '18.1' }),
+    deb({ name: 'ufw' }),
+    { ...deb({ name: 'example-vpn', version: '1' }), changesNetwork: true },
+  ];
+  const changes = await plan(
+    'debian',
+    items,
+    aptObservation(items, {
+      checks: [],
+      removals: [{ name: 'fw-a', others: [] }],
+      rows: [aptRow('fw-a')],
+    }),
+  );
+  expect(changes.find((c) => c.item === 'fw-a')?.op?.inputs).toEqual({
+    ...gone,
+    aptPeers: [{ name: 'example-vpn' }, { name: 'ufw' }],
   });
 });
 

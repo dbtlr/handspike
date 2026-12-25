@@ -96,8 +96,9 @@ test ! -e /etc/sudoers.d/hsnetadmin
 ! id hsnetextra >/dev/null 2>&1 || exit 1
 ! dpkg-query -W handspike-network-example >/dev/null 2>&1 || exit 1
 systemctl stop apt-daily.timer apt-daily-upgrade.timer
+# A oneshot unit reads "activating" while it works, never "active".
 for unit in apt-daily.service apt-daily-upgrade.service; do
-  while systemctl is-active --quiet "$unit"; do sleep 1; done
+  while systemctl is-active "$unit" | grep -qE "^(active|activating)$"; do sleep 1; done
 done
 mkdir /var/local/handspike-network
 cd /var/local/handspike-network

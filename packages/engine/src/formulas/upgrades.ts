@@ -4,7 +4,7 @@ import { keep } from '../formula/drift.js';
 import type { FormulaContext } from '../formula/formula.js';
 import type { formulaPass } from '../formula/run.js';
 import { checkFullPasswordlessSudo } from '../inventory/permissions.js';
-import { aptAdapter } from '../packages/apt.js';
+import { aptAdapter, describeUnfinished } from '../packages/apt.js';
 import { brewOffer, matchesPackage } from '../packages/brew.js';
 import { miseAdapter, miseOverride } from '../packages/mise.js';
 import { canAutoUpdate } from '../packages/schema.js';
@@ -122,7 +122,7 @@ async function aptUpgrade(
   });
   // An installed package can become outdated when the index is refreshed.
   // Read it again before deciding, and share this one refresh with the write.
-  if (canRefresh && !apt.held && !apt.interrupted) {
+  if (canRefresh && !apt.held && !apt.interrupted && !apt.unfinished.length) {
     try {
       if (!(await refreshApt(ctx)).ok) {
         return unknown;
@@ -145,6 +145,9 @@ async function aptUpgrade(
     }
   }
   const evidence = evidenceOf(apt.row, apt.candidate);
+  if (!apt.interrupted && apt.unfinished.length && apt.update.status !== 'current') {
+    return { ...evidence, status: 'held', reason: describeUnfinished(apt.unfinished) };
+  }
   if (apt.update.status === 'held') {
     return { ...evidence, ...apt.update };
   }
