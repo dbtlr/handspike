@@ -429,7 +429,8 @@ It names the package, dpkg's state for it and the repair:
 
 Then plan again. One change can still run: a `state: absent` item removes the
 unfinished package itself, when it is the only one and has no `reinstreq` mark.
-dpkg refuses to remove a marked package until it is reinstalled. An Agent from before this check reports an unfinished package as installed.
+dpkg refuses to remove a marked package until it is reinstalled. An Agent from
+before this check reports an unfinished package as installed.
 
 #### The package index
 
