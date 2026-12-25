@@ -354,6 +354,11 @@ const aptRow = z.object({
   outdated: z.boolean().optional(),
   /** `apt-mark hold` keeps the package as it is. */
   held: z.boolean(),
+  /**
+   * dpkg's state for a package that is not fully installed, such as `half-configured`. Such a
+   * package meets no declaration. Absent when it is installed, and from an Agent that does not say.
+   */
+  unfinished: z.string().min(1).optional(),
   candidate: z.string().optional(),
   update: packageUpdate.optional(),
   declared: z.boolean(),

@@ -215,6 +215,12 @@ Work that depends on a held operation is held with it. Everything else on the
 Node proceeds. The hold applies in an operator's plan and apply, in a request
 from the Node's CLI and in catch-up, so no path delivers the change early.
 
+An apt package can also change as a dependency of another package. While a
+listed package waits for its stage, Handspike refuses any other apt install or
+upgrade that would install or move it, as
+[apt items](packages.md#apt-items) describes. The refusal comes when the change
+runs, because the plan does not simulate apt.
+
 A withdrawal is held when it takes away something a listing covers:
 
 - What a single entry names, on a Node of the stage that stops declaring it

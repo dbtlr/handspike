@@ -348,11 +348,17 @@ Agent reads each move from the same simulation, before it changes anything:
 | Declared `latest` without `autoUpdate: true`, or without a version | Held | Allowed |
 | Declared, and a [network change](network-recovery.md) | Held | Refused |
 | Declared `state: absent` | Held | Allowed |
+| Declared, and [waiting for a rollout stage](procedures.md#what-a-listing-holds) | Held | Refused |
 | Not declared | Allowed | Allowed |
 
 A package is a network change when you mark it `changesNetwork: true` or when
 Handspike knows it as one, such as `ufw`. Only its own operation, which proves
 the connection afterward, moves it. Apply that one first.
+
+A package waits for a rollout stage while a stage lists it and has not released
+the declaration as the folder now has it. That holds whatever version it
+declares, and also when the package itself needs no change. Run the procedure
+first. Once the stage has released the declaration, the other rows apply.
 
 An undeclared dependency can therefore move to any version that apt selects.
 To limit it, declare it with a range or a pin.
@@ -405,6 +411,17 @@ Run `sudo apt-mark unhold` to release it. When dpkg reports that an earlier run 
 interrupted, Handspike holds every apt change and tells the operator to run
 `sudo dpkg --configure -a`.
 
+A package counts as installed only when dpkg lists it as fully installed. One
+that dpkg unpacked but did not finish configuring does not meet a declaration,
+whatever its version, even when dpkg reports no interrupted run. Handspike
+holds an item that declares it present, names dpkg's state for it, and starts
+no drift check. A scheduled upgrade of it is held too. Run
+`sudo dpkg --configure -a` on the Node, then plan again. That command does not
+repair a package that dpkg lists as `half-installed`, so for that state
+Handspike tells you to run `sudo apt-get install --reinstall <name>` instead.
+A `state: absent` item for an unfinished package still removes it. An Agent
+from before this check reports an unfinished package as installed.
+
 #### The package index
 
 apt installs and upgrades from its package index, the lists that
@@ -426,8 +443,12 @@ nothing outdated.
 
 `apt-get` cannot install, upgrade or remove a package without root, so every
 apt change runs `apt-get` through sudo. That is a fact about the tool, not a
-policy. Choose when the Hub needs an operator's authorization for those
-changes with `apt.elevation` in `packages.yaml`. A narrower scope replaces
+policy. A plan can also contain an apt item that changes no package, such as one
+that takes an installed package under management or stops checking one. That
+work runs no `apt-get`, so it waits for no authorization. If the package is
+gone by the time the work runs, the Agent tries to install it, and the item
+fails as needing sudo unless the Node's rules allow that. Choose when the Hub
+needs an operator's authorization for apt changes with `apt.elevation` in `packages.yaml`. A narrower scope replaces
 the value, as for `inventory`.
 
 | `apt.elevation` | What the Hub does |
@@ -483,7 +504,8 @@ checks run online. Failed update lookups preserve the installed inventory
 and leave availability unknown.
 
 apt's installed list comes from `dpkg-query` and holds every installed
-package, each with its architecture. A package that `apt-mark` lists as
+package, each with its architecture. It also holds each package that dpkg has
+not finished installing, with dpkg's state for it, such as `half-configured`. A package that `apt-mark` lists as
 manually installed is a direct request, and one it lists as automatically
 installed is a dependency. A Debian install marks many base-system packages
 as manual, so expect a long undeclared list on a fresh Node. A package has an
