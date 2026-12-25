@@ -100,6 +100,7 @@ async function aptPart(ctx: CaptureContext, scope: PackageScope) {
     interrupted: false,
     rows: [],
     held: [],
+    unfinished: [],
     removals: [],
   };
   if (!scope.inventory && !items.length) {
@@ -115,8 +116,15 @@ async function aptPart(ctx: CaptureContext, scope: PackageScope) {
     const item = items.find((each) => matchesApt(row, each));
     let update =
       item?.state === 'present' ? aptUpdate(item, row.versions[0], row.candidate) : undefined;
-    if (update?.status === 'eligible' && (row.held || reading.interrupted)) {
-      update = { status: 'held', reason: row.held ? 'apt-mark hold' : 'dpkg was interrupted' };
+    if (update?.status === 'eligible') {
+      const reason = row.held
+        ? 'apt-mark hold'
+        : reading.interrupted
+          ? 'dpkg was interrupted'
+          : reading.unfinished.length
+            ? 'dpkg has not finished installing a package'
+            : undefined;
+      update = reason === undefined ? update : { status: 'held', reason };
     }
     return {
       ...row,

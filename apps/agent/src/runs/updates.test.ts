@@ -201,13 +201,22 @@ test('default elevation, a package hold and a discovered password request surviv
   });
   expect(apt.changesSince()).toEqual([]);
   apt.state.packages.get('example')!.want = 'install';
-  apt.state.password = true;
+  apt.install('broken', '1', { status: 'unpacked' });
   await check(240);
+  expect(entries().at(-1)?.payload).toMatchObject({
+    event: 'hold-changed',
+    reason: expect.stringContaining('broken 1 (unpacked)'),
+  });
+  expect(apt.changesSince()).toEqual([]);
+  apt.state.packages.delete('broken');
+  apt.state.packages.get('example')!.want = 'install';
+  apt.state.password = true;
+  await check(300);
   expect(apt.changesSince()).toHaveLength(1);
   expect(entries().at(-1)?.payload).toMatchObject({ reason: expect.stringContaining('sudo') });
   restart();
   apt.state.password = false;
-  await check(300);
+  await check(360);
   expect(apt.changesSince()).toEqual([]);
   expect(apt.state.packages.get('example')?.version).toBe('18.1');
 });

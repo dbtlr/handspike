@@ -6,7 +6,13 @@ import { miseEntryHolds, packageFormula } from '../formulas/packages.js';
 import { dailySeconds, policyDigest, updateFormula, updatePolicy } from '../formulas/updates.js';
 import type { Composed } from '../layers/compose.js';
 import { placedIn, scopeFiles } from '../layers/values.js';
-import { aptSatisfies, aptUpdate, matchesApt } from '../packages/apt.js';
+import {
+  aptSatisfies,
+  aptUpdate,
+  describeUnfinished,
+  matchesApt,
+  unfinishedInTheWay,
+} from '../packages/apt.js';
 import type { AptGuards } from '../packages/apt.js';
 import { matchesPackage } from '../packages/brew.js';
 import { handspikeMiseFile, miseOverride } from '../packages/mise.js';
@@ -344,6 +350,7 @@ function planApt(
     const write = absent
       ? Boolean(row)
       : !row ||
+        apt?.unfinished?.some((each) => matchesApt(each, item)) ||
         (update !== undefined &&
           update.status !== 'current' &&
           !(item.version === 'latest' && !row.candidate && row.outdated === false));
@@ -353,6 +360,7 @@ function planApt(
     if (!waiting && !stale && !apt?.markers.includes(op.id) && !discovered?.has(op.id) && settled) {
       continue;
     }
+    const blocked = write ? unfinishedInTheWay(item, apt?.unfinished) : [];
     const others = apt?.removals.find((removal) => removal.name === item.name)?.others;
     let hold;
     let detail = packageFormula.describe(item);
@@ -366,6 +374,8 @@ function planApt(
       hold = aptHolds.notPresent;
     } else if (write && apt.interrupted) {
       hold = aptHolds.interrupted;
+    } else if (blocked.length > 0) {
+      hold = `packages:update:${describeUnfinished(blocked)}`;
     } else if (write && held) {
       hold = aptHolds.held(held.name);
     } else if (

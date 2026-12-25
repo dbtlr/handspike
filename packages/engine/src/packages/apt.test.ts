@@ -13,6 +13,7 @@ import {
   parsePolicy,
   parseRemovals,
   readApt,
+  describeUnfinished,
 } from './apt.js';
 import { aptItem } from './schema.js';
 
@@ -227,6 +228,7 @@ test('a Node without apt in /usr/bin reads as apt not installed, running nothing
     interrupted: false,
     rows: [],
     held: [],
+    unfinished: [],
   });
   expect(m.state.runs).toEqual(['inspect']);
 });
@@ -235,6 +237,51 @@ test('an interrupted dpkg is reported from its journal', async () => {
   const m = machine();
   m.state.interrupted = true;
   expect((await readApt(m.executor)).interrupted).toBe(true);
+});
+
+test.each([
+  'unpacked',
+  'half-configured',
+  'half-installed',
+  'triggers-awaited',
+  'triggers-pending',
+])(
+  'a package dpkg lists as %s is reported as unfinished, though the capture asks only for others',
+  async (status) => {
+    const m = machine();
+    m.install('curl', '8.14.1-2');
+    m.install('jq', '1.7.1-6', { status: status as 'unpacked' });
+    const reading = await readApt(m.executor, (row) => row.name === 'curl');
+    expect(reading.rows.map((row) => row.name)).toEqual(['curl']);
+    expect(reading).toMatchObject({
+      interrupted: false,
+      unfinished: [{ name: 'jq', architecture: 'arm64', version: '1.7.1-6', state: status }],
+    });
+  },
+);
+
+test('an unfinished package is named with the repair that works for its state', () => {
+  const of = (name: string, state: string, version = '1:2.0-1') => ({
+    name,
+    architecture: 'arm64',
+    state,
+    version,
+  });
+  expect(describeUnfinished([of('jq', 'half-configured')])).toBe(
+    'dpkg has not finished installing jq 1:2.0-1 (half-configured), so Handspike holds every apt change; run sudo dpkg --configure -a on the Node, then plan again',
+  );
+  expect(describeUnfinished([of('jq', 'half-installed')])).toBe(
+    'dpkg has not finished installing jq 1:2.0-1 (half-installed), so Handspike holds every apt change; run sudo apt-get install --reinstall jq=1:2.0-1 on the Node, then plan again',
+  );
+  expect(
+    describeUnfinished([
+      of('jq', 'unpacked'),
+      of('libc6:armhf', 'half-installed'),
+      ...['a1', 'a2', 'a3', 'a4', 'a5'].map((name) => of(name, 'unpacked')),
+    ]),
+  ).toBe(
+    'dpkg has not finished installing jq 1:2.0-1 (unpacked), libc6:armhf 1:2.0-1 (half-installed), a1 1:2.0-1 (unpacked), a2 1:2.0-1 (unpacked), a3 1:2.0-1 (unpacked) and 2 more, so Handspike holds every apt change; run sudo apt-get install --reinstall libc6:armhf=1:2.0-1 and then sudo dpkg --configure -a on the Node, then plan again',
+  );
 });
 
 test('a failed read rejects, naming the command and nothing apt printed', async () => {

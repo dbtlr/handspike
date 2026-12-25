@@ -1060,6 +1060,64 @@ test('an interrupted dpkg fails every change, telling the operator to run dpkg -
   expect(m.changesSince()).toEqual([]);
 });
 
+test('an unfinished package meets no declaration, and fails every apt change by name', async () => {
+  const m = aptMachine();
+  m.install('curl', '8.14.1-2');
+  m.install('broken', '1.0-1', { status: 'half-configured' });
+  m.state.published.set('jq', '1.7.1-6');
+  expect(await m.run(deb({ name: 'curl' }))).toMatchObject({ detail: 'already holds' });
+  for (const declared of [
+    deb({ name: 'broken' }),
+    deb({ name: 'broken', version: '1.0-1' }),
+    deb({ name: 'jq' }),
+    deb({ name: 'curl', state: 'absent' }),
+  ]) {
+    expect(await m.run(declared)).toMatchObject({
+      status: 'failed',
+      detail: expect.stringMatching(/broken 1\.0-1 \(half-configured\).*sudo dpkg --configure -a/u),
+    });
+  }
+  expect(m.changesSince()).toEqual([]);
+});
+
+test('an absence removes the one unfinished package, but never a half-installed one or beside another', async () => {
+  const m = aptMachine();
+  const gone = deb({ name: 'broken', state: 'absent' });
+  m.install('broken', '1.0-1', { status: 'half-installed' });
+  expect(await m.run(gone)).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('sudo apt-get install --reinstall broken=1.0-1'),
+  });
+  m.install('broken', '1.0-1', { status: 'unpacked' });
+  m.install('other', '2', { status: 'unpacked' });
+  expect(await m.run(gone)).toMatchObject({ status: 'failed' });
+  expect(m.changesSince()).toEqual([]);
+  m.install('other', '2');
+  expect(await m.run(gone)).toMatchObject({ status: 'completed' });
+  expect(m.changesSince()).toEqual(['apt-get remove broken']);
+});
+
+test('a package left unfinished between the check and the change stops the change', async () => {
+  const m = aptMachine();
+  m.state.published.set('jq', '1.7.1-6');
+  m.install('curl', '8.14.1-2');
+  m.state.onRefresh = () => m.install('broken', '1.0-1', { status: 'unpacked' });
+  expect(await m.run(deb({ name: 'jq' }))).toMatchObject({
+    status: 'failed',
+    detail: expect.stringContaining('broken 1.0-1 (unpacked)'),
+  });
+  expect(m.changesSince()).toEqual(['apt-get update --error-on=any']);
+});
+
+test('a checked package that dpkg no longer lists as fully installed has drifted', async () => {
+  const m = aptMachine();
+  m.install('curl', '8.14.1-2');
+  await m.run(deb({ name: 'curl' }));
+  expect((await m.check())[0]?.outcome).toBe('holds');
+  m.install('curl', '8.14.1-2', { status: 'half-configured' });
+  expect((await m.check())[0]?.outcome).toBe('drifted');
+});
+
 test('without apt in /usr/bin a present item fails as apt not present, and an absent one holds', async () => {
   const m = aptMachine();
   m.state.present = false;

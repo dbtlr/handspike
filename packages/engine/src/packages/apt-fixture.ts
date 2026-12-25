@@ -27,7 +27,14 @@ function aptArguments(args: readonly string[]) {
 type Known = {
   architecture: string;
   version: string;
-  status: 'installed' | 'config-files';
+  status:
+    | 'installed'
+    | 'config-files'
+    | 'half-installed'
+    | 'unpacked'
+    | 'half-configured'
+    | 'triggers-awaited'
+    | 'triggers-pending';
   want: 'install' | 'hold' | 'deinstall';
   mark: 'manual' | 'auto';
 };
@@ -97,6 +104,8 @@ export function scriptedApt() {
     passwordless: false,
     /** The version a refresh makes the index offer, by package. */
     published: new Map<string, string>(),
+    /** What another program does on the Node while a refresh runs. */
+    onRefresh: undefined as (() => void) | undefined,
     fail: new Map<string, RunResult | undefined>(),
     /** Every program run, as `<program> <args>`, with sudo's prefix left out. */
     runs: [] as string[],
@@ -212,7 +221,10 @@ export function scriptedApt() {
       return undefined;
     }
     const removed = targets.flatMap((each) => [each, ...(state.dependents.get(each) ?? [])]);
-    return [...new Set(removed)].filter(installed);
+    return [...new Set(removed)].filter((each) => {
+      const status = state.packages.get(each)?.status;
+      return status !== undefined && status !== 'config-files';
+    });
   };
   /** Whether a run with these options purges: an option given overrides apt's configuration. */
   const purges = (options: ReadonlyMap<string, string>) =>
@@ -276,6 +288,7 @@ export function scriptedApt() {
           : { code: 0, stdout: '', stderr: `W: ${failed}` };
       }
       state.refreshed = (state.refreshed ?? 1_797_378_520) + 60;
+      state.onRefresh?.();
       for (const [each, version] of state.published) {
         state.index.set(each, version);
       }

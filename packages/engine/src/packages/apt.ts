@@ -1,7 +1,14 @@
 import { unknownAtLimit } from '../executor/bounded.js';
 import type { Executor } from '../executor/executor.js';
 import { asRoot } from '../executor/sudo.js';
-import type { AptItem, AptObservation, AptOperation, AptPeer, PackageUpdate } from './schema.js';
+import type {
+  AptItem,
+  AptObservation,
+  AptOperation,
+  AptPeer,
+  AptUnfinished,
+  PackageUpdate,
+} from './schema.js';
 import { comparisons, debianRelease, within } from './versions.js';
 
 /**
@@ -97,6 +104,8 @@ export type AptPackage = {
   version: string;
   /** `apt-mark hold` keeps the package as it is. */
   held: boolean;
+  /** dpkg's state for the package, `installed` when nothing is left to do for it. */
+  state: string;
 };
 
 /** One installed package with why it was installed and, when the Node has an index, its update. */
@@ -123,6 +132,8 @@ export type AptReading = {
   rows: AptRow[];
   /** Every package `apt-mark hold` keeps, installed or not. */
   held: AptHeld[];
+  /** Every package dpkg has not finished installing, whichever packages the reading asked for. */
+  unfinished: AptUnfinished[];
 };
 
 /** The outcome of one change. The detail names the command, never what apt printed. */
@@ -165,6 +176,7 @@ export function parseDpkgList(text: string): {
       architecture,
       version,
       held: want === 'hold',
+      state: status,
     },
     present: !gone.has(status),
   }));
@@ -175,6 +187,54 @@ export function parseDpkgList(text: string): {
       held ? [{ name, architecture }] : [],
     ),
   };
+}
+
+/** The packages that dpkg has not finished installing: any apt command tries to finish them first. */
+export const unfinishedPackages = (packages: readonly AptPackage[]): AptUnfinished[] =>
+  packages.flatMap(({ architecture, name, state, version }) =>
+    state === 'installed' ? [] : [{ architecture, name, state, version }],
+  );
+
+/** dpkg removes or configures a package in this state only after it is unpacked again. */
+const needsReinstall = 'half-installed';
+
+/**
+ * The unfinished packages that hold a change of `item`: all of them, since any apt command also
+ * finishes them or fails. The one change that works is the removal of the only one itself.
+ */
+export function unfinishedInTheWay(
+  item: AptItem,
+  unfinished: readonly AptUnfinished[] = [],
+): readonly AptUnfinished[] {
+  const [only] = unfinished;
+  const removesIt =
+    item.state === 'absent' &&
+    unfinished.length === 1 &&
+    only !== undefined &&
+    only.state !== needsReinstall &&
+    matchesApt(only, item);
+  return removesIt ? [] : unfinished;
+}
+
+const namedUnfinished = 5;
+
+/** Names the unfinished packages, what they hold, and the operator's next step, for a person. */
+export function describeUnfinished(unfinished: readonly AptUnfinished[]): string {
+  const rest = unfinished.length - namedUnfinished;
+  const named = unfinished
+    .slice(0, namedUnfinished)
+    .map(({ name, state, version }) => `${name} ${version} (${state})`)
+    .join(', ');
+  const reinstall = unfinished.filter(({ state }) => state === needsReinstall);
+  const repairs = [
+    ...(reinstall.length
+      ? [
+          `sudo apt-get install --reinstall ${reinstall.map(({ name, version }) => `${name}=${version}`).join(' ')}`,
+        ]
+      : []),
+    ...(reinstall.length < unfinished.length ? ['sudo dpkg --configure -a'] : []),
+  ];
+  return `dpkg has not finished installing ${named}${rest > 0 ? ` and ${String(rest)} more` : ''}, so Handspike holds every apt change; run ${repairs.join(' and then ')} on the Node, then plan again`;
 }
 
 /** The names `apt-mark showmanual` or `showauto` prints, one a line. */
@@ -632,7 +692,7 @@ export const aptAdapter = {
  * the Node has a package index, whether the index offers a newer version, with every held package,
  * read as the managed account. `wanted` limits the packages read, such as to the declared ones
  * when the inventory is off. A reading that fails rejects, so it never stands for an empty
- * inventory.
+ * inventory. Unfinished packages are read whatever `wanted` limits, since each holds all apt work.
  */
 export async function readApt(
   executor: Executor,
@@ -648,6 +708,7 @@ export async function readApt(
       interrupted: false,
       rows: [],
       held: [],
+      unfinished: [],
     };
   }
   const { native, packages, held } = await aptAdapter.packages(executor);
@@ -686,5 +747,6 @@ export async function readApt(
       };
     }),
     held: held.filter(wanted),
+    unfinished: unfinishedPackages(packages),
   };
 }
