@@ -1,0 +1,1 @@
+- Add a worked example to `handspike-recipes` for agent skills and instructions files. It links skills from a repository pinned to a commit, and from the fleet's own files, into the folders that Claude Code, Codex, OpenCode, Grok and Antigravity read. It builds each harness's instructions file from shared rules, and limits a skill or a rule to Claude Code or to some Nodes.

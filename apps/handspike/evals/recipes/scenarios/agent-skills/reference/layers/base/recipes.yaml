@@ -1,0 +1,57 @@
+recipes:
+  pinned-repository:
+    inputs: [name, remote, commit]
+    steps:
+      checkout:
+        inputs:
+          DIR: '.local/share/fleet-skills/${name}'
+          REMOTE: '${remote}'
+          COMMIT: '${commit}'
+        check: |
+          test -e "$DIR/.git" || exit 1
+          # Naming both folders keeps Git from using a repository that holds the home folder.
+          export GIT_DIR="$PWD/$DIR/.git" GIT_WORK_TREE="$PWD/$DIR" GIT_OPTIONAL_LOCKS=0
+          test "$(git rev-parse --verify --quiet HEAD 2>/dev/null)" = "$COMMIT" || exit 2
+          changes=$(git status --porcelain --untracked-files=no) || exit 3
+          test -z "$changes" || exit 2
+        apply: |
+          export GIT_DIR="$PWD/$DIR/.git" GIT_WORK_TREE="$PWD/$DIR" GIT_TERMINAL_PROMPT=0
+          mkdir -p "$DIR" && git init --quiet || exit 3
+          git cat-file -e "$COMMIT^{commit}" 2>/dev/null ||
+            git fetch --quiet --depth 1 "$REMOTE" "$COMMIT" || exit 3
+          git checkout --quiet --force --detach "$COMMIT"
+        down: |
+          rm -rf -- "$DIR"
+    expose:
+      folder: { value: '~/.local/share/fleet-skills/${name}', requires: [checkout] }
+  shared-skill:
+    inputs: [skill, source, path]
+    files:
+      '~/.agents/skills/${skill}': { link: '${source}/${path}' }
+      '~/.claude/skills/${skill}': { link: '${source}/${path}' }
+  one-harness-skill:
+    inputs: [skill, source, path, folder]
+    files:
+      '${folder}/${skill}': { link: '${source}/${path}' }
+use:
+  community:
+    recipe: pinned-repository
+    with:
+      name: community
+      remote: https://example.com/org/skills.git
+      commit: 89abcdef0123456789abcdef0123456789abcdef
+  review:
+    recipe: shared-skill
+    with: { skill: review, source: { ref: community.folder }, path: skills/review }
+  release-notes:
+    recipe: shared-skill
+    with: { skill: release-notes, source: ~/.local/share/fleet-skills/own, path: release-notes }
+  commit-style:
+    recipe: one-harness-skill
+    with:
+      {
+        skill: commit-style,
+        source: ~/.local/share/fleet-skills/own,
+        path: commit-style,
+        folder: ~/.claude/skills,
+      }

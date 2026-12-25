@@ -36,6 +36,7 @@ const examples = markdownFiles(skill).map((path) => ({
 test('the skill holds examples in every file but the command references', () => {
   expect(examples.map(({ name }) => name)).toEqual([
     'SKILL.md',
+    'references/agent-skills.md',
     'references/composition.md',
     'references/files.md',
     'references/harnesses.md',

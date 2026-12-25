@@ -255,6 +255,9 @@ The settings files of agent harnesses such as Claude Code and Codex are a common
 The `handspike-recipes` skill shows single settings and MCP servers for them, and a
 Claude Code plugin pinned to a commit, in
 [`references/harnesses.md`](../apps/handspike/skills/handspike-recipes/references/harnesses.md).
+Skills for those harnesses, from a repository pinned to a commit or from the fleet's
+own files, and their instructions files are in
+[`references/agent-skills.md`](../apps/handspike/skills/handspike-recipes/references/agent-skills.md).
 
 | Hold | Effect |
 |---|---|

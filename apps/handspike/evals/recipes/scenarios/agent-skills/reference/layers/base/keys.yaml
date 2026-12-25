@@ -1,0 +1,7 @@
+opencode-claude-skills:
+  path: ~/.config/opencode/opencode.json
+  format: json
+  key: [permissions]
+  hold: contain
+  value:
+    - { action: skill, resource: commit-style, effect: deny }
