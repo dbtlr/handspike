@@ -374,8 +374,9 @@ On the Linux test machine, the test checks that:
 5. `state: absent` for `libiperf0` is held, because apt would also remove `iperf3`, and the hold names `iperf3`. `state: absent` for `iperf3` removes it, dpkg lists it with only its configuration files, `libiperf0` stays installed, and `handspike state` reports `libiperf0` as an undeclared dependency.
 6. A withdrawn declaration of `hello` retires its check and leaves the package installed, and `handspike state` reports it undeclared.
 7. `handspike state` shows the apt rows with their installed versions, the outdated packages of the base image, the undeclared packages with their reasons, and the time the index was last refreshed.
-8. With `apt.elevation: user` and the sudo rule `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get` in `/etc/sudoers.d`, the plan sends an install with ordinary work, and an ordinary apply installs `tree` with no password. With the rule removed, an ordinary apply of `figlet` ends with that operation failed as needing sudo and exits 80. The next plan holds it as a discovered need, and an authorized apply installs it.
-9. A second plan after the applies settle needs no operation.
+8. Under the default elevation, an ordinary apply takes the installed `hello` under management with no sudo. While a package that the test leaves half-configured is on the machine, the plan holds the removal of `hello` and names that package, its state and `sudo dpkg --configure -a`. `handspike state` names it too. An authorized apply exits 75, as held, and changes neither package. After the repair, the removal goes ahead.
+9. With `apt.elevation: user` and the sudo rule `user ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get` in `/etc/sudoers.d`, the plan sends an install with ordinary work, and an ordinary apply installs `tree` with no password. With the rule removed, an ordinary apply of `figlet` ends with that operation failed as needing sudo and exits 80. The next plan holds it as a discovered need, and an authorized apply installs it.
+10. A second plan after the applies settle needs no operation.
 
 ### Prove workspace placement
 

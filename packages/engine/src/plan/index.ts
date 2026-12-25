@@ -10,7 +10,7 @@ import { jobsPlanner } from './jobs.js';
 import { keysPlanner } from './keys.js';
 import { packagesPlanner } from './packages.js';
 import { scriptsPlanner } from './scripts.js';
-import type { AgentHolds, Change, Observations, Planner } from './types.js';
+import type { AgentHolds, Change, Observations, Planner, WaitsForStage } from './types.js';
 
 /** One planner per capture source, in the order capture runs them. */
 export const planners: readonly Planner[] = [
@@ -36,6 +36,8 @@ export async function plan(
   discovered?: ReadonlyMap<string, string>,
   /** Whether the Node's Agent holds a formula, for a planner that can plan a change two ways. */
   holds?: AgentHolds,
+  /** Whether an operation waits for a stage, for a planner whose operations can change another's. */
+  waitsForStage?: WaitsForStage,
 ): Promise<Change[]> {
   const named = only ?? [];
   const selected =
@@ -43,7 +45,15 @@ export async function plan(
   const changes: Change[] = [];
   for (const planner of selected) {
     changes.push(
-      ...(await planner.plan(composed, observations, home, finishingRun, discovered, holds)),
+      ...(await planner.plan(
+        composed,
+        observations,
+        home,
+        finishingRun,
+        discovered,
+        holds,
+        waitsForStage,
+      )),
     );
   }
   return mergeSameOperation(

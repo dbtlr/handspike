@@ -1112,6 +1112,61 @@ describe.runIf(runs)('the apt adapter on the linux guest', () => {
     }
   });
 
+  test('an installed package is taken under management without sudo, and an unfinished one holds every apt change', async () => {
+    const kept: Declared[] = [
+      { name: 'iperf3', state: 'absent' },
+      { name: upgraded, version: 'latest' },
+    ];
+    // `hello` is installed and undeclared. The default elevation asks for sudo only to change it.
+    declare([...kept, { name: 'hello' }]);
+    const adopts = await untilPlan(
+      'takes hello under management',
+      (seen) => seen.held.length === 0 && operationsOf(seen).includes(itemOf('hello')),
+    );
+    expect(adopts.run).toHaveLength(1);
+    expect(adopts.run[0]?.needsSudo).toBeUndefined();
+    const adopted = await apply(false);
+    expect(adopted.code, adopted.stderr).toBe(0);
+    expect(adopted.operations).toMatchObject([{ id: itemOf('hello'), status: 'completed' }]);
+    await untilSettled();
+
+    // Its configuration script fails until the operator repairs what it needs.
+    const broken = 'handspike-rig-broken';
+    const repaired = '/var/local/handspike-apt-rig/repaired';
+    const left = await asRoot(`cd /var/local/handspike-apt-rig
+      mkdir -p broken/DEBIAN
+      printf 'Package: ${broken}\nVersion: 1:2.0-1\nArchitecture: all\nMaintainer: Example <test@example.com>\nDescription: disposable\n' > broken/DEBIAN/control
+      printf '#!/bin/sh\ntest -e ${repaired}\n' > broken/DEBIAN/postinst
+      chmod 755 broken/DEBIAN/postinst
+      dpkg-deb --build broken broken.deb && ! dpkg -i broken.deb`);
+    expect(left.code, left.stderr).toBe(0);
+    expect(await dpkg(broken)).toBe('iF 1:2.0-1');
+    const named = `${broken} 1:2.0-1 (half-configured)`;
+    declare([...kept, { name: 'hello', state: 'absent' }]);
+    const planned = await untilPlan(
+      'holds the removal of hello',
+      (seen) => JSON.stringify(heldOf(seen, 'hello')?.reason ?? '').includes(named),
+      true,
+    );
+    say(`unfinished hold: ${JSON.stringify(heldOf(planned, 'hello'))}`);
+    expect(planned.run).toEqual([]);
+    expect((await apply(true)).code).toBe(heldExit);
+    expect(await dpkg('hello')).toMatch(/^ii /u);
+    expect(await dpkg(broken)).toBe('iF 1:2.0-1');
+    const shown = await guestOrFail().run(`HOME="$PWD/home" ./handspike state`);
+    expect(`${shown.stdout}${shown.stderr}`).toContain(named);
+
+    const repair = await asRoot(`touch ${repaired} && dpkg --configure -a`);
+    expect(repair.code, repair.stderr).toBe(0);
+    await untilAuthorizedPlans('removes hello after the repair', [itemOf('hello')]);
+    await appliedWithSudo();
+    expect(await dpkg('hello')).not.toMatch(/^ii/u);
+    say(`dpkg ${broken} after the repair: ${await dpkg(broken)}`);
+    declare(kept);
+    await untilPlan('retires nothing more', (seen) => seen.held.length === 0);
+    await untilSettled();
+  });
+
   test('apt.elevation user installs through a sudo rule, and discovers a need without one', async () => {
     const kept: Declared[] = [
       { name: 'iperf3', state: 'absent' },

@@ -397,6 +397,7 @@ function planApt(
       detail,
       op,
       ...(hold ? { hold } : {}),
+      ...(write || waiting || stale ? {} : { recordsOnly: true }),
     });
   }
   return [...changes, ...[...monitored.values()].map(retirement)];
@@ -414,13 +415,14 @@ function guarded(item: AptItem, guards: AptGuards) {
 const byName = (a: AptPeer, b: AptPeer) => (a.name < b.name ? -1 : 1);
 
 /**
- * What an operator's apply of one package may do to the others: their ranges bind, not opt-ins. One
- * that changes the network never moves with another, since only its own operation has the proof.
+ * What an operator's apply of one package may do to the others: their ranges bind, not opt-ins.
+ * Those in `fixed` never move with another. One that changes the network has the proof only in its
+ * own operation, and one that waits for a stage of a procedure moves only when that releases it.
  */
-const appliedPeers = (items: readonly AptItem[], onNetwork: ReadonlySet<string>) =>
+const appliedPeers = (items: readonly AptItem[], fixed: ReadonlySet<string>) =>
   items
     .flatMap(({ name, version }): AptPeer[] => {
-      if (onNetwork.has(name)) {
+      if (fixed.has(name)) {
         return [{ name }];
       }
       return version && version !== 'latest' ? [{ name, within: version }] : [];
@@ -455,7 +457,7 @@ export function packagePlaces(
 
 export const packagesPlanner: Planner = {
   provider: 'packages',
-  async plan(composed, observations, _home, _run, discovered) {
+  async plan(composed, observations, _home, _run, discovered, _holds, waitsForStage) {
     const { packages, host } = composed;
     const items = selectedItems(packages);
     const brew = items.filter((item) => item.manager === 'brew');
@@ -489,6 +491,11 @@ export const packagesPlanner: Planner = {
           : [],
       ),
     );
+    const staged = new Set(
+      apt
+        .filter((item) => waitsForStage?.(operation(packageFormula, item)))
+        .map(({ name }) => name),
+    );
     const policy = updatePolicy.parse({
       intervalSeconds: host.packageUpdateInterval ?? dailySeconds,
       itemFormulaVersion: packageFormula.version,
@@ -521,7 +528,7 @@ export const packagesPlanner: Planner = {
       ...planApt(
         apt,
         conflicts,
-        { aptPins: pins, aptPeers: appliedPeers(unpinned, onNetwork) },
+        { aptPins: pins, aptPeers: appliedPeers(unpinned, onNetwork.union(staged)) },
         data,
         skipped,
         selectionDigest(packages, 'apt'),
