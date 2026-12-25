@@ -1,8 +1,6 @@
 import { lstat, readFile } from 'node:fs/promises';
 
-import { FatalError } from '@loomcli/core';
 import type { Host, Middleware } from '@loomcli/core';
-import type { ServiceDetail } from '@loomcli/plugins/service';
 
 import { RunsAsRootError } from '../serve-rules.js';
 import {
@@ -19,7 +17,6 @@ import {
   daemonFile,
   daemonLogFile,
   DaemonNeedsRootError,
-  desktopSession,
   installDaemon,
   readDaemon,
   resolveDaemonValues,
@@ -27,11 +24,13 @@ import {
   requireDistributed,
   systemLayout,
   uninstallDaemon,
+  watchDaemon,
 } from './manage.js';
-import type { DaemonLayout, DaemonRun, DaemonState } from './manage.js';
+import type { DaemonLayout, DaemonRun, DaemonState, StatusRow } from './manage.js';
 import type { launchDaemon } from './plugin.js';
 import { routeServiceChild, serviceChildren } from './route.js';
 import type { ServiceChild } from './route.js';
+import { daemonFault } from './stability.js';
 
 /**
  * Handles each `service` child before Loom's runs. Every other command goes straight on to Loom,
@@ -43,7 +42,8 @@ import type { ServiceChild } from './route.js';
  *   `requireDistributed`, as Loom's install does. For `status` it prints the same text layout as
  *   Loom's status, with the daemon's file as the unit and `daemonDetails` as the rows. No JSON
  *   result exists for the daemon's status, since a middleware cannot call `out.results`, so
- *   `--format` does not change it. For `loom-fallback` it warns,
+ *   `--format` does not change it. With `--check` it prints that report, then fails unless the
+ *   daemon keeps running (`daemonFault`). For `loom-fallback` it warns,
  *   naming the state folder `serviceEnvironment` pins, then continues. For a non-root `uninstall`
  *   it reads the login-session agent's pinned state folder with `installedUnitVariables` before
  *   continuing, and names it after Loom's child succeeds (see `routeServiceChild`); when that file is
@@ -88,7 +88,7 @@ async function onLinux(
   }
   const outcome = await continueChain();
   if (child === 'install' && outcome === 'dispatched') {
-    await ensureLingering(host, (message) => out.warn(message));
+    await ensureLingering(host, out);
   }
 }
 
@@ -122,11 +122,7 @@ async function onMacOS(context: Context, child: ServiceChild, run: DaemonRun): P
       await out.warn(
         `The Agent is installed in ${account}'s login session, so it starts at login and stops at logout. To install it to start at boot, run ${moveCommand(account, pinned.HANDSPIKE_AGENT_STATE ?? '')}.`,
       );
-      if (host.uid === undefined || (await desktopSession(run, host.uid))) {
-        await continueChain();
-        return;
-      }
-      await installForNextLogin(context, account, host.uid, pinned);
+      await continueChain();
       return;
     }
     case 'loom': {
@@ -152,66 +148,9 @@ async function onMacOS(context: Context, child: ServiceChild, run: DaemonRun): P
   }
 }
 
-/**
- * `service install` without root for an account with no desktop session, so no `gui/<uid>` domain
- * for launchd to load the agent into. Loom's install writes and records the agent's file in
- * `~/Library/LaunchAgents`, then fails at `launchctl enable`, which needs that domain; launchd
- * loads the file itself at the account's next login. So the install succeeds once the file Loom
- * wrote pins the values `serviceEnvironment` chose, saying the Agent starts at the next login;
- * any other failure is Loom's own and is thrown as it is.
- *
- * Workaround for LM-s120: Loom 0.20 has no install-only mode and reports manager failures as
- * plain FatalErrors. Match only its missing-domain error for this job, failing closed if the
- * wording changes. A pre-existing file can pin the same values even when Loom refused to write it.
- */
-async function installForNextLogin(
-  { host, next: continueChain, out }: Context,
-  account: string,
-  uid: number,
-  pinned: Readonly<Record<string, string>>,
-): Promise<void> {
-  try {
-    await continueChain();
-    return;
-  } catch (error) {
-    const target = `gui/${String(uid)}/${serviceLabel}`;
-    const missingSession = (code: number) =>
-      `launchctl enable ${target} exited with ${String(code)}. Run launchctl print ${target} to see why.`;
-    if (
-      !(error instanceof FatalError) ||
-      (error.message !== missingSession(112) && error.message !== missingSession(125)) ||
-      !(await writtenAsPinned(host, pinned))
-    ) {
-      throw error;
-    }
-  }
-  await out.success(
-    `Installed ${serviceLabel} in ${account}'s login session. ${account} has no desktop session, so the Agent starts at their next login.`,
-  );
-}
-
-// Whether the login-session agent's file is there and pins the state folder and address chosen.
-async function writtenAsPinned(
-  host: Host,
-  pinned: Readonly<Record<string, string>>,
-): Promise<boolean> {
-  let text: string;
-  try {
-    text = await readFile(loomUnitPath(host), 'utf8');
-  } catch {
-    return false;
-  }
-  const variables = installedUnitVariables(text, 'launchd');
-  return (
-    variables !== undefined &&
-    variables.HANDSPIKE_AGENT_LISTEN === pinned.HANDSPIKE_AGENT_LISTEN &&
-    variables.HANDSPIKE_AGENT_STATE === pinned.HANDSPIKE_AGENT_STATE
-  );
-}
-
 // Carries the child out on the LaunchDaemon; Loom's child never runs.
 async function onDaemon(
-  { graph, host, out, ownOptions }: Context,
+  { graph, host, out, ownOptions, request }: Context,
   child: ServiceChild,
   run: DaemonRun,
 ): Promise<void> {
@@ -243,9 +182,16 @@ async function onDaemon(
       return;
     }
     case 'status': {
-      const state = await readDaemon(run, serviceLabel);
-      const details = await daemonDetails(run, state);
-      await out.print(await statusText(run, state, details));
+      if (request?.options.check !== true) {
+        await printStatus(run, out, await readDaemon(run, serviceLabel));
+        return;
+      }
+      const watched = await watchDaemon(run, serviceLabel);
+      await printStatus(run, out, watched.state);
+      const fault = daemonFault(serviceLabel, watched);
+      if (fault !== undefined) {
+        throw fault;
+      }
       return;
     }
     default: {
@@ -253,6 +199,10 @@ async function onDaemon(
       await out.success(`${controlLines[child]} ${serviceLabel}.`);
     }
   }
+}
+
+async function printStatus(run: DaemonRun, out: Context['out'], state: DaemonState): Promise<void> {
+  await out.print(await statusText(run, state, await daemonDetails(run, state)));
 }
 
 const controlLines = { restart: 'Restarted', start: 'Started', stop: 'Stopped' } as const;
@@ -266,24 +216,28 @@ const controlLines = { restart: 'Restarted', start: 'Started', stop: 'Stopped' }
 async function statusText(
   run: DaemonRun,
   state: DaemonState,
-  details: readonly ServiceDetail[],
+  details: readonly StatusRow[],
 ): Promise<string> {
   const output =
     state.account === undefined ? [] : [await outputRow(daemonLogFile(run, state.account))];
-  const rows = [{ name: 'unit', value: daemonFile(run, serviceLabel) }, ...output, ...details];
-  const column = Math.max(...rows.map(({ name }) => name.length)) + 2;
+  const rows: readonly StatusRow[] = [
+    ['unit', daemonFile(run, serviceLabel)],
+    ...output,
+    ...details,
+  ];
+  const column = Math.max(...rows.map(([name]) => name.length)) + 2;
   const summary = state.running
     ? `running${state.pid === undefined ? '' : ` (pid ${String(state.pid)})`}`
     : state.state;
   return [
     `${serviceLabel}: ${summary}`,
-    ...rows.map(({ name, value }) => `  ${name.padEnd(column)}${value}`),
+    ...rows.map(([name, value]) => `  ${name.padEnd(column)}${value}`),
   ].join('\n');
 }
 
-async function outputRow(path: string): Promise<ServiceDetail> {
+async function outputRow(path: string): Promise<StatusRow> {
   const file = await lstat(path).catch(() => undefined);
-  return { name: 'output', value: `${path}${file?.isFile() === true ? '' : ' (file missing)'}` };
+  return ['output', `${path}${file?.isFile() === true ? '' : ' (file missing)'}`];
 }
 
 async function isPresent(path: string): Promise<boolean> {

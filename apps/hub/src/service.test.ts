@@ -95,7 +95,7 @@ test('the unit carries a relative Fleet checkout as an absolute path from the in
   });
 });
 
-test('the probe reports a ready Hub as an ok health row, verified by its trust anchor', async () => {
+test('the probe reports a ready Hub as ok health, verified by its trust anchor', async () => {
   const server = await serveTls(
     hubApp({
       authenticate: () => undefined,
@@ -104,9 +104,9 @@ test('the probe reports a ready Hub as an ok health row, verified by its trust a
       version: '0.5.2',
     }).fetch,
   );
-  expect(await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` })).toEqual([
-    { name: 'health', value: 'ok, hub 0.5.2' },
-  ]);
+  expect(await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` })).toEqual({
+    health: 'ok, hub 0.5.2',
+  });
 });
 
 test('the probe verifies a Hub reached at its loopback by the first name it serves as', async () => {
@@ -119,9 +119,9 @@ test('the probe verifies a Hub reached at its loopback by the first name it serv
       HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}`,
       HANDSPIKE_HUB_NAMES: 'hub.example.com,hub-b.example.com',
     }),
-  ).toEqual([{ name: 'health', value: 'ok, hub 0.5.2' }]);
-  const [row] = await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` });
-  expect(row?.value).toMatch(/^no answer: /u);
+  ).toEqual({ health: 'ok, hub 0.5.2' });
+  const { health } = await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` });
+  expect(health).toMatch(/^no answer: /u);
 });
 
 test('a Hub that has never served is named so, and nothing is asked', async () => {
@@ -136,13 +136,13 @@ test('a Hub that has never served is named so, and nothing is asked', async () =
   });
   onTestFinished(() => server.stop(true));
   openDatabase(databasePath).close();
-  const [row] = await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` });
-  expect(row?.value).toMatch(/^no answer: .*never served/u);
-  const [none] = await probe({
+  const { health } = await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` });
+  expect(health).toMatch(/^no answer: .*never served/u);
+  const none = await probe({
     HANDSPIKE_HUB_DATABASE: `${makeScratchDirectory('hub-service-none')}/hub.db`,
     HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}`,
   });
-  expect(none?.value).toMatch(/^no answer: /u);
+  expect(none.health).toMatch(/^no answer: /u);
   expect(asked).toEqual([]);
 });
 
@@ -150,9 +150,8 @@ test('the probe does not take an Agent at the address for the Hub', async () => 
   const server = await serveTls(() =>
     Response.json({ program: 'agent', status: 'ok', version: '0.5.2' }),
   );
-  const [row] = await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` });
-  expect(row?.name).toBe('health');
-  expect(row?.value).toBe('not the Hub: an agent answered at that address');
+  const { health } = await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` });
+  expect(health).toBe('not the Hub: an agent answered at that address');
 });
 
 test('the probe reports an unavailable Hub with its cause', async () => {
@@ -164,18 +163,17 @@ test('the probe reports an unavailable Hub with its cause', async () => {
       version: '0.5.2',
     }).fetch,
   );
-  expect(await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` })).toEqual([
-    { name: 'health', value: 'unavailable, hub 0.5.2: The database is behind.' },
-  ]);
+  expect(await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${server.port}` })).toEqual({
+    health: 'unavailable, hub 0.5.2: The database is behind.',
+  });
 });
 
 test('the probe reports a Hub that does not answer', async () => {
   const server = await serveTls(() => new Response());
   const port = server.port;
   await server.stop(true);
-  const [row] = await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${port}` });
-  expect(row?.name).toBe('health');
-  expect(row?.value).toMatch(/^no answer: /);
+  const { health } = await probe({ HANDSPIKE_HUB_LISTEN: `127.0.0.1:${port}` });
+  expect(health).toMatch(/^no answer: /);
 });
 
 test('the application carries the service group, running serve', async () => {

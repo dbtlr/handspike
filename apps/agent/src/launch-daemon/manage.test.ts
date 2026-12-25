@@ -31,6 +31,7 @@ import type { DaemonLayout, DaemonRun } from './manage.js';
 import { mockHost } from './mock-host.js';
 import { daemonPlist, daemonTemporaryPrefix } from './plist.js';
 import type { DaemonValues } from './plist.js';
+import { DaemonNotRunningError } from './stability.js';
 
 // The paths whose handles were flushed with `sync`, in order, so a test can see a folder flushed.
 const synced = vi.hoisted((): { paths: string[] } => ({ paths: [] }));
@@ -123,6 +124,8 @@ type World = {
   others?: Readonly<Record<string, ProgramAnswer>>;
   /** What `launchctl print system/<label>` prints for a loaded job; `printed` when omitted. */
   printed?: string;
+  /** What each later print of a loaded job says, in turn, before `printed`. */
+  prints?: string[];
   /** The exit code of every bootstrap. */
   bootstrap?: number;
   /** The exit code of `launchctl print system/<label>` when it is neither 0 nor 113. */
@@ -149,7 +152,9 @@ function fakeSystem(world: World) {
         world.pending = (world.pending ?? 0) - 1;
         return { stdout: world.printed ?? printed };
       }
-      return world.loaded ? { stdout: world.printed ?? printed } : { code: 113 };
+      return world.loaded
+        ? { stdout: world.prints?.shift() ?? world.printed ?? printed }
+        : { code: 113 };
     }
     if (verb === 'bootout') {
       const answer = world.loaded ? {} : { code: 113 };
@@ -168,12 +173,12 @@ function fakeSystem(world: World) {
 
 async function daemonRun(world: World, uid = 0, home = '/var/root') {
   const layout = await scratchLayout();
-  const { calls, host } = await mockHost(
+  const { calls, host, mock } = await mockHost(
     { env: { HOME: home, USER: uid === 0 ? 'root' : 'user' }, platform: 'darwin', uid },
     fakeSystem(world),
   );
   const run: DaemonRun = { host, layout, signal: new AbortController().signal };
-  return { calls, layout, run };
+  return { calls, layout, mock, run };
 }
 
 const request = {
@@ -578,6 +583,8 @@ describe('installDaemon', () => {
       `launchctl print system/${label}`,
       `launchctl enable system/${label}`,
       `launchctl bootstrap system ${jobFile(layout)}`,
+      `launchctl print system/${label}`,
+      `launchctl print system/${label}`,
     ]);
     expect(await readdir(layout.daemonsFolder)).toEqual([`${label}.plist`]);
   });
@@ -609,6 +616,8 @@ describe('installDaemon', () => {
       `launchctl print system/${label}`,
       `launchctl enable system/${label}`,
       `launchctl bootstrap system ${jobFile(layout)}`,
+      `launchctl print system/${label}`,
+      `launchctl print system/${label}`,
     ]);
   });
 
@@ -625,6 +634,8 @@ describe('installDaemon', () => {
       `launchctl print system/${label}`,
       `launchctl enable system/${label}`,
       `launchctl bootstrap system ${jobFile(layout)}`,
+      `launchctl print system/${label}`,
+      `launchctl print system/${label}`,
     ]);
   });
 
@@ -676,6 +687,8 @@ describe('installDaemon', () => {
       `launchctl print system/${label}`,
       `launchctl enable system/${label}`,
       `launchctl bootstrap system ${jobFile(layout)}`,
+      `launchctl print system/${label}`,
+      `launchctl print system/${label}`,
     ]);
   });
 
@@ -930,7 +943,8 @@ describe('controlDaemon', () => {
   ] as const)('%s kickstarts a loaded job', async (verb, loaded, call) => {
     const { calls, run } = await daemonRun({ loaded });
     await controlDaemon(run, label, verb);
-    expect(calls).toEqual([`launchctl print system/${label}`, call]);
+    const print = `launchctl print system/${label}`;
+    expect(calls).toEqual([print, call, print, print]);
   });
 
   test.each(['start', 'restart'] as const)(
@@ -943,9 +957,87 @@ describe('controlDaemon', () => {
         `launchctl print system/${label}`,
         `launchctl enable system/${label}`,
         `launchctl bootstrap system ${jobFile(layout)}`,
+        `launchctl print system/${label}`,
+        `launchctl print system/${label}`,
       ]);
     },
   );
+});
+
+// What launchd prints of a job it started, of one that has yet to run, and of one that exits with 78
+// each time it runs.
+const runningAs = (pid: number, runs: number) =>
+  `\tstate = running\n\tpid = ${String(pid)}\n\truns = ${String(runs)}\n`;
+const neverRan = '\tstate = not running\n\truns = 0\n\tlast exit code = (never exited)\n';
+const keepsExiting = '\tstate = spawn scheduled\n\truns = 2\n\tlast exit code = 78: EX_CONFIG\n';
+
+describe('a started daemon', () => {
+  const verbs = [
+    ['install', async (run: DaemonRun) => installDaemon(run, userValues())],
+    ['start', async (run: DaemonRun) => controlDaemon(run, label, 'start')],
+    ['restart', async (run: DaemonRun) => controlDaemon(run, label, 'restart')],
+  ] as const;
+
+  test.each(verbs)(
+    '%s succeeds when the same process runs three seconds later',
+    async (_, start) => {
+      const { layout, mock, run } = await daemonRun({
+        loaded: false,
+        prints: [runningAs(42, 1), runningAs(42, 1)],
+      });
+      await writeFile(jobFile(layout), daemonPlist(userValues()));
+      await start(run);
+      expect(mock.waited).toEqual([3000]);
+    },
+  );
+
+  test.each(verbs)('%s fails when the daemon stops within three seconds', async (_, start) => {
+    const { layout, run } = await daemonRun({
+      loaded: false,
+      prints: [runningAs(42, 1), keepsExiting],
+    });
+    await writeFile(jobFile(layout), daemonPlist(userValues()));
+    const started = start(run);
+    await expect(started).rejects.toThrow(DaemonNotRunningError);
+    await expect(started).rejects.toThrow(/exited with 78/u);
+    await expect(started).rejects.toThrow(`launchctl print system/${label}`);
+  });
+
+  test('install waits for a first run that launchd starts late, then three seconds more', async () => {
+    const { mock, run } = await daemonRun({
+      loaded: false,
+      prints: [neverRan, neverRan, neverRan],
+    });
+    await installDaemon(run, userValues());
+    expect(mock.waited).toEqual([250, 250, 250, 3000]);
+  });
+
+  test('install fails when a daemon that started late then stops', async () => {
+    const { run } = await daemonRun({
+      loaded: false,
+      prints: [neverRan, runningAs(42, 1), keepsExiting],
+    });
+    await expect(installDaemon(run, userValues())).rejects.toThrow(/exited with 78/u);
+  });
+
+  test('install fails when launchd starts nothing within ten seconds', async () => {
+    const { mock, run } = await daemonRun({ loaded: false, printed: neverRan });
+    await expect(installDaemon(run, userValues())).rejects.toThrow(DaemonNotRunningError);
+    expect(mock.waited.reduce((sum, each) => sum + each, 0)).toBe(10_000);
+  });
+
+  test.each([
+    ['another process', runningAs(42, 1), runningAs(57, 2)],
+    ['a first process that already ran twice', neverRan, runningAs(57, 2)],
+  ])('install fails when it finds %s running three seconds later', async (_, first, last) => {
+    const { run } = await daemonRun({ loaded: false, prints: [first, last] });
+    await expect(installDaemon(run, userValues())).rejects.toThrow(/restarted during the check/u);
+  });
+
+  test('restart of a loaded job fails when launchd started nothing', async () => {
+    const { run } = await daemonRun({ loaded: true, printed: neverRan });
+    await expect(controlDaemon(run, label, 'restart')).rejects.toThrow(DaemonNotRunningError);
+  });
 });
 
 describe('readDaemon', () => {
@@ -1015,11 +1107,13 @@ describe('daemonDetails', () => {
   test('names the domain, the account, and the health asked at the job’s address', async () => {
     const { layout, run } = await daemonRun({ loaded: true }, 501, `${scratchRoot}/no-home`);
     await writeFile(jobFile(layout), installedJob('user', '/srv/agent', '127.0.0.1:1'));
-    const rows = await daemonDetails(run, state);
-    expect(rows.map((row) => row.name)).toEqual(['domain', 'account', 'health']);
-    expect(rows[0]?.value).toBe('system');
-    expect(rows[1]?.value).toBe('user');
-    expect(rows[2]?.value).toMatch(/^no answer: /u);
+    const details = await daemonDetails(run, state);
+    expect(details.map(([name]) => name)).toEqual(['domain', 'account', 'health']);
+    expect(details.slice(0, 2)).toEqual([
+      ['domain', 'system'],
+      ['account', 'user'],
+    ]);
+    expect(details[2]?.[1]).toMatch(/^no answer: /u);
   });
 
   test('run as the account, finds its login-session agent by the file in its own home', async () => {
@@ -1028,9 +1122,8 @@ describe('daemonDetails', () => {
     await writeFile(join(home, 'Library', 'LaunchAgents', `${label}.plist`), 'agent');
     const { calls, layout, run } = await daemonRun({ loaded: true }, 501, home);
     await writeFile(jobFile(layout), installedJob('user', '/srv/agent', '127.0.0.1:1'));
-    const rows = await daemonDetails(run, state);
-    const conflict = rows.find((row) => row.name === 'conflict');
-    expect(conflict?.value).toContain('handspike-agent service uninstall');
+    const details = await daemonDetails(run, state);
+    expect(new Map(details).get('conflict')).toContain('handspike-agent service uninstall');
     expect(calls).toEqual([]);
   });
 
@@ -1041,14 +1134,14 @@ describe('daemonDetails', () => {
     const unloaded = await daemonRun({ gui: 113, loaded: true }, 0, home);
     await writeFile(jobFile(unloaded.layout), installedJob('user', '/srv/agent', '127.0.0.1:1'));
     const quiet = await daemonDetails(unloaded.run, state);
-    expect(quiet.map((row) => row.name)).toEqual(['domain', 'account', 'health']);
+    expect(quiet.map(([name]) => name)).toEqual(['domain', 'account', 'health']);
     expect(unloaded.calls).toEqual([
       dsclCall,
       `launchctl print gui/${String(accountIds.uid)}/${label}`,
     ]);
     const loaded = await daemonRun({ gui: 0, loaded: true }, 0, home);
     await writeFile(jobFile(loaded.layout), installedJob('user', '/srv/agent', '127.0.0.1:1'));
-    const rows = await daemonDetails(loaded.run, state);
-    expect(rows.find((row) => row.name === 'conflict')?.value).toContain('as user');
+    const details = await daemonDetails(loaded.run, state);
+    expect(new Map(details).get('conflict')).toContain('as user');
   });
 });

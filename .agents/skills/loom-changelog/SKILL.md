@@ -3,7 +3,7 @@ name: loom-changelog
 description: Use when finishing a consumer-visible change to a Loom package or cutting its version. Add a change fragment in the package's fragment folder for every consumer-visible change, validate it with loom changelog check, cut a version or a prerelease with loom changelog write, and print a version's release notes with loom changelog notes.
 ---
 
-<!-- Managed by loom init 0.21.0. sha256:0d8ef4414d1052b64e54df77a75e309db832f3843b635ed3e33c6d401c5bcd0b -->
+<!-- Managed by loom init 0.22.0. sha256:0d8ef4414d1052b64e54df77a75e309db832f3843b635ed3e33c6d401c5bcd0b -->
 
 # Keep the changelog
 

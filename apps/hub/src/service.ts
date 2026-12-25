@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { probeHealth } from '@handspike/service/health-probe.js';
 import { parseListen } from '@handspike/service/listen.js';
 import type { Host } from '@loomcli/core';
-import type { ProbeContext, ServiceDetail, ServiceSettings } from '@loomcli/plugins/service';
+import type { ServiceSettings, StatusContext } from '@loomcli/plugins/service';
 
 import { databasePathFrom, defaultListen, servingNames } from './actions/serve.js';
 import { storedTrustAnchor } from './store/trust-anchor.js';
@@ -77,16 +77,16 @@ function anchorToProbe(path: string): { readonly anchor: string } | { readonly n
 /**
  * Asks the running Hub for its health, at the address the status host's environment names, over
  * HTTPS verified by the trust anchor its store holds and the first name it serves as, and reports
- * the answer as a `health` row. A Hub whose store holds no anchor has never served, and is not
+ * the answer as the `health` member of the status. A Hub whose store holds no anchor has never served, and is not
  * asked.
  */
 export async function probeHub({
   host,
   signal,
 }: {
-  readonly host: Pick<ProbeContext['host'], 'cwd' | 'env'>;
+  readonly host: Pick<StatusContext['host'], 'cwd' | 'env'>;
   readonly signal: AbortSignal;
-}): Promise<readonly ServiceDetail[]> {
+}): Promise<{ readonly health: string }> {
   const listen = host.env.HANDSPIKE_HUB_LISTEN || defaultListen;
   const given = (host.env.HANDSPIKE_HUB_NAMES ?? '')
     .split(',')
@@ -99,22 +99,13 @@ export async function probeHub({
     found = anchorToProbe(databasePathFrom(host, host.env.HANDSPIKE_HUB_DATABASE || undefined));
     [name] = servingNames(given, parseListen(listen).hostname);
   } catch (error) {
-    return [
-      {
-        name: 'health',
-        value: `no answer: ${error instanceof Error ? error.message : String(error)}`,
-      },
-    ];
+    return { health: `no answer: ${error instanceof Error ? error.message : String(error)}` };
   }
   if ('none' in found) {
-    return [{ name: 'health', value: `no answer: ${found.none}` }];
+    return { health: `no answer: ${found.none}` };
   }
-  return probeHealth({
-    listen,
-    program: 'hub',
-    signal,
-    tls: { anchor: found.anchor, name: name ?? '' },
-  });
+  const tls = { anchor: found.anchor, name: name ?? '' };
+  return { health: await probeHealth({ listen, program: 'hub', signal, tls }) };
 }
 
 /** What the Hub tells Loom's service plugin. */
@@ -125,6 +116,6 @@ export const hubService: ServiceSettings = {
   // such as for a newer database or a port in use, would leave no trace on macOS. The path is
   // relative to the home the unit runs from; `service install` makes its folder.
   output: serviceOutput,
-  probe: probeHub,
   run: ['serve'],
+  status: probeHub,
 };
