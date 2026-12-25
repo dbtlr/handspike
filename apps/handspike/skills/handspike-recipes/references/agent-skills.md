@@ -27,9 +27,11 @@ recipes:
         apply: |
           export GIT_DIR="$PWD/$DIR/.git" GIT_WORK_TREE="$PWD/$DIR" GIT_TERMINAL_PROMPT=0
           mkdir -p "$DIR" && git init --quiet || exit 3
+          # With this limit Git keeps a download only when it is complete.
           git cat-file -e "$COMMIT^{commit}" 2>/dev/null ||
-            git fetch --quiet --depth 1 "$REMOTE" "$COMMIT" || exit 3
-          git checkout --quiet --force --detach "$COMMIT"
+            git -c fetch.unpackLimit=1 fetch --quiet --depth 1 "$REMOTE" "$COMMIT" || exit 3
+          # The account's own Git settings must not change the files or hide a later edit.
+          git -c core.autocrlf=false -c core.ignoreStat=false checkout --quiet --force --detach "$COMMIT"
         down: |
           rm -rf -- "$DIR"
     expose:
@@ -141,7 +143,7 @@ opencode-claude-skills:
 - **Add one** from the same repository with one `shared-skill` use. `path` is the skill's folder in the repository. For another repository, add a `pinned-repository` use with a name of its own. `own` is taken by the fleet's own skills.
 - **Read a commit before you pin it.** A skill steers an agent that can run commands as the account. `commit` is a full commit ID in lowercase. Check that every `path` exists in it: a link to a missing folder is no error, and the harness then has no such skill.
 - **Update** by changing `commit`. Every skill of that repository moves with it. If the download fails, the old commit stays in place.
-- **What drifts.** A changed or deleted file in the checkout and a changed link are drift, and the next apply restores them. A file that someone adds to the checkout is not reported and stays.
+- **What drifts.** A changed or deleted file in the checkout and a changed link are drift, and the next apply restores them. A file that someone adds to the checkout is not reported. It stays until a new commit holds a file at the same path, which replaces it without a backup.
 - **The Node needs Git,** and a remote that it can read without a prompt.
 
 ### The fleet's own skills
@@ -153,9 +155,9 @@ opencode-claude-skills:
 
 A skill that someone else placed under another name stays and is never reported. Under the same name, a folder in the way is never replaced: the plan says so and places nothing there until someone moves the folder. A link in the way is backed up and replaced.
 
-### Withdraw a skill
+### Remove a skill
 
-Deleting a use leaves its links, and the harness goes on loading the skill. So delete the use and declare each of its links absent, in the same scope:
+Deleting a use only withdraws its links: they stay, and the harness goes on loading the skill. To remove the skill, delete the use and declare each of its links absent, in the same scope:
 
 ```text
 # layers/base/files.yaml
@@ -163,7 +165,7 @@ Deleting a use leaves its links, and the harness goes on loading the skill. So d
 "~/.claude/skills/review": {state: absent}
 ```
 
-To remove a repository, set `state: absent` on its use, and withdraw all of its skills that way in the same edit or before. The plan refuses to remove a checkout that a link still waits for. The removal deletes the checkout with everything in it.
+To remove a repository, set `state: absent` on its use, and remove all of its skills that way in the same edit or before. The plan refuses to remove a checkout that a link still waits for. The removal deletes the checkout with everything in it.
 
 ## Write instructions files
 
@@ -249,8 +251,8 @@ rules:
 - **A rule for every harness** is a variable with its text in the base scope, named in every template.
 - **A rule for one harness** is plain text in that harness's template, such as the commit rule for Claude Code.
 - **A rule for some Nodes** has an empty default in the base scope, and its text in the scope that supplies it.
-- **Withdraw a rule** by taking its text out. The next apply writes the files without it.
-- **Withdraw a whole file** by declaring it `state: absent` in `files.yaml` and deleting its content. Deleting the content alone leaves the file, and the harness goes on reading it.
+- **Withdraw a rule for some Nodes** by deleting its variable from the scope that supplies it, with any parent key that leaves empty. For a rule for every harness, take the variable out of every template too. The next apply writes the files without it.
+- **Remove a whole file** by replacing its entry in `files.yaml` with `state: absent` and deleting its content. Deleting the entry and the content only withdraws the file: it stays, and the harness goes on reading it.
 - **OpenCode and Grok read `~/.claude/CLAUDE.md` too.** Grok stops with the `grok-claude-instructions` key. OpenCode reads it only while `~/.config/opencode/AGENTS.md` is missing, so give OpenCode a file of its own.
 - **The first apply replaces a file that is already there** and backs it up under `~/.local/state/handspike/backups` on the Node. Move what the account wants to keep into the fleet's rules first.
 - **Never put a secret in a rule.** The text goes into the plan and into every session.

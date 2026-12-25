@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { hostSchema } from '@handspike/engine/fleet/schema.js';
 import { compose } from '@handspike/engine/layers/compose.js';
 import { renderFiles } from '@handspike/engine/plan/files.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { beforeEach, describe, expect, test } from 'vite-plus/test';
+import { beforeEach, describe, expect, onTestFinished, test } from 'vite-plus/test';
 
 import { skillExample } from './examples.js';
 
@@ -125,13 +125,14 @@ describe('the pinned checkout', () => {
   });
 
   /** Runs a body of the step for `sha`, as the Agent does, and answers its exit code. */
-  async function run(body: 'check' | 'apply' | 'down', sha = first) {
+  async function run(body: 'check' | 'apply' | 'down', sha = first, from = `file://${remote}`) {
     const recipes = example
       .get(recipesFile)!
-      .replace('https://example.com/org/skills.git', `file://${remote}`)
+      .replace('https://example.com/org/skills.git', from)
       .replace(pinned, sha);
     const step = (await composed([], recipes)).scripts.get('community.checkout')!;
-    return Bun.spawnSync(['/bin/bash', '--noprofile', '--norc', '-c', step[body]!], {
+    // Not `spawnSync`: one test serves the remote from this process.
+    return Bun.spawn(['/bin/bash', '--noprofile', '--norc', '-c', step[body]!], {
       cwd: home,
       env: {
         ...(step.inputs as Record<string, string>),
@@ -140,7 +141,9 @@ describe('the pinned checkout', () => {
         HOME: home,
         PATH: '/usr/bin:/bin',
       },
-    }).exitCode;
+      stderr: 'ignore',
+      stdout: 'ignore',
+    }).exited;
   }
   const text = () => readFileSync(join(home, skill), 'utf8');
 
@@ -184,6 +187,81 @@ describe('the pinned checkout', () => {
     expect(await run('check')).toBe(2);
     expect(await run('apply')).toBe(0);
     expect(await run('check')).toBe(0);
+  });
+
+  test('downloads a commit again when the connection dropped part way', async () => {
+    await run('apply');
+    // A remote that sends the start of a download and then drops the connection.
+    let whole = false;
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url);
+        const asked = Bun.spawn(['git', 'http-backend'], {
+          env: {
+            CONTENT_TYPE: request.headers.get('content-type') ?? '',
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_HTTP_EXPORT_ALL: '1',
+            GIT_PROJECT_ROOT: dirname(remote),
+            GIT_PROTOCOL: request.headers.get('git-protocol') ?? '',
+            HOME: home,
+            HTTP_CONTENT_ENCODING: request.headers.get('content-encoding') ?? '',
+            PATH: '/usr/bin:/bin',
+            PATH_INFO: url.pathname,
+            QUERY_STRING: url.search.slice(1),
+            REQUEST_METHOD: request.method,
+          },
+          stdin: new Uint8Array(await request.arrayBuffer()),
+        });
+        const answer = Buffer.from(await new Response(asked.stdout).arrayBuffer());
+        const end = answer.indexOf('\r\n\r\n');
+        const headers = new Headers(
+          answer
+            .subarray(0, end)
+            .toString()
+            .split('\r\n')
+            .map((line) => line.split(/: (.*)/su).slice(0, 2) as [string, string]),
+        );
+        const body = answer.subarray(end + 4);
+        if (whole || body.length < 1_000_000) {
+          return new Response(body, { headers });
+        }
+        const cut = new ReadableStream({
+          async start(stream) {
+            stream.enqueue(body.subarray(0, body.length / 2));
+            await Bun.sleep(200);
+            stream.error(new Error('dropped'));
+          },
+        });
+        return new Response(cut, { headers });
+      },
+    });
+    onTestFinished(() => server.stop(true));
+    const origin = `http://127.0.0.1:${String(server.port)}/${basename(remote)}`;
+    for (let part = 0; part < 40; part++) {
+      const bytes = crypto.getRandomValues(new Uint8Array(65536));
+      writeFileSync(join(remote, `skills/review/part-${String(part)}`), bytes);
+    }
+    const next = commit('three');
+    expect(await run('apply', next, origin)).not.toBe(0);
+    expect(await run('check')).toBe(0);
+    whole = true;
+    expect(await run('apply', next, origin)).toBe(0);
+    expect(await run('check', next)).toBe(0);
+    expect(text()).toBe('three');
+  });
+
+  test("keeps the pinned bytes and sees an edit whatever the account's Git settings are", async () => {
+    writeFileSync(join(home, '.gitconfig'), '[core]\n\tautocrlf = true\n\tignoreStat = true\n');
+    const lines = commit('one\ntwo\n');
+    expect(await run('apply', lines)).toBe(0);
+    expect(await run('check', lines)).toBe(0);
+    expect(text()).toBe('one\ntwo\n');
+    writeFileSync(join(home, skill), 'edited');
+    expect(await run('check', lines)).toBe(2);
+    expect(await run('apply', lines)).toBe(0);
+    expect(text()).toBe('one\ntwo\n');
   });
 
   test('never touches a Git repository that holds the home folder', async () => {

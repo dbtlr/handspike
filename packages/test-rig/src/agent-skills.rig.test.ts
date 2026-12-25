@@ -10,14 +10,23 @@ import { z } from 'zod';
 import { status } from './index.js';
 import type { Machine } from './index.js';
 import { installMise, pairAndServe, uploadPrograms } from './nodes.js';
-import { gatewayOf, guestOf, hubMain, hubServing, relayTo, runOnMac } from './shipped.js';
+import {
+  gatewayOf,
+  guestOf,
+  hubMain,
+  hubServing,
+  relayTo,
+  runOnMac,
+  shellWord,
+} from './shipped.js';
 import type { CommandResult, OnEnd } from './shipped.js';
 
 // The recipe skill's page on agent skills and instructions files, applied to a Debian and a macOS
 // Node whose accounts have skills of their own. The test replaces the address and the commit of the
 // page's repository with those of one it makes on the guest. Claude Code, OpenCode and Grok send
-// their prompts to a server of the test's, and Codex prints its own, so the proof reads what each
-// real program gives its model. No harness signs in. Antigravity shows its skills only after a
+// their prompts to a server of the test's. Codex prints its own, which names the file of each skill,
+// and the test reads those files. So the proof covers what each real program gives its model. No
+// harness signs in. Antigravity shows its skills only after a
 // sign-in, so for it the proof reads the files in place.
 
 const say = (line: string) => {
@@ -87,6 +96,19 @@ const forClaude: Sign[] = ['claudeRule', 'claudeSkill'];
 
 const skillText = (name: string, description: string) =>
   String.raw`---\nname: ${name}\ndescription: ${description}\n---\n\nBody\n`;
+
+/**
+ * The files of the skills that a Codex prompt lists. Codex names each skill and its file, the file
+ * below a root that it lists first, and leaves the description out.
+ */
+function codexSkills(prompt: string): string[] {
+  const roots = new Map(
+    [...prompt.matchAll(/- `(r\d+)` = `([^`]+)`/gu)].map(([, root, path]) => [root, path]),
+  );
+  return [...prompt.matchAll(/\(file: ([^)]+\/SKILL\.md)\)/gu)].map(([, path]) =>
+    path!.replace(/^r\d+(?=\/)/u, (root) => roots.get(root) ?? root),
+  );
+}
 
 test.runIf(process.env.HANDSPIKE_RIG === '1')(
   'the skill example gives agent harnesses their skills and instructions files, some of them for Claude Code alone, on a Debian and a macOS Node',
@@ -273,7 +295,12 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
         if (!text) {
           throw new Error(`${name}: ${harness} gave no prompt: ${ran.stdout} ${ran.stderr}`);
         }
-        return text;
+        if (harness !== 'codex') {
+          return text;
+        }
+        const listed = codexSkills(text);
+        expect(listed, `${name}: the skills Codex lists`).not.toEqual([]);
+        return `${text}${success(await guest.run(`cat ${listed.map(shellWord).join(' ')}`))}`;
       };
       /** Proves that each harness loads `shared`, and Claude Code alone `claudeOnly`, and no more. */
       const loads = async (shared: Sign[], claudeOnly: Sign[]) => {
@@ -414,7 +441,7 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
       say(`${name}: a new commit, a changed rule and a changed nested file reached the harnesses`);
     });
 
-    // As the page withdraws: the uses go, their links are absent, and the repository is removed.
+    // As the page removes them: the uses go, their links are absent, and so is the repository.
     const recipes = page('layers/base/recipes.yaml');
     const from = recipes.indexOf('  review:\n');
     const to = recipes.indexOf('  release-notes:\n');
@@ -447,7 +474,9 @@ test.runIf(process.env.HANDSPIKE_RIG === '1')(
         '.agents/skills:\nadded\nmine\nrelease-notes\n\n.claude/skills:\nkept\nmine\nrelease-notes\n\n.local/share/fleet-skills:\nown\n',
       );
       expect(await inHome('cat .claude/skills/kept/notes')).toBe('made-by-hand\n');
-      say(`${name}: withdrawn skills and rules left every harness, and the account's own stayed`);
+      say(
+        `${name}: removed skills and withdrawn rules left every harness, and the account's own stayed`,
+      );
     });
   },
   1200000,

@@ -494,13 +494,13 @@ The agent skills test, `src/agent-skills.rig.test.ts`, applies the `handspike-re
 )
 ```
 
-The test prints the key lines of its proof, each on a line that starts with `[agent skills]`. Each account starts with a skill of its own, and settings of its own for OpenCode and Grok. The outside skills come from a Git repository on the guest with two commits. Claude Code, OpenCode and Grok send their prompts to a server that the test runs on the Mac, and Codex prints its prompt, so the test reads what each program gives its model. Antigravity shows its skills only after a sign-in, so the test only reads its files. The test checks on each Node that:
+The test prints the key lines of its proof, each on a line that starts with `[agent skills]`. Each account starts with a skill of its own, and settings of its own for OpenCode and Grok. The outside skills come from a Git repository on the guest with two commits. Claude Code, OpenCode and Grok send their prompts to a server that the test runs on the Mac, and Codex prints its prompt, which names the file of each skill, so the test reads what each program gives its model. Antigravity shows its skills only after a sign-in, so the test only reads its files. The test checks on each Node that:
 
-1. A folder that someone made where a link belongs stays, and the plan names it. Once it is moved, one apply does the rest, and a second has nothing to do.
+1. The plan names a folder that someone made where a link belongs, and does not replace it. Once the folder is moved, one apply does everything, and a second has nothing to do.
 2. The four programs load the shared skills and rules and the account's own skill. Only Claude Code loads the skill and the rule meant for it.
 3. A skill that someone adds, and a file added to the checkout, are not drift. A changed and a deleted file in the checkout, a changed instructions file, a changed nested file and a changed link are, and one apply corrects them.
 4. A new commit, a new text for a shared rule and a changed nested file arrive with one apply.
-5. Withdrawn skills and rules leave every program, and the checkout goes. The account's own skills stay.
+5. Removed skills and withdrawn rules leave every program, and the checkout goes. The account's own skills stay.
 
 The test removes the guest folder, `~/handspike-agent-skills`, at the end. It leaves Git installed on Debian. Run `bun run rig:down` and close the tmux session afterward.
 

@@ -17,9 +17,11 @@ recipes:
         apply: |
           export GIT_DIR="$PWD/$DIR/.git" GIT_WORK_TREE="$PWD/$DIR" GIT_TERMINAL_PROMPT=0
           mkdir -p "$DIR" && git init --quiet || exit 3
+          # With this limit Git keeps a download only when it is complete.
           git cat-file -e "$COMMIT^{commit}" 2>/dev/null ||
-            git fetch --quiet --depth 1 "$REMOTE" "$COMMIT" || exit 3
-          git checkout --quiet --force --detach "$COMMIT"
+            git -c fetch.unpackLimit=1 fetch --quiet --depth 1 "$REMOTE" "$COMMIT" || exit 3
+          # The account's own Git settings must not change the files or hide a later edit.
+          git -c core.autocrlf=false -c core.ignoreStat=false checkout --quiet --force --detach "$COMMIT"
         down: |
           rm -rf -- "$DIR"
     expose:
