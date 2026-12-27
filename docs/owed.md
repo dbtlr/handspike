@@ -29,7 +29,7 @@ Owed work follows the workspace as it stands when it runs, never a saved copy:
 - If the workspace is invalid, the recipe does not build or the Node’s definition is missing, the work stays owed until that is repaired. Nothing is removed because configuration is missing.
 - If the recipe no longer targets the Node, a run ends as `skipped`. An apply ends as `unchanged` only if the recipe also manages nothing there.
 
-A refused permission, a changed account, a blocked planner and a failed action end the entry, as they do on a Node that never left. They are reported and not retried. If one of these, or the end of the recipe’s interest in the Node, meets an action whose result is lost, that step and the entry end as `uncertain` instead.
+A refused permission, a changed account and a blocked planner end the entry, as they do on a Node that never left. They are reported and not retried. Neither is a failed action, and as always the other items of a task still run after it. If earlier actions of the entry already have results, its outcome is the one those actions add up to, such as `partial`, and the reason says why it ended. If one of these, or the end of the recipe’s interest in the Node, meets an action whose result is lost, that step and the entry end as `uncertain` instead.
 
 ## Interrupted work
 

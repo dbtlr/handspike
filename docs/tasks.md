@@ -110,7 +110,7 @@ type Run = {
   id: string
   node: string
   account: string
-  revision: string
+  revision: string | null
   trigger: { kind: 'operator' } | { kind: 'schedule', name: string, due: string }
   task: string
   input: Json
@@ -141,7 +141,7 @@ type Unstarted = {
 }
 ```
 
-`at` is when the request was accepted or the schedule’s run was saved. `finishedAt` is null while the entry is owed. `account` and `revision` are those of the latest attempt. `steps` holds actions and held items. `quiet` counts the items that needed nothing. The step outcome of an item without an action is `unattempted`.
+`at` is when the request was accepted or the schedule’s run was saved. `finishedAt` is null while the entry is owed. `account` and `revision` are those of the latest attempt. Until the first one, `account` is the configured account and `revision` is null. `steps` holds actions and held items. `quiet` counts the items that needed nothing. The step outcome of an item without an action is `unattempted`.
 
 The outcome of an entry is the first of these that applies:
 
