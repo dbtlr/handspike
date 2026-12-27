@@ -7,6 +7,7 @@ import { makeScratchDirectory, scratchRoot } from '@handspike/testing/scratch.js
 import { describe, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
+import { attached } from './client.js';
 import { attempt, plan } from './record.js';
 import type { Attempt, Plan } from './record.js';
 import { proveSessions } from './session.rig.js';
@@ -71,6 +72,10 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
       'GlobalKnownHostsFile none',
       `IdentityAgent "${socket}"`,
       'ControlPath none',
+      // Settings for a tunnel, each of which would leave the work of a command undone.
+      'ForkAfterAuthentication yes',
+      'SessionType none',
+      'StdinNull yes',
       // The tokens and the space are what an operator's own settings may hold.
       `IdentityFile "${join(folder, 'keys of %n')}/hub-key"`,
       `IdentityFile "${join(folder, 'keys of %n')}/next-key"`,
@@ -107,6 +112,23 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
     PATH: `${bin}:${process.env.PATH ?? ''}`,
     RIG_SETTINGS: config,
   });
+  /** Finds no ssh that a command started with these settings and that outlived it. */
+  async function expectNoSsh() {
+    let left: string[] = [];
+    // An ssh that was told to end may take a moment to do so.
+    for (let tries = 20; tries > 0; tries -= 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const { code, stdout } = await run(['ps', '-axww', '-o', 'command=']);
+      expect(code).toBe(0);
+      left = stdout.split('\n').filter((line) => /^\S*ssh /u.test(line) && line.includes(folder));
+      if (left.length === 0) {
+        break;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await Bun.sleep(100);
+    }
+    expect(left).toEqual([]);
+  }
   async function access(args: string[], given: string | null, config = trusting) {
     const command = [process.execPath, main, 'access', ...args, '--state', state];
     command.push('--fleet', folder, ...(given === null ? [] : ['--sudo-password-stdin']));
@@ -114,6 +136,7 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
       run(command, given === null ? '' : `${given}\n`, environment(config)),
     );
     outputs.push(result.stdout, result.stderr);
+    await expectNoSsh();
     return result;
   }
 
@@ -175,6 +198,7 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
       }
       child.kill('SIGINT');
       await child.exited;
+      await expectNoSsh();
     },
     leaks: () =>
       [...outputs, readFileSync(join(state, 'access.json'), 'utf8')].some((text) =>
@@ -186,6 +210,7 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
         '/usr/bin/ssh',
         '-F',
         trusting,
+        ...attached,
         '-o',
         'BatchMode=yes',
         '-o',
@@ -424,6 +449,7 @@ async function proveWith(node: Awaited<ReturnType<typeof operatorOf>>, machine: 
   const doubted = await node.doubting();
   expect(doubted.code).not.toBe(0);
   expect(doubted.stderr).toContain('known_hosts');
+  expect(doubted.stderr).toContain('SSH said: Host key verification failed.');
   expect(node.leaks()).toBe(false);
 
   await proveSessions(node, user, machine.address);

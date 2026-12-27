@@ -5,14 +5,12 @@ import { Writable } from 'node:stream';
 
 import type { Host } from '@loomcli/core';
 
+import { attached, lastWords, options } from './client.js';
 import { AccessError } from './declaration.js';
 import type { Declaration } from './declaration.js';
 import { findIdentities } from './identities.js';
 import { parsePublicKey } from './keys.js';
 import type { Login } from './record.js';
-
-export const options = (values: Record<string, string>) =>
-  Object.entries(values).flatMap(([name, value]) => ['-o', `${name}=${value}`]);
 
 // The operator's configuration chooses the route and the keys. It cannot relax the trust in the
 // host key, lend this machine's agent or ports to the Node, or replace the command that runs there.
@@ -22,34 +20,39 @@ const strict = options({
   ForwardAgent: 'no',
   ForwardX11: 'no',
   KnownHostsCommand: 'none',
+  LogVerbose: 'none',
   NoHostAuthenticationForLocalhost: 'no',
   PermitLocalCommand: 'no',
   RemoteCommand: 'none',
   RequestTTY: 'no',
   StrictHostKeyChecking: 'yes',
+  Tunnel: 'no',
   UpdateHostKeys: 'no',
   VerifyHostKeyDNS: 'no',
 });
 // Lets a connection through a ProxyCommand skip the host key check. Only some builds of ssh know it,
 // and any other refuses to start when it is given. IgnoreUnknown would replace the operator's own.
 const exemption = 'NoHostAuthenticationForProxyCommand';
+const unexempted = options({ [exemption]: 'no' });
 
-/** The settings that every connection gets, for the ssh on this machine. */
+/** The settings that every connection gets, for an ssh on this machine that knows all we use. */
 export async function strictFor(host: Pick<Host, 'spawn'>): Promise<string[]> {
-  const settings = [...strict, ...options({ [exemption]: 'no' })];
-  // Reads no settings file and opens no connection.
-  const asked = await host.spawn('ssh', ['-F', 'none', '-G', ...settings, '--', 'localhost'], {
-    signal: AbortSignal.timeout(20_000),
-  }).exited;
+  // Reads no settings file and opens no connection. ssh stops at the first option it does not know,
+  // so the one it may lack comes last.
+  const asked = await host.spawn(
+    'ssh',
+    ['-F', 'none', '-G', ...strict, ...attached, ...unexempted, '--', 'localhost'],
+    { signal: AbortSignal.timeout(20_000) },
+  ).exited;
   if (asked.kind === 'exited' && asked.code === 0) {
-    return settings;
+    return [...strict, ...unexempted];
   }
   const said = asked.kind === 'exited' ? asked.stderr.text : '';
   if (new RegExp(`Bad configuration option: ${exemption}`, 'iu').test(said)) {
     return strict;
   }
   throw new AccessError(
-    'Cannot check how ssh on this machine handles host keys. It must be OpenSSH 8.5 or later.',
+    'Cannot check which settings ssh on this machine knows. It must be OpenSSH 8.7 or later.',
   );
 }
 
@@ -101,15 +104,31 @@ export function trustProblem(node: string, address: string, log: string): string
     : null;
 }
 
+/** The log without the text in it that ssh did not write itself and that could hold a secret. */
+const withoutSecrets = (log: string) =>
+  log
+    // The Node words its own disconnect, on as many lines as it likes. Nothing of ssh's own that
+    // matters follows it.
+    .replace(
+      /^(Received disconnect from \S+ port \d+:\d+)(: Too many authentication failures)?[^]*/mu,
+      '$1$2',
+    )
+    // A command from a settings file, and the data of a key.
+    .replaceAll(
+      /^(?:(?:Unable to|Couldn't) execute |command ').*$|^.*(?:AAAA|b3Blbn)[\w+/]{16}.*$/gmu,
+      '',
+    );
+
 function connectionProblem(node: string, address: string, log: string): string {
+  const reason = lastWords(withoutSecrets(log));
   const untrusted = trustProblem(node, address, log);
   if (untrusted !== null) {
-    return untrusted;
+    return `${untrusted}${reason}`;
   }
   if (/Permission denied|Too many authentication failures/u.test(log)) {
-    return `${node} refused the starting login. Check that ssh from this machine works for that account.`;
+    return `${node} refused the starting login. Check that ssh from this machine works for that account.${reason}`;
   }
-  return `Cannot open an SSH connection to ${node}. Check its address and that ssh from this machine works.`;
+  return `Cannot open an SSH connection to ${node}. Check its address and that ssh from this machine works.${reason}`;
 }
 
 type Request = {
@@ -144,7 +163,10 @@ export async function connect({ accounts, declared, expected, host, node, passwo
   }
 
   async function close() {
-    await host.spawn('ssh', ['-S', socket, '-O', 'exit', '--', address], {
+    // Without the operator's settings, because some of them make ssh refuse to pass this on. In a
+    // process group of its own, so that Ctrl-C cannot stop it and leave the connection open.
+    await host.spawn('ssh', ['-F', 'none', '-S', socket, '-O', 'exit', '--', address], {
+      processGroup: true,
       stderr: 'ignore',
       stdout: 'ignore',
     }).exited;
@@ -204,6 +226,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
       'ssh',
       [
         ...trust,
+        ...attached,
         // A lost connection must end the session. Without this ssh would quietly open a new one.
         ...options({ BatchMode: 'yes', ControlMaster: 'no', ProxyCommand: 'false' }),
         '-S',
@@ -255,6 +278,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
       'ssh',
       [
         ...trust,
+        ...attached,
         ...alive,
         ...options({ BatchMode: 'yes', ControlMaster: 'no', PreferredAuthentications: 'none' }),
         '-v',
@@ -290,6 +314,8 @@ export async function connect({ accounts, declared, expected, host, node, passwo
       }
     }
     const log = nextLog();
+    // Detached on purpose once it has logged in, and it runs nothing. ssh refuses -N beside the
+    // SessionType that the other connections set.
     const opened = await host.spawn(
       'ssh',
       [
@@ -314,7 +340,9 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     ).exited;
     const { hostKey, text, usedKey } = readLog(log);
     if (opened.kind !== 'exited' || opened.code !== 0 || hostKey === null) {
-      throw new AccessError(connectionProblem(node, address, text));
+      // An ssh that was stopped gave no reason. Its last line can be what the Node asked for.
+      const stopped = opened.kind === 'exited' && opened.signal;
+      throw new AccessError(connectionProblem(node, address, stopped ? '' : text));
     }
     if (expected !== null && hostKey !== expected) {
       throw new HostKeyChangedError();
@@ -334,6 +362,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
         'ssh',
         [
           ...trust,
+          ...attached,
           ...alive,
           ...options({
             BatchMode: 'yes',

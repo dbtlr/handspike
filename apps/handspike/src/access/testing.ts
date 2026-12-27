@@ -51,6 +51,13 @@ esac`,
   uname: 'echo "$NODE_SYSTEM"',
 };
 
+/** Settings that an operator may keep for a tunnel, with the values that do harm. */
+export const tunnels = {
+  ForkAfterAuthentication: 'yes',
+  SessionType: 'none',
+  StdinNull: 'yes',
+};
+
 const valueAfter = (args: readonly string[], option: string) =>
   args[args.indexOf(option) + 1] ?? '';
 
@@ -105,6 +112,8 @@ export function makeNode() {
     declaredOs: undefined as string | undefined,
     devices: { hub: hubKey, laptop } as Record<string, string>,
     env: {} as Record<string, string>,
+    /** What ssh logs, line by line, when the first connection fails. */
+    failure: undefined as { killed?: boolean; log: string[] } | undefined,
     /** The value of FingerprintHash in the operator's settings. */
     fingerprints: 'SHA256',
     /** Accounts that now have the home directory of another one. */
@@ -114,8 +123,12 @@ export function makeNode() {
     /** Drops the connection once a write has been carried out. */
     loseAfterWrite: false,
     lost: false,
+    /** An option that ssh on this machine is too old to know. */
+    missing: undefined as string | undefined,
     /** The accounts whose shell runs no commands. */
     mute: [] as string[],
+    /** The sockets of the first connections that no command has closed. */
+    open: new Set<string>(),
     /** How many connections were opened that log in. */
     opened: 0,
     os: 'linux',
@@ -142,6 +155,8 @@ export function makeNode() {
     /** How often sudo asks for a password before it gives up. */
     tries: 3,
     trusted: true,
+    /** A setting for a tunnel that the operator keeps for every machine. */
+    tunnel: undefined as keyof typeof tunnels | undefined,
     /** User IDs that differ from the usual ones. */
     uids: {} as Record<string, number>,
   };
@@ -274,14 +289,41 @@ export function makeNode() {
       return { code: 255 };
     }
     const mark = /login-[0-9a-f]+/u.exec(args.at(-1) ?? '')?.[0] ?? '';
+    // The login works, and then ssh runs nothing on it or shows none of the output.
+    if (tunnelled(args, 'ForkAfterAuthentication', 'SessionType')) {
+      return {};
+    }
     return node.mute.includes(account)
       ? { code: 1, stdout: 'This account is currently not available.\n' }
       : { stdout: `${mark}\n` };
   }
 
+  /** Whether the operator's tunnel setting decides this run of ssh. */
+  const tunnelled = (args: readonly string[], ...names: (keyof typeof tunnels)[]) =>
+    names.some(
+      (name) =>
+        node.tunnel === name &&
+        valueAfter(args, '-F') !== 'none' &&
+        !args.some((value) => value.startsWith(`${name}=`)),
+    );
+
   async function ssh(call: Call) {
     const { args } = call;
     node.calls.push([...args]);
+    if (node.missing !== undefined && args.some((value) => value.startsWith(`${node.missing}=`))) {
+      const option = node.missing.toLowerCase();
+      return {
+        code: 255,
+        stderr: `command-line: line 0: Bad configuration option: ${option}\n`,
+      };
+    }
+    // Real ssh refuses these two with that setting, because they name no command to detach.
+    if (
+      (args.includes('-G') || args.includes('-O')) &&
+      tunnelled(args, 'ForkAfterAuthentication')
+    ) {
+      return { code: 255, stderr: 'Cannot fork into background without a command to execute.\n' };
+    }
     if (args.includes('-G')) {
       const lines = [
         'hostname node-b.example.com',
@@ -292,7 +334,12 @@ export function makeNode() {
       return { stdout: `${lines.join('\n')}\n` };
     }
     if (args.includes('-O')) {
+      node.open.delete(valueAfter(args, '-S'));
       return {};
+    }
+    if (node.failure && args.includes('-M')) {
+      appendFileSync(valueAfter(args, '-E'), `${node.failure.log.join('\r\n')}\r\n`);
+      return node.failure.killed ? { signal: 'SIGINT' as const } : { code: 255 };
     }
     if (args.includes('-M') || args.includes('PreferredAuthentications=none')) {
       const opens = node.trusted && args.includes('-M');
@@ -301,6 +348,7 @@ export function makeNode() {
         : ['Host key verification failed.'];
       if (opens) {
         node.opened += 1;
+        node.open.add(valueAfter(args, '-S'));
         log.push(
           `debug1: Server accepts key: identity ED25519 ${parsePublicKey(hubKey)?.fingerprint ?? ''} explicit`,
           'Authenticated to node-b.example.com ([192.0.2.10]:22) using "publickey".',
@@ -314,6 +362,9 @@ export function makeNode() {
     }
     if (valueAfter(args, '-S') === 'none') {
       return login(args);
+    }
+    if (tunnelled(args, 'ForkAfterAuthentication', 'StdinNull')) {
+      return {};
     }
     const command = args.at(-1) ?? '';
     const account = / -u (\S+)/u.exec(command)?.[1] ?? valueAfter(args, '-l');
