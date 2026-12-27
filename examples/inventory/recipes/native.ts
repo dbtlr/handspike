@@ -5,10 +5,10 @@ type Group = {
   casks?: string[] | undefined;
   taps?: string[] | undefined;
 };
-type Probe = { read: (args: string[], signal?: AbortSignal) => Promise<string | undefined> };
-type Kind = 'formula' | 'cask' | 'tap';
+export type Probe = { read: (args: string[], signal?: AbortSignal) => Promise<string | undefined> };
+export type Kind = 'formula' | 'cask' | 'tap';
 
-function findBrew(): Probe | null {
+export function findBrew(): Probe | null {
   const mac = process.platform === 'darwin';
   const path = mac
     ? '/opt/homebrew/bin:/usr/local/bin'
@@ -22,7 +22,17 @@ function findBrew(): Probe | null {
       const child = Bun.spawn([brew, ...args], {
         cwd: '/',
         detached: Boolean(signal),
-        env: { ...Bun.env, HOMEBREW_NO_ANALYTICS: '1', HOMEBREW_NO_AUTO_UPDATE: '1' },
+        env: {
+          ...Bun.env,
+          HOMEBREW_NO_ANALYTICS: '1',
+          HOMEBREW_NO_AUTOREMOVE: '1',
+          HOMEBREW_NO_AUTO_UPDATE: '1',
+          HOMEBREW_NO_ENV_HINTS: '1',
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1',
+          HOMEBREW_NO_INSTALL_CLEANUP: '1',
+          HOMEBREW_NO_INSTALL_UPGRADE: '1',
+          NONINTERACTIVE: '1',
+        },
         stderr: 'ignore',
         stdout: 'pipe',
       });
@@ -77,7 +87,7 @@ const now = () => new Date().toISOString();
 
 // Brew reports full names and installed versions in mutually exclusive modes.
 // Join on the short token only when the two lists agree exactly.
-async function installed(probe: Probe, kind: Kind) {
+export async function installed(probe: Probe, kind: Kind) {
   if (kind === 'tap') {
     const taps = await probe.read(['tap']);
     return taps === undefined

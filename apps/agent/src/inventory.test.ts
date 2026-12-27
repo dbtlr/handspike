@@ -4,7 +4,14 @@ import { join, resolve } from 'node:path';
 
 import { pairing } from '@handspike/api/connection.js';
 import { startHub } from '@handspike/hub/src/hub.js';
-import { request, readStatus, readInventory } from '@handspike/service/operator.js';
+import {
+  request,
+  readStatus,
+  readInventory,
+  planChanges,
+  applyPlan,
+  readHistory,
+} from '@handspike/service/operator.js';
 import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { runOpenssl } from '@handspike/testing/openssl.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -78,14 +85,14 @@ async function setup() {
   await request(state, 'node-a');
   const file = join(state, 'pairings/node-a.json');
   const pair = pairing.parse(JSON.parse(readFileSync(file, 'utf8')));
-  const connect = async (optIn = true) => {
+  const connect = async (optIn = true, allowApply = false) => {
     control.abort();
     control = new AbortController();
     connectAgent(
       pair,
       control.signal,
       () => {},
-      optIn ? inventoryRunner(host, account, false) : undefined,
+      optIn ? inventoryRunner(host, account, false, allowApply) : undefined,
     );
     await expect.poll(async () => (await readStatus(state))[0]?.status).toBe('connected');
   };
@@ -369,3 +376,209 @@ test('a completed task publishes its result even when an optional lookup left a 
   await connect();
   expect((await read(true)).latest?.outcome).toBe('complete');
 });
+
+async function changeSetup() {
+  const w = await setup();
+  const marker = join(w.dir, 'local');
+  const source = `${example}
+import {defineChanges} from '@handspike/api/recipe.js'
+const path=${JSON.stringify(marker)}
+export const changes=defineChanges({
+ input:z.strictObject({label:z.string()}), state:z.string(),
+ async plan({groups,managed,handBack}){
+   const before=await Bun.file(path).exists()?await Bun.file(path).text():null
+   const action=groups.common?(managed.a?'': 'claim'):(handBack?'release':'remove')
+   return [{key:'a',action:action||null,before,reason:groups.common?.label??'withdrawn'}]
+ },
+ async apply(step){
+   await Bun.write(path,step.action)
+   return {outcome:'verified',state:step.action==='claim'?'owned':null,after:step.action}
+ }
+})`;
+  writeFileSync(w.source, source);
+  const preview = async (handBack = false) =>
+    (await planChanges(w.state, 'sample', 'node-a', handBack)).entries[0]!;
+  const apply = (id: string | null) => {
+    if (!id) {
+      throw new Error('Expected a plan ID');
+    }
+    return applyPlan(w.state, 'sample', id);
+  };
+  const history = () => readHistory(w.state, 'sample');
+  return { ...w, apply, history, marker, preview, sourceText: source };
+}
+
+test('a plan belongs to one opted-in installation, persists across restart and is single use', async () => {
+  const w = await changeSetup();
+  await w.connect();
+  expect(await w.preview()).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('--allow-apply'),
+    steps: [{ action: 'claim' }],
+  });
+  await w.restart();
+  await w.connect(true, true);
+  const old = await w.preview();
+  const current = await w.preview();
+  await expect(w.apply(old.planId)).rejects.toThrow();
+  await w.restart();
+  await w.connect(true, true);
+  const result = await w.apply(current.planId);
+  expect(result).toMatchObject({
+    outcome: 'verified',
+    steps: [{ action: 'claim', after: 'claim', before: null, key: 'a' }],
+  });
+  await expect(w.apply(current.planId)).rejects.toThrow();
+  expect(await w.preview()).toMatchObject({ planId: null, steps: [{ action: null }] });
+  expect((await w.history()).entries.filter((e) => e.kind === 'apply')).toEqual([result]);
+  w.config.nodes['node-a'].account = 'other-user';
+  w.save();
+  expect(await w.preview()).toMatchObject({
+    planId: null,
+    reason: expect.stringMatching(/account/),
+  });
+  writeFileSync(join(w.fleet, 'fleet.json'), JSON.stringify({ ...w.config, nodes: {} }));
+  expect(await w.preview()).toMatchObject({ account: w.account, planId: null, revision: null });
+}, 30000);
+
+test('apply refuses changed inputs, code, local observations and revoked permission before writing', async () => {
+  const w = await changeSetup();
+  await w.connect(true, true);
+  const first = await w.preview();
+  w.config.recipes.sample.groups.common.input.label = 'beta';
+  w.save();
+  expect((await w.apply(first.planId)).outcome).toBe('stale');
+  const second = await w.preview();
+  writeFileSync(w.source, w.sourceText.replace("'claim'", "'modify'"));
+  expect((await w.apply(second.planId)).outcome).toBe('stale');
+  const third = await w.preview();
+  writeFileSync(w.marker, 'local');
+  expect((await w.apply(third.planId)).outcome).toBe('stale');
+  const fourth = await w.preview();
+  await w.restart();
+  await w.connect();
+  expect((await w.apply(fourth.planId)).outcome).toBe('refused');
+  expect(readFileSync(w.marker, 'utf8')).toBe('local');
+}, 30000);
+
+test('withdrawal reuses verified ownership and honors a Node-specific handback', async () => {
+  const w = await changeSetup();
+  await w.connect(true, true);
+  await w.apply((await w.preview()).planId);
+  writeFileSync(
+    join(w.fleet, 'fleet.json'),
+    JSON.stringify({
+      ...w.config,
+      recipes: { sample: { ...w.config.recipes.sample, on: { tagsAny: ['other'] } } },
+    }),
+  );
+  expect(await w.preview()).toMatchObject({ steps: [{ action: 'remove' }], withdrawal: true });
+  const back = await w.preview(true);
+  expect(back).toMatchObject({ handBack: true, steps: [{ action: 'release' }], withdrawal: true });
+  expect((await w.apply(back.planId)).outcome).toBe('verified');
+  expect((await planChanges(w.state, 'sample')).entries).toEqual([]);
+}, 30000);
+
+test('the local runner will not execute an apply frame on inventory-only permission', async () => {
+  const { account, host, dir } = workspace();
+  const runner = inventoryRunner(host, account, false);
+  const path = join(dir, 'called');
+  const code = `export async function changes(){await Bun.write(${JSON.stringify(path)},'called');return {kind:'stale'}}`;
+  const task = {
+    authority: { account, os: host.platform },
+    change: { handBack: false, managed: {}, reviewed: [] },
+    code,
+    groups: {},
+    id: crypto.randomUUID(),
+    revision: 'one',
+  };
+  expect(JSON.parse(await runner.run(task, new AbortController().signal)).result).toBeNull();
+  expect(await Bun.file(path).exists()).toBe(false);
+});
+
+test('the CLI issues a plan and returns the exact saved attempt through history', async () => {
+  const w = await changeSetup();
+  await w.connect(true, true);
+  async function cli(name: string, ...args: string[]) {
+    const proc = mockProcess({ argv: [name, '--recipe', 'sample', '--state', w.state, ...args] });
+    expect(await handspike.run({ process: proc }), proc.stderr.text).toBe(0);
+    return JSON.parse(proc.stdout.text);
+  }
+  const preview = await cli('plan', '--node', 'node-a');
+  const result = await cli('apply', '--plan', preview.entries[0].planId);
+  expect(result.outcome).toBe('verified');
+  expect(await cli('history')).toEqual({ entries: [preview.entries[0], result], recipe: 'sample' });
+});
+
+test('loss of a reply leaves an uncertain attempt and a spent ID after Hub restart', async () => {
+  const w = await changeSetup();
+  writeFileSync(
+    w.source,
+    w.sourceText.replace('return {outcome:', 'await Bun.sleep(10000);return {outcome:'),
+  );
+  await w.connect(true, true);
+  const entry = await w.preview();
+  const pending = Promise.allSettled([w.apply(entry.planId)]);
+  await expect.poll(() => Bun.file(w.marker).exists(), { timeout: 5000 }).toBe(true);
+  await w.restart();
+  await pending;
+  expect((await w.history()).entries.at(-1)).toMatchObject({
+    kind: 'apply',
+    outcome: 'uncertain',
+    steps: [{ outcome: 'uncertain' }],
+  });
+  await expect(w.apply(entry.planId)).rejects.toThrow();
+  await w.connect(true, true);
+  expect(await w.preview()).toMatchObject({ steps: [{ action: 'claim', before: 'claim' }] });
+}, 30000);
+
+test('a refused step keeps earlier verification, skips later work and remains in the next preview', async () => {
+  const w = await changeSetup();
+  writeFileSync(
+    w.source,
+    `
+ import {defineChanges} from '@handspike/api/recipe.js'
+ import {z} from 'zod'
+ export const changes=defineChanges({
+   input:z.object({label:z.string()}),state:z.string(),
+   async plan({managed}){
+     return ['one','two','three'].map(key=>({key,action:managed[key]?null:'claim',before:null,reason:'tools'}))
+   },
+   async apply({key}){
+     if(key==='two')return {outcome:'failed',reason:'Refused'}
+     return {outcome:'verified',state:'owned',after:'present'}
+   }
+ })`,
+  );
+  await w.connect(true, true);
+  const first = await w.preview();
+  const result = await w.apply(first.planId);
+  expect(result).toMatchObject({
+    outcome: 'partial',
+    steps: [
+      { after: 'present', key: 'one', outcome: 'verified' },
+      { key: 'two', outcome: 'failed', reasonForOutcome: 'Refused' },
+      { key: 'three', outcome: 'unattempted' },
+    ],
+  });
+  await w.restart();
+  expect((await w.history()).entries.at(-1)).toEqual(result);
+  await w.connect(true, true);
+  expect(await w.preview()).toMatchObject({
+    steps: [{ action: null }, { action: 'claim' }, { action: 'claim' }],
+  });
+}, 30000);
+
+test('missing recipe or invalid configuration cannot dispatch a reviewed action', async () => {
+  const w = await changeSetup();
+  await w.connect(true, true);
+  const before = await w.preview();
+  writeFileSync(w.source, 'export const =');
+  expect((await w.apply(before.planId)).outcome).toBe('stale');
+  writeFileSync(w.source, w.sourceText);
+  const fresh = await w.preview();
+  writeFileSync(join(w.fleet, 'fleet.json'), '{');
+  expect((await w.apply(fresh.planId)).outcome).toBe('stale');
+  expect(await Bun.file(w.marker).exists()).toBe(false);
+  expect((await w.history()).entries.at(-1)).toMatchObject({ outcome: 'stale' });
+}, 30000);

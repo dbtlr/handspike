@@ -1,0 +1,1 @@
+- Preview recipe changes with `handspike plan`, apply one reviewed Node plan with `handspike apply`, and inspect outcomes with `handspike history` through the CLI or MCP.

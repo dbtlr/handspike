@@ -1,0 +1,74 @@
+import { z } from 'zod';
+
+import { nodeName } from './connection.js';
+
+const text = z.string().min(1);
+export const publicReason = text.max(512);
+export const step = z.strictObject({
+  action: text.nullable(),
+  before: z.json(),
+  key: text,
+  reason: publicReason,
+});
+export type Step = z.infer<typeof step>;
+export const steps = z
+  .array(step)
+  .refine((items) => new Set(items.map((i) => i.key)).size === items.length, 'Duplicate step key');
+export const managed = z.record(text, z.json());
+export const changeRequest = z.strictObject({
+  handBack: z.boolean(),
+  managed,
+  reviewed: steps.optional(),
+});
+export type ChangeRequest = z.infer<typeof changeRequest>;
+export const changeTimeout = 300000;
+const result = z.discriminatedUnion('outcome', [
+  z.strictObject({ after: z.json(), key: text, outcome: z.literal('verified'), state: z.json() }),
+  z.strictObject({ key: text, outcome: z.enum(['failed', 'uncertain']), reason: publicReason }),
+]);
+export type StepResult = z.infer<typeof result>;
+export const changeReply = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('planned'), steps }),
+  z.strictObject({ kind: z.literal('blocked'), reason: publicReason }),
+  z.strictObject({ kind: z.literal('stale') }),
+  z.strictObject({ kind: z.literal('applied'), results: z.array(result) }),
+]);
+export type ChangeReply = z.infer<typeof changeReply>;
+
+const planId = z.uuid();
+const at = z.iso.datetime();
+export const preview = z.strictObject({
+  account: text,
+  at,
+  handBack: z.boolean(),
+  kind: z.literal('plan'),
+  node: nodeName,
+  planId: planId.nullable(),
+  reason: publicReason.optional(),
+  revision: text.nullable(),
+  steps,
+  withdrawal: z.boolean(),
+});
+export type Preview = z.infer<typeof preview>;
+const report = step.extend({
+  after: z.json().optional(),
+  outcome: z.enum(['verified', 'failed', 'uncertain', 'unattempted']),
+  reasonForOutcome: publicReason.optional(),
+});
+export const attempt = z.strictObject({
+  at,
+  kind: z.literal('apply'),
+  node: nodeName,
+  outcome: z.enum(['verified', 'partial', 'failed', 'uncertain', 'stale', 'refused']),
+  planId,
+  reason: publicReason.optional(),
+  steps: z.array(report),
+});
+export type Attempt = z.infer<typeof attempt>;
+export const plans = z.strictObject({ entries: z.array(preview), recipe: nodeName });
+export const history = z.strictObject({
+  entries: z.array(z.discriminatedUnion('kind', [preview, attempt])),
+  recipe: nodeName,
+});
+export type Plans = z.infer<typeof plans>;
+export type History = z.infer<typeof history>;

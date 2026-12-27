@@ -24,7 +24,7 @@ const workspace = z.strictObject({
 export type Workspace = { fleet: string; host: Pick<Host, 'program' | 'spawn'> };
 export type Target = { node: string; authority: Authority; groups: Groups };
 
-export function select(raw: unknown, name: string): Target[] {
+export function select(raw: unknown, name: string, previous: ReadonlySet<string> = new Set()) {
   const { nodes, recipes } = workspace.parse(raw);
   const selected = Object.hasOwn(recipes, name) ? recipes[name] : undefined;
   if (!selected) {
@@ -49,22 +49,27 @@ export function select(raw: unknown, name: string): Target[] {
         rule.tagsAny?.some((t) => tags.includes(t))
       );
     }
-    if (!matches(selected.on)) {
+    const withdrawal = !matches(selected.on);
+    if (withdrawal && !previous.has(node)) {
       return [];
     }
     const groups = Object.fromEntries(
       Object.entries(selected.groups)
-        .filter(([, value]) => matches(value.on))
+        .filter(([, value]) => !withdrawal && matches(value.on))
         .map(([id, value]) => [id, value.input]),
     );
-    return [{ authority: { account, os }, groups, node }];
+    return [{ authority: { account, os }, groups, node, withdrawal }];
   });
 }
 
 // The compiler sees source, never operator credentials or the Hub's environment.
-export async function resolveFleet({ fleet, host }: Workspace, name: string) {
+export async function resolveFleet(
+  { fleet, host }: Workspace,
+  name: string,
+  previous?: ReadonlySet<string>,
+) {
   const raw = await readFile(join(fleet, 'fleet.json'), 'utf8');
-  const targets = select(JSON.parse(raw), nodeName.parse(name));
+  const targets = select(JSON.parse(raw), nodeName.parse(name), previous);
   const child = host.spawn(
     host.program[0]!,
     [
@@ -105,6 +110,7 @@ export async function resolveFleet({ fleet, host }: Workspace, name: string) {
       revision: createHash('sha256')
         .update(JSON.stringify([bundle, target]))
         .digest('hex'),
+      withdrawal: target.withdrawal,
     })),
   };
 }

@@ -6,6 +6,7 @@ import { record } from '@handspike/api/inventory.js';
 import type { InventoryAnswer, InventoryRecord } from '@handspike/api/inventory.js';
 import { z } from 'zod';
 
+import { apply, plan, readJournal } from './changes.js';
 import type { connections } from './connections.js';
 import { resolveFleet } from './fleet.js';
 import type { Workspace } from './fleet.js';
@@ -69,6 +70,9 @@ async function query(
       if (typeof result === 'string') {
         return { lastComplete, latest: { at, outcome: result, revision }, node, revision };
       }
+      if ('kind' in result) {
+        throw new Error('Expected an observation');
+      }
       const evidence = { ...result, receivedAt: at, revision };
       return result.coverage === 'partial'
         ? {
@@ -80,7 +84,7 @@ async function query(
         : { lastComplete: evidence, latest: { at, outcome: 'complete', revision }, node, revision };
     }),
   );
-  if (refresh) {
+  if (refresh && !links.closed) {
     const tmp = `${path}.${crypto.randomUUID()}`;
     const selected = new Set(rows.map((row) => row.node));
     const excluded = history.filter((row) => !selected.has(row.node));
@@ -90,27 +94,51 @@ async function query(
   return describe(name, rows, links);
 }
 
-// Agents can run one task at a time. Reject overlap before recording any attempts.
-export function inventoryEndpoint(dir: string, workspace: Workspace | undefined) {
+// Agents can run one task at a time. Reject overlap before recording attempts.
+export function recipeEndpoint(dir: string, workspace: Workspace | undefined) {
   let active = false;
-  return async (raw: string, refresh: boolean, links: Links) => {
+  return async (url: URL, method: string, links: Links) => {
+    const [, operation, raw, ...rest] = url.pathname.split('/');
     const parsed = nodeName.safeParse(raw);
-    if (!workspace || !parsed.success) {
+    if (!parsed.success || rest.length) {
       return new Response(null, { status: 400 });
     }
-    const name = parsed.data;
-    if (refresh && active) {
+    const write = method === 'POST';
+    if (write && active) {
       return new Response(null, { status: 429 });
     }
-    if (refresh) {
+    if (write) {
       active = true;
     }
     try {
-      return Response.json(await query(dir, workspace, links, name, refresh));
+      const name = parsed.data;
+      const node = url.searchParams.get('node') ?? undefined;
+      if (node !== undefined) {
+        nodeName.parse(node);
+      }
+      if (operation === 'history' && !write) {
+        return Response.json(readJournal(dir, name, node));
+      }
+      if (!workspace) {
+        return new Response(null, { status: 400 });
+      }
+      if (operation === 'inventory') {
+        return Response.json(await query(dir, workspace, links, name, write));
+      }
+      if (operation === 'plan' && write) {
+        return Response.json(
+          await plan(dir, workspace, links, name, node, url.searchParams.has('handBack')),
+        );
+      }
+      if (operation === 'apply' && write) {
+        const id = z.uuid().parse(url.searchParams.get('plan'));
+        return Response.json(await apply(dir, workspace, links, name, id));
+      }
+      return new Response(null, { status: 400 });
     } catch {
       return new Response(null, { status: 422 });
     } finally {
-      if (refresh) {
+      if (write) {
         active = false;
       }
     }

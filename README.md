@@ -1,6 +1,6 @@
 # Handspike
 
-Handspike pairs a machine with a Hub and shows when it last checked in. Opted-in machines can also run trusted inventory recipes.
+Handspike pairs a machine with a Hub and shows when it last checked in. Opted-in machines can run trusted inventory recipes and apply reviewed changes.
 It runs on disposable machines during early development.
 
 ## Try it on one machine
@@ -32,5 +32,16 @@ cd ..
 Edit `fleet/fleet.json` to list your disposable Nodes. For the one-machine example, keep only `node-a`, remove the `build` group and set the OS and account to the ones that own Homebrew. Keep the `dev` tag. Start the Hub and pair as above, adding `--fleet ./fleet` to the Hub serve command. Start the Agent under the selected account with `--inventory-as user`, replacing `user` with that account. This trusts the Hub and the recipe author to run code with that account’s permissions.
 
 Run `handspike inventory --state ./hub --recipe homebrew --refresh` to read installed packages and available updates. Omit `--refresh` to see the saved evidence, even when a Node is offline. For MCP, start `handspike mcp` over standard input and output and call `inventory` with `state`, `recipe` and optionally `refresh`. See the [recipe and evidence contract](docs/inventory.md) for selection, account switching and how to distinguish a failed attempt from a complete empty inventory.
+
+## Review a Homebrew change
+
+On a disposable Node with Homebrew, use the workspace above and replace the example groups with one group naming a real test formula. For a package from a third-party tap, use its full name. Keep the same recipe entry and target selector.
+
+1. Run `handspike plan --state ./hub --recipe homebrew`. With inventory access alone, the preview explains what would happen without issuing an apply ID.
+2. To allow changes, restart the Agent with the same arguments plus `--allow-apply`. Plan again. Check the Node, account, actions, observed versions and selection reasons. Adoption accepts an existing installation without reinstalling it.
+3. Run `handspike apply --state ./hub --recipe homebrew --plan <id>` with the reviewed Node’s ID. Check the outcome. A refusal stops the batch. After an uncertain result, inspect the Node before making another plan.
+4. Run `handspike history --state ./hub --recipe homebrew` to see the dated attempts. Plan again to check for remaining changes.
+
+Removing the last selection of a managed package proposes an uninstall, including for an adopted package. To leave it installed, generate a separate plan with `--node node-a --hand-back` instead. Review that plan before applying. An inventory refresh never approves changes. See [reviewed changes](docs/changes.md) for withdrawal, verification and failure handling. The same three commands are available over operator MCP.
 
 See the [principles](docs/principles.md), [architecture](docs/architecture.md), [glossary](docs/glossary.md) and [test rig](packages/test-rig/README.md).
