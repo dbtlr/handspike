@@ -11,7 +11,9 @@ import { resolveFleet } from './fleet.js';
 import type { Workspace } from './fleet.js';
 
 type Links = ReturnType<typeof connections>;
-const records = z.array(record);
+// Keep the last target list distinct so workspace fallback never reveals excluded Nodes.
+const records = z.strictObject({ current: z.array(record), excluded: z.array(record) });
+
 function describe(
   recipe: string,
   rows: InventoryRecord[],
@@ -43,11 +45,12 @@ async function query(
   const fleet = await resolveFleet(workspace, name).catch(() => null);
   if (!fleet) {
     if (!refresh && saved) {
-      return describe(name, saved, links, 'Workspace unavailable. Showing saved evidence.');
+      return describe(name, saved.current, links, 'Workspace unavailable. Showing saved evidence.');
     }
     throw new Error('Invalid workspace');
   }
-  const cached = new Map(saved?.map((row) => [row.node, row]));
+  const history = saved ? [...saved.current, ...saved.excluded] : [];
+  const cached = new Map(history.map((row) => [row.node, row]));
   const rows = await Promise.all(
     fleet.targets.map(async ({ node, revision, authority, groups }): Promise<InventoryRecord> => {
       const previous = cached.get(node);
@@ -79,26 +82,28 @@ async function query(
   );
   if (refresh) {
     const tmp = `${path}.${crypto.randomUUID()}`;
-    writeFileSync(tmp, JSON.stringify(rows), { flag: 'wx', mode: 0o600 });
+    const selected = new Set(rows.map((row) => row.node));
+    const excluded = history.filter((row) => !selected.has(row.node));
+    writeFileSync(tmp, JSON.stringify({ current: rows, excluded }), { flag: 'wx', mode: 0o600 });
     renameSync(tmp, path);
   }
   return describe(name, rows, links);
 }
 
-// One writer per recipe. A second refresh must not replace a newer snapshot.
+// Agents can run one task at a time. Reject overlap before recording any attempts.
 export function inventoryEndpoint(dir: string, workspace: Workspace | undefined) {
-  const active = new Set<string>();
+  let active = false;
   return async (raw: string, refresh: boolean, links: Links) => {
     const parsed = nodeName.safeParse(raw);
     if (!workspace || !parsed.success) {
       return new Response(null, { status: 400 });
     }
     const name = parsed.data;
-    if (refresh && active.has(name)) {
+    if (refresh && active) {
       return new Response(null, { status: 429 });
     }
     if (refresh) {
-      active.add(name);
+      active = true;
     }
     try {
       return Response.json(await query(dir, workspace, links, name, refresh));
@@ -106,7 +111,7 @@ export function inventoryEndpoint(dir: string, workspace: Workspace | undefined)
       return new Response(null, { status: 422 });
     } finally {
       if (refresh) {
-        active.delete(name);
+        active = false;
       }
     }
   };

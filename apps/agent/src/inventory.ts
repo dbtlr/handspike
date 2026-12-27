@@ -22,6 +22,8 @@ const url = 'data:text/javascript;base64,' + Buffer.from(task.code).toString('ba
 const read = (await import(url)).default
 const result = await read(task.groups)
 await Bun.write(Bun.stdout, JSON.stringify(result))
+// A timer from an abandoned lookup must not hold the completed reading open.
+process.exit(0)
 `;
 
 export function inventoryRunner(

@@ -5,7 +5,7 @@ type Group = {
   casks?: string[] | undefined;
   taps?: string[] | undefined;
 };
-type Probe = { mac: boolean; read: (args: string[]) => Promise<string | undefined> };
+type Probe = { read: (args: string[], signal?: AbortSignal) => Promise<string | undefined> };
 type Kind = 'formula' | 'cask' | 'tap';
 
 function findBrew(): Probe | null {
@@ -18,16 +18,29 @@ function findBrew(): Probe | null {
     return null;
   }
   return {
-    mac,
-    async read(args) {
+    async read(args, signal) {
       const child = Bun.spawn([brew, ...args], {
         cwd: '/',
+        detached: Boolean(signal),
         env: { ...Bun.env, HOMEBREW_NO_ANALYTICS: '1', HOMEBREW_NO_AUTO_UPDATE: '1' },
         stderr: 'ignore',
         stdout: 'pipe',
       });
-      const [text, exit] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-      return exit === 0 ? text.trim() : undefined;
+      // Brew may leave a descendant holding stdout. End the whole optional lookup.
+      function stop() {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          /* Already exited. */
+        }
+      }
+      signal?.addEventListener('abort', stop, { once: true });
+      try {
+        const [text, exit] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+        return exit === 0 ? text.trim() : undefined;
+      } finally {
+        signal?.removeEventListener('abort', stop);
+      }
     },
   };
 }
@@ -39,12 +52,20 @@ const offer = z.object({
   pinned_version: z.string().nullish(),
 });
 const reports = z.object({ casks: z.array(offer), formulae: z.array(offer) });
-function offers(text: string | undefined) {
+const artifact = z.object({ app: z.unknown().optional() });
+const caskDetails = z.object({
+  artifacts: z.array(artifact),
+  auto_updates: z.boolean().nullish(),
+  outdated: z.boolean(),
+  token: z.string(),
+});
+const caskInfo = z.object({ casks: z.array(caskDetails) });
+function parse<T>(schema: z.ZodType<T>, text: string | undefined): T | undefined {
   if (!text) {
     return undefined;
   }
   try {
-    return reports.parse(JSON.parse(text));
+    return schema.parse(JSON.parse(text));
   } catch {
     return undefined;
   }
@@ -63,10 +84,11 @@ async function installed(probe: Probe, kind: Kind) {
       : new Map(lines(taps).map((name) => [name, [] as string[]]));
   }
   const listed = new Map<string, string[]>();
-  if (kind === 'cask' && !probe.mac) {
+  const names = await probe.read(['list', `--${kind}`, '--full-name']);
+  // A fresh Linux prefix can list zero casks before a Caskroom exists.
+  if (names === '') {
     return listed;
   }
-  const names = await probe.read(['list', `--${kind}`, '--full-name']);
   const versions = await probe.read(['list', `--${kind}`, '--versions']);
   if (names === undefined || versions === undefined) {
     return undefined;
@@ -90,7 +112,63 @@ async function installed(probe: Probe, kind: Kind) {
   return byToken.size ? undefined : listed;
 }
 
-export async function readBrew(groups: Group[], probe = findBrew()) {
+function pinVersions(text: string | undefined) {
+  const pins = new Map<string, string>();
+  for (const line of lines(text ?? '')) {
+    const [name, version] = line.split(/\s+/u);
+    if (name && version) {
+      pins.set(short(name), version);
+    }
+  }
+  return pins;
+}
+
+// Keep optional metadata within one budget, leaving time to publish installed rows.
+async function metadata(probe: Probe, ms: number) {
+  const controller = new AbortController();
+  const limit = Promise.withResolvers<undefined>();
+  const timer = setTimeout(
+    () => {
+      controller.abort();
+      limit.resolve(undefined);
+    },
+    Math.max(0, ms),
+  );
+  async function query(...args: string[]) {
+    if (controller.signal.aborted) {
+      return undefined;
+    }
+    try {
+      return await Promise.race([probe.read(args, controller.signal), limit.promise]);
+    } catch {
+      return undefined;
+    }
+  }
+  try {
+    const [formula, cask, raw] = await Promise.all([
+      query('list', '--formula', '--pinned', '--versions'),
+      query('list', '--cask', '--pinned', '--versions'),
+      query('outdated', '--json=v2', '--greedy-auto-updates'),
+    ]);
+    const updates = parse(reports, raw);
+    const checked = now();
+    // Greedy mode compares receipts. A self-updated app may already be at the offered version.
+    const info = updates?.casks.length
+      ? parse(caskInfo, await query('info', '--json=v2', '--cask', '--installed'))
+      : undefined;
+    return {
+      checked,
+      info,
+      pins: { cask: pinVersions(cask), formula: pinVersions(formula) },
+      updates,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 15000) {
+  const started = performance.now();
   if (!probe) {
     return {
       coverage: 'partial' as const,
@@ -109,9 +187,10 @@ export async function readBrew(groups: Group[], probe = findBrew()) {
     kinds.map(async (kind) => ({ items: await installed(probe, kind), kind })),
   );
   const observedAt = now();
-  const pins = await probe.read(['list', '--formula', '--pinned']);
-  const updates = offers(await probe.read(['outdated', '--json=v2']));
-  const checked = now();
+  const { pins, updates, checked, info } = await metadata(
+    probe,
+    Math.min(lookupMs, 50000 - (performance.now() - started)),
+  );
   const rows = lists.flatMap(({ kind, items }) => {
     if (!items) {
       return [];
@@ -123,32 +202,36 @@ export async function readBrew(groups: Group[], probe = findBrew()) {
       const applicable = Boolean(versions) && kind !== 'tap';
       const candidates = kind === 'formula' ? updates?.formulae : updates?.casks;
       const match = candidates?.find((o) => o.name === name || o.name === short(name));
-      const pinned =
-        match?.pinned ||
-        (kind === 'formula' && pins !== undefined && lines(pins).includes(short(name)));
+      const pin = kind === 'tap' ? undefined : pins[kind].get(short(name));
+      const detail =
+        kind === 'cask' && match ? info?.casks.find((c) => c.token === short(name)) : undefined;
+      const uncertain =
+        kind === 'cask' &&
+        (versions?.includes('latest') ||
+          (match &&
+            (!detail ||
+              (detail.auto_updates && !detail.outdated && detail.artifacts.some((a) => a.app)))));
+      const known = applicable && updates && !uncertain;
       const availability = () => {
         if (!applicable) {
           return 'not-applicable' as const;
         }
-        if (!updates) {
+        if (!known) {
           return 'unknown' as const;
         }
         return match ? ('available' as const) : ('current' as const);
       };
       return {
-        candidate: applicable ? (match?.current_version ?? undefined) : undefined,
+        candidate: known ? (match?.current_version ?? undefined) : undefined,
         installed: Boolean(versions),
         key: `${kind}:${name}`,
         kind,
         name,
         observedAt,
         offer: availability(),
-        offerCheckedAt: applicable && updates ? checked : undefined,
-        pinned:
-          applicable && pinned
-            ? (match?.pinned_version ?? (versions?.length === 1 ? versions[0] : undefined))
-            : undefined,
-        reason: applicable && pinned ? 'Homebrew pin' : undefined,
+        offerCheckedAt: known ? checked : undefined,
+        pinned: applicable ? (match?.pinned_version ?? pin) : undefined,
+        reason: applicable && (match?.pinned || pin) ? 'Homebrew pin' : undefined,
         selected: wanted.has(name),
         versions: versions ?? [],
       };

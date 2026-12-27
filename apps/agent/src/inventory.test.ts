@@ -302,3 +302,70 @@ test('the worker requires the selected OS and a matching non-root execution acco
     }),
   );
 });
+
+test('temporary deselection hides evidence without deleting it or changing the saved targets', async () => {
+  const { connect, read, restart, state, config, fleet, save } = await setup();
+  await connect();
+  const first = await read(true);
+  expect(first.latest?.outcome).toBe('complete');
+  await restart();
+  const file = join(fleet, 'fleet.json');
+  writeFileSync(
+    file,
+    JSON.stringify({
+      ...config,
+      recipes: { sample: { ...config.recipes.sample, on: { tagsAny: ['other'] } } },
+    }),
+  );
+  expect((await readInventory(state, 'sample', true)).entries).toEqual([]);
+  writeFileSync(file, '{');
+  expect(await readInventory(state, 'sample', false)).toMatchObject({
+    entries: [],
+    warning: expect.any(String),
+  });
+  save();
+  await restart();
+  expect(await read()).toMatchObject({ lastComplete: first.lastComplete, latest: first.latest });
+  expect(await read(true)).toMatchObject({
+    historical: true,
+    lastComplete: first.lastComplete,
+    latest: { outcome: 'failed' },
+  });
+});
+
+test('a second recipe gets a retry while a refresh is busy, without changing its evidence', async () => {
+  const { connect, read, state, config, fleet, dir } = await setup();
+  const marker = join(dir, 'started');
+  writeFileSync(
+    join(fleet, 'fleet.json'),
+    JSON.stringify({ ...config, recipes: { ...config.recipes, second: config.recipes.sample } }),
+  );
+  writeFileSync(
+    join(fleet, 'recipes/second.ts'),
+    `export default async()=>{await Bun.write(${JSON.stringify(marker)},'yes'); await Bun.sleep(800); return {coverage:'complete',observedAt:new Date().toISOString(),rows:[]}}`,
+  );
+  await connect();
+  const first = await read(true);
+  const pending = readInventory(state, 'second', true);
+  await expect.poll(() => Bun.file(marker).exists()).toBe(true);
+  expect((await read()).latest).toEqual(first.latest);
+  try {
+    await expect(read(true)).rejects.toThrow(/Another refresh/);
+  } finally {
+    expect((await pending).entries[0]?.latest?.outcome).toBe('complete');
+  }
+  expect((await read()).latest).toEqual(first.latest);
+});
+
+test('a completed task publishes its result even when an optional lookup left a timer', async () => {
+  const { connect, read, source } = await setup();
+  writeFileSync(
+    source,
+    `export default async () => {
+    setTimeout(() => process.exit(1), 500);
+    return {coverage:'complete',observedAt:new Date().toISOString(),rows:[]};
+  }`,
+  );
+  await connect();
+  expect((await read(true)).latest?.outcome).toBe('complete');
+});
