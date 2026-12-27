@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import {
   existsSync,
+  linkSync,
+  openSync,
+  closeSync,
+  unlinkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -115,11 +119,21 @@ export function openState(dir: string, identity: z.infer<typeof identitySchema>)
     pair(name: string, origin: string) {
       const node = nodeName.parse(name);
       const value = { anchor: identity.certificate, node, origin, token: token() };
-      writeFileSync(join(pairs, `${node}.json`), JSON.stringify(value), {
-        flag: 'wx',
-        mode: 0o600,
-      });
-      members.set(node, { lastSeen: null, token: value.token });
+      // Startup reads every pairing. Publish only complete files, without
+      // replacing an existing name even if it appeared after the last read.
+      const temporary = join(seen, `.${token()}`);
+      const fd = openSync(temporary, 'wx', 0o600);
+      try {
+        try {
+          writeFileSync(fd, JSON.stringify(value));
+        } finally {
+          closeSync(fd);
+        }
+        linkSync(temporary, join(pairs, `${node}.json`));
+        members.set(node, { lastSeen: null, token: value.token });
+      } finally {
+        unlinkSync(temporary);
+      }
     },
     previous,
     publish(origin: string) {

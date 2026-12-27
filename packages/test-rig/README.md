@@ -50,7 +50,7 @@ handspike-rig-linux (linux)
   ssh       SSH_ASKPASS=.scratch/test-rig/handspike-rig-linux.askpass SSH_ASKPASS_REQUIRE=force ssh -F none -o 'UserKnownHostsFile=".scratch/test-rig/known_hosts"' -o GlobalKnownHostsFile=none -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 -o ConnectTimeout=5 -p 22 user@192.0.2.10
 ```
 
-The rig reads the host keys from inside the test machine, not over SSH, so a test can declare them and check that the first contact pins them. The `ssh` line is the command the rig itself logs in with: it trusts only the rig's `known_hosts`, not the Mac's own SSH configuration or known hosts, and never offers a key.
+The rig reads host keys inside the test machine so its own `known_hosts` trusts them before the first login. The `ssh` line is the command the rig itself logs in with: it trusts only the rig's `known_hosts`, not the Mac's own SSH configuration or known hosts, and never offers a key.
 
 ## State
 

@@ -6,7 +6,7 @@ Use one private state directory per Hub, owned by the serving account. The opera
 
 ## Pair one machine
 
-The Hub operator runs `handspike-hub pair <node> --state <dir>` after starting the Hub. Names are lowercase DNS labels. A successful command creates a private, persistent pairing file in the Hub directory and prints its path. Never overwrite an existing pairing. Transfer that file privately to the intended machine. Possession allows an Agent to speak for that Node. This handoff requires an operator who already has access to both machines.
+The Hub operator runs `handspike-hub pair <node> --state <dir>` after starting the Hub. Names are lowercase DNS labels. A successful command creates a private, persistent pairing file in the Hub directory and prints its path. Never overwrite an existing pairing. Copy that file privately to the intended machine and keep the original in place. The Hub reads it at every start. Possession allows an Agent to speak for that Node. This handoff requires an operator who already has access to both machines.
 
 The Agent runs `handspike-agent serve --pairing <file>` in the foreground. It opens an outbound TLS connection to the Hub named in the file and verifies the Hub against the supplied trust anchor and host name. The Hub checks the Node credential before accepting the connection. Agent credentials grant no operator access. Keep secrets out of arguments, status and diagnostics. Neither service requires an SSH listener or a particular account name.
 
