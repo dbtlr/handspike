@@ -8,7 +8,7 @@ handspike apply --state ./hub --recipe homebrew --plan <id>
 handspike history --state ./hub --recipe homebrew
 ```
 
-Use the same commands and structured results over operator MCP. A plan ID identifies one installation and one ordered list of steps. Supplying it to apply authorizes exactly those steps. The caller cannot submit a replacement list, account or program. A fresh plan replaces the previous pending plan for that installation. A consumed or superseded ID cannot run again. After convergence, another preview has no actions to apply, issues no ID and creates no apply attempt.
+Use the same commands and structured results over operator MCP. A plan ID identifies one installation and one ordered list of steps. Supplying it to apply authorizes exactly those steps. The caller cannot submit a replacement list, account or program. A fresh plan replaces the previous pending plan for that installation. A task run does not. A consumed or superseded ID cannot run again. After convergence, another preview has no actions to apply, issues no ID and creates no apply attempt.
 
 ## Permission and scope
 
@@ -53,9 +53,9 @@ The task helper runs the same planner again on the Node before applying. The hel
 
 ## Hub record
 
-Serialize planning, application and inventory refresh on one Hub. Read-only history and cached inventory remain available. Before dispatching apply, re-resolve the recipe, selection, withdrawal status, local authority and revision for the saved Node. Reject a changed target, code, inputs or managed baseline. Bind the task and reply to the current authenticated connection, request ID and revision. Bound each invocation and message. Never substitute cached evidence for a fresh check.
+Serialize planning, application, [task runs](tasks.md) and inventory refresh on one Hub. Read-only history and cached inventory remain available. Before dispatching apply, re-resolve the recipe, selection, withdrawal status, local authority and revision for the saved Node. Reject a changed target, code, inputs or managed baseline. Bind the task and reply to the current authenticated connection, request ID and revision. Bound each invocation and message. Never substitute cached evidence for a fresh check.
 
-Keep a private durable journal per recipe in Hub state. Plan returns `{ recipe: string, entries: Preview[] }`. Apply returns the same `Attempt` that history records. History returns `{ recipe: string, entries: (Preview | Attempt)[] }` in journal order. A malformed, unknown or already spent ID is a request error.
+Keep a private durable journal per recipe in Hub state. Plan returns `{ recipe: string, entries: Preview[] }`. Apply returns the same `Attempt` that history records. History returns `{ recipe: string, entries: (Preview | Attempt | Run | Unstarted)[] }` in journal order. [Tasks](tasks.md#runs-and-history) define the last two. A malformed, unknown or already spent ID is a request error.
 
 ```ts
 type Preview = {
