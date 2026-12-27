@@ -14,7 +14,7 @@ Use the same commands and structured results over operator MCP. A plan ID identi
 
 Start the Agent with `--inventory-as user --allow-apply` to opt in to changes as the selected local account. The existing explicit account switch works the same way. Without the additional flag no apply is sent or accepted. Planning requires the ordinary inventory opt-in. These are permissions for trusted tasks. The runtime cannot keep arbitrary TypeScript from writing during a read. Trust the Hub and workspace authors with the account's privileges. The example keeps inventory and planning read-only.
 
-Plan and history accept an optional `--node` filter. A fleet preview covers configured targets plus previously managed installations of this recipe whose Nodes still exist but no longer match. Pass an empty group map to the latter and identify withdrawal in the preview. The Hub stores the verified account and platform while any managed item remains. Block all planning and application for that installation if the Node definition disappears or either value changes, even if the Node still matches. Preserve the records until the original configuration and authority are restored. Missing or invalid workspace, recipe or inputs cannot authorize removal. Keep prior state. A disconnected Node, missing permission, incomplete installation listing or failed read yields no applicable plan for that Node. An inventory-only Node can show preview steps and a reason why apply is disabled, without a plan ID. No queued execution or automatic retry.
+Plan and history accept an optional `--node` filter. A fleet preview covers configured targets plus previously managed installations of this recipe whose Nodes still exist but no longer match. For withdrawn installations the callbacks receive an empty `groups` map and the preview identifies withdrawal. The Hub stores the verified account and platform while any managed item remains. Block all planning and application for that installation if the Node definition disappears or either value changes, even if the Node still matches. Preserve the records until the original configuration and authority are restored. Missing or invalid workspace, recipe or inputs cannot authorize removal. Keep prior state. A disconnected Node, missing permission, incomplete installation listing or failed read yields no applicable plan for that Node. An inventory-only Node can show preview steps and a reason why apply is disabled, without a plan ID. No queued execution or automatic retry.
 
 For a Node losing selections, `plan --recipe homebrew --node node-a --hand-back --state ./hub` explicitly asks to relinquish the items that would otherwise be removed on that Node. Review and apply that plan in the usual way. This changes the management record only for those items and leaves them installed. It cannot override a remaining selection. Handback requires `--node`.
 
@@ -22,7 +22,7 @@ To withdraw, keep the recipe entry and module. For example, with `"on": {"tagsAn
 
 ## Recipe interface
 
-Keep the default [inventory](inventory.md) export. A module may also export `changes` using `defineChanges` from `@handspike/api/recipe.js`. The Hub bundles without evaluating the module. For plan and apply, the Node validates every configured group input and prior item state with the recipe's Zod schemas. This includes inputs from groups outside the Node's selection. Only matching groups reach the callbacks as `groups`. A malformed group blocks planning for every Node using that recipe. Editing any group input invalidates its pending plans. Inventory alone still sends only matching groups. The following types describe the two callbacks. `I` is a validated group, `S` one recipe-owned item state, and `Json` a JSON value. Each key is a unique nonempty string in this installation. Only public evidence belongs in these values.
+Keep the default [inventory](inventory.md) export. A module may also export `changes` using `defineChanges` from `@handspike/api/recipe.js`. The Hub bundles without evaluating the module. For plan and apply, the Node validates every configured group input and prior item state with the recipe's Zod schemas. This includes inputs outside the Node’s selection, even on withdrawn installations. Only matching groups reach the callbacks as `groups`. A malformed group blocks planning for every Node using that recipe. Editing any group input invalidates every pending plan for that recipe. Inventory alone still sends only matching groups. The following types describe the two callbacks. `I` is a validated group, `S` a state schema and `Json` a JSON value. A verified result returns the JSON input to that schema. The `managed` map contains its parsed output. Each key is a unique nonempty string in this installation. Only public evidence belongs in these values.
 
 ```ts
 type Step = {
@@ -31,21 +31,21 @@ type Step = {
   reason: string
   before: Json
 }
-type Result<S> =
-  | { outcome: 'verified', after: Json, state: S | null }
+type Result<S extends z.ZodType> =
+  | { outcome: 'verified', after: Json, state: z.input<S> | null }
   | { outcome: 'failed' | 'uncertain', reason: string }
-type Context<I, S> = {
+type Context<I, S extends z.ZodType> = {
   groups: Record<string, I>
-  managed: Record<string, S>
+  managed: Record<string, z.output<S>>
   handBack: boolean
 }
-type Changes<I, S> = {
+type Changes<I, S extends z.ZodType> = {
   plan(context: Context<I, S>): Promise<Step[] | { blocked: string }>
   apply(step: Step, context: Context<I, S>): Promise<Result<S>>
 }
 ```
 
-Supply `input` and `state` schemas alongside the callbacks. The recipe chooses action names, order, selection explanations, public before and after values, and state. Action names and reasons must be nonempty. Step explanations are bounded by the message limit. Blocked, failed and uncertain diagnostics are limited to 512 characters. A null action explains an unchanged item and never calls apply. A verified result replaces just that key's state. Null state releases it. Failure and uncertainty retain the previous state. The helper validates and saves the JSON input to the state schema, omitting unset optional object properties. Later callbacks receive the parsed value. A preview that cannot fit in an apply request shows its steps and a reason without issuing an ID. The core has no package verbs or package types.
+Supply `input` and `state` schemas alongside the callbacks. The recipe chooses action names, order, selection explanations, public before and after values, and state. Action names and reasons must be nonempty. Step explanations are bounded by the message limit. Blocked, failed and uncertain diagnostics are limited to 512 characters. A null action explains an unchanged item and never calls apply. A verified result replaces just that key's state. Null state releases it. Failure and uncertainty retain the previous state. The helper converts returned state to JSON, omitting unset optional object properties, then validates that exact JSON against the state schema. The Hub saves the validated JSON input. A preview that would otherwise receive an ID but cannot fit in an apply request shows its steps and a reason without issuing an ID. The core has no package verbs or package types.
 
 The planner returns a short public `blocked` reason for an incomplete listing or missing manager. A recipe must honor `handBack` by offering only releases of items that would otherwise be removed. Leave selected items alone and defer installations and adoptions to a normal plan. A release must not change anything on the machine.
 
@@ -91,6 +91,8 @@ A preview returns an entry per Node with its name, account, revision, withdrawal
 
 ## Homebrew policy in the example
 
-Compare the union of previously managed keys and selected keys with a complete native listing. Identify each by kind and full name. Validate names before invoking Homebrew. Explain present selection from current groups. Preserve sources as of the last verified action and whether an item was adopted. Null actions do not rewrite the record. A selected existing item is adopted in place on approval. A missing selected item is installed, including one missing through local drift. If an earlier step brought in a selected dependency, verify its presence without another install command. A newly managed item in that case is adopted. Use the canonical name from `brew list --full-name`. If installation succeeds but the requested name cannot be verified, report uncertainty and check for an alias. Explain a locally changed version without upgrading or attributing the change. Keep an item while any group selects it. Never claim unrelated local installations or remove dependencies just because they appeared in inventory.
+Compare the union of previously managed keys and selected keys with a complete native listing. Identify each by kind and full name. Validate names before invoking Homebrew. Explain present selection from current groups. Preserve sources as of the last verified action and whether an item was adopted. Null actions do not rewrite the record. A selected existing item is adopted in place on approval. A missing selected item is installed, including one missing through local drift. If an item reviewed for installation is already present when its step runs, verify its presence without running another install command. This can happen when an earlier step brings in a dependency. History preserves the reviewed `install` action. The public `after` value records that no install command ran for this step. A newly managed item in that case is adopted.
+
+Select packages by the canonical name in the definition, including the tap for third-party packages. Use the names from `brew tap` for taps. If installation succeeds but the requested name cannot be verified, report uncertainty and ask the operator to check for an alias. Explain a locally changed version without upgrading or attributing the change. Keep an item while any group selects it. Never claim unrelated local installations or remove dependencies just because they appeared in inventory.
 
 The last lost selection proposes uninstall even for an adopted item. If already absent, acknowledge that observation and retire the record without claiming an uninstall. Handback releases management without an uninstall. Verify presence or complete absence by kind and name after a change. A remaining version, refused command or unavailable verification cannot count as a verified removal. Keep failed work visible on the next plan. A refusal can hold later steps until the dependency, selection or management changes. Order taps before consumers for additions and after consumers for removals. When removing several formulae, check installed dependencies and order dependents first. Block the plan if the order cannot be established. A dependent that stays installed can still cause Homebrew to refuse removal. Do not force removal, request application data cleanup, upgrade installed items or bypass dependency checks.

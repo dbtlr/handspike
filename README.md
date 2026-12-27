@@ -35,7 +35,7 @@ Run `handspike inventory --state ./hub --recipe homebrew --refresh` to read inst
 
 ## Review a Homebrew change
 
-On a disposable Node with Homebrew, use the workspace above and replace the example groups with one group naming a real test formula. Use the canonical names printed by `brew list --formula --full-name` or `brew list --cask --full-name`, including the tap for third-party packages. An alias can install under another name and leave the outcome uncertain. Keep the same recipe entry and target selector.
+On a disposable Node with Homebrew, use the workspace above and replace the example groups with one group naming a real test formula. Use the canonical name from the formula or cask definition, including the tap for third-party packages. For installed packages, check `brew list --formula --full-name` or `brew list --cask --full-name`. An alias can install under another name and leave the outcome uncertain. Keep the same recipe entry and target selector.
 
 1. Run `handspike plan --state ./hub --recipe homebrew`. With inventory access alone, the preview explains what would happen without issuing an apply ID.
 2. To allow changes, restart the Agent with the same arguments plus `--allow-apply`. Plan again. Check the Node, account, actions, observed versions and selection reasons. Adoption accepts an existing installation without reinstalling it.
