@@ -141,14 +141,14 @@ type Unstarted = {
 }
 ```
 
-`at` is when the request was accepted or the schedule’s run was saved. `finishedAt` is null while the entry is owed. `account` and `revision` are those of the latest attempt. Until the first one, `account` is the configured account and `revision` is null. `steps` holds actions and held items. `quiet` counts the items that needed nothing. The step outcome of an item without an action is `unattempted`.
+`at` is when the request was accepted or the schedule’s run was saved. `finishedAt` is null while the entry is owed. `account` and `revision` are those of the latest attempt. Until its first attempt, a saved run has the configured account and a null `revision`. A preview always has the revision it was, or would have been, sent with. `steps` holds actions and held items. `quiet` counts the items that needed nothing. The step outcome of an item without an action is `unattempted`.
 
 The outcome of an entry is the first of these that applies:
 
 1. `owed`: the task has not ended. [Work owed to a Node](owed.md) says when it continues.
 2. `cancelled`: it was [withdrawn](owed.md#withdraw-owed-work), and the result of every action sent is known.
 3. `skipped` or `missed`: the task did not start, as described above, under [due and missed times](#due-and-missed-times) and in [work owed to a Node](owed.md).
-4. `refused`: the Node declined to start, for example because the planner was blocked or a permission is missing.
+4. `refused`: the Node declined before any action of the entry was sent, for example because the planner was blocked or a permission is missing. [Work that ends early](owed.md#when-work-ends-early) covers a later refusal.
 5. `uncertain`: the result of an action could not be established.
 6. `planned`: a preview found at least one action.
 7. `unchanged`: the planner finished and there was no action to take.

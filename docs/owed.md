@@ -27,9 +27,17 @@ Owed work follows the workspace as it stands when it runs, never a saved copy:
 - An apply plans again on the Node and carries out that plan. A package dropped twice, or added and dropped, while the Node was away ends as `fleet.json` now says. Every other edit made since then applies too, including a removal. A reviewed plan that only waits for a busy Hub is different: while its Node stays connected it [keeps its exact steps](changes.md#nodes-that-are-away).
 - A task plans again with the current groups, settings and managed items. An update of a package that is no longer installed or managed is held, never reinstalled.
 - If the workspace is invalid, the recipe does not build or the Node’s definition is missing, the work stays owed until that is repaired. Nothing is removed because configuration is missing.
-- If the recipe no longer targets the Node, a run ends as `skipped`. An apply ends as `unchanged` only if the recipe also manages nothing there.
+- If the recipe no longer targets the Node, the entry ends. An apply ends only if the recipe also manages nothing there, because it still has items to remove otherwise.
 
-A refused permission, a changed account and a blocked planner end the entry, as they do on a Node that never left. They are reported and not retried. Neither is a failed action, and as always the other items of a task still run after it. If earlier actions of the entry already have results, its outcome is the one those actions add up to, such as `partial`, and the reason says why it ended. If one of these, or the end of the recipe’s interest in the Node, meets an action whose result is lost, that step and the entry end as `uncertain` instead.
+### When work ends early
+
+A refused permission, a changed account, a blocked planner, a second stale plan, a plan too large to send and a recipe that no longer targets the Node all end an entry early. They are reported and not retried. The reason says which one it was. The outcome depends on the actions of the entry:
+
+- If no action was sent, the outcome names the cause: `refused` for a permission, an account or a planner, `stale` or `failed` for the plan, and for the recipe `skipped` for a run and `unchanged` for an apply.
+- If actions have results, the outcome is the one that all actions of the entry add up to, including those left `unattempted`. One verified and one unattempted action give `partial`.
+- If an action’s result is lost, that step and the entry end as `uncertain`.
+
+A failed action is reported and not retried either. In a task the other items still run. In an apply it stops the remaining steps and ends the attempt. If a remaining step has an earlier result that is lost, that step and the attempt end as `uncertain`.
 
 ## Interrupted work
 
