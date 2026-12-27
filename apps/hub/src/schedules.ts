@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 import { dueTimes } from './due.js';
 import { definitionOf, listTargets, readSchedules, taskCall } from './fleet.js';
-import type { ConfiguredSchedule, Workspace } from './fleet.js';
+import type { ConfiguredSchedule, Schedules, Workspace } from './fleet.js';
 import type { HubContext } from './runs.js';
 import type { WorkSlot } from './slot.js';
 import { aheadBy } from './work.js';
@@ -189,7 +189,7 @@ export function scheduler({
   }
 
   async function check() {
-    let configured: ConfiguredSchedule[];
+    let configured: Schedules;
     try {
       configured = await readSchedules(workspace);
     } catch {
@@ -262,10 +262,14 @@ export function scheduler({
     c.through = now;
     return changed;
   }
-  function advance(configured: ConfiguredSchedule[], now: number) {
-    const wanted = new Map(configured.map((s) => [keyOf(s), s]));
+  function advance({ invalid: broken, schedules }: Schedules, now: number) {
+    const wanted = new Map(schedules.map((s) => [keyOf(s), s]));
     let changed = false;
     for (const [key, c] of cursors) {
+      if (broken.has(c.recipe)) {
+        // Nothing is decided until the repair, which can bring the schedule back unchanged.
+        continue;
+      }
       const before = structuredClone(c);
       try {
         changed = decide(key, c, wanted.get(key), now) || changed;
@@ -276,7 +280,7 @@ export function scheduler({
       }
     }
     for (const [key, s] of wanted) {
-      if (!cursors.has(key)) {
+      if (!cursors.has(key) && !broken.has(s.recipe)) {
         const { calls, name, recipe, timing } = s;
         const definition = definitionOf(s);
         let from: number;

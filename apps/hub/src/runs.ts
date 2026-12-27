@@ -263,11 +263,13 @@ async function checkSchedule(context: WorkContext, place: Place): Promise<Progre
   if (trigger?.kind !== 'schedule') {
     return undefined;
   }
-  const schedules = await readSchedules(context.workspace).catch(() => null);
-  if (!schedules) {
+  const configured = await readSchedules(context.workspace).catch(() => null);
+  if (!configured || configured.invalid.has(place.recipe)) {
     return block(context, place, reasons.broken);
   }
-  const now = schedules.find((s) => s.recipe === place.recipe && s.name === trigger.name);
+  const now = configured.schedules.find(
+    (s) => s.recipe === place.recipe && s.name === trigger.name,
+  );
   const { work } = context.runs.findOwed(place.recipe, place.key) ?? {};
   if (work && now && definitionOf(now) === work.schedule) {
     return undefined;

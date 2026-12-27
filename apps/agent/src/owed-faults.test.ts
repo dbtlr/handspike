@@ -273,3 +273,42 @@ test('work stays owed while the workspace misses its Node, and runs after the re
   await w.sweep();
   expect(await runs(w)).toMatchObject([{ outcome: 'verified' }]);
 });
+
+test('a recipe whose selector names a missing Node loses no schedule, and stops no other', async () => {
+  const w = await taskSetup();
+  const { sample } = w.config.recipes;
+  writeFileSync(w.source.replace('sample', 'other'), readFileSync(w.source));
+  const use = (change: object, schedules = often()) => {
+    const recipes = {
+      other: { ...sample, schedules: { often: { every: '30m', run: act('other') } } },
+      sample: { ...sample, schedules, ...change },
+    };
+    Object.assign(w.config, { recipes, timeZone: 'UTC' });
+    w.save();
+  };
+  use({});
+  await w.checkAt('2027-01-10T12:05:00Z');
+  await w.checkAt('2027-01-10T12:30:01Z');
+  await expect.poll(async () => (await runs(w)).length).toBe(1);
+  // One edit removes the schedule and leaves a selector that cannot be right.
+  use({ on: { nodes: ['gone'] } }, {} as ReturnType<typeof often>);
+  await w.checkAt('2027-01-10T12:31:00Z');
+  await w.connect(true, true, true);
+  await expect.poll(() => w.log()).toEqual(['plan otherfalse', 'go a {}']);
+  await w.idle();
+  expect(await runs(w)).toMatchObject([
+    { outcome: 'owed', reason: expect.stringContaining('invalid') },
+  ]);
+  use({});
+  await w.checkAt('2027-01-10T12:32:00Z');
+  await w.sweep();
+  expect(await runs(w)).toMatchObject([{ outcome: 'verified' }]);
+  await w.disconnect();
+  await w.checkAt('2027-01-10T13:00:01Z');
+  await expect.poll(async () => (await runs(w)).length).toBe(2);
+  use({ on: { nodes: ['gone'] } }, {} as ReturnType<typeof often>);
+  await w.checkAt('2027-01-10T13:01:00Z');
+  use({}, {} as ReturnType<typeof often>);
+  await w.checkAt('2027-01-10T13:02:00Z');
+  expect((await runs(w)).map((r) => r.outcome)).toEqual(['verified', 'skipped']);
+});
