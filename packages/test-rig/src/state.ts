@@ -4,6 +4,7 @@ import {
   fchmodSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmdirSync,
   rmSync,
@@ -11,7 +12,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-import { isMachineKind, MACHINE_SPECS } from './machines.ts';
+import { isMachineKind, isRigMachineName } from './machines.ts';
 import type { MachineKind } from './machines.ts';
 
 /** A test machine that runs, and everything a test needs to log in to it. */
@@ -164,15 +165,23 @@ export function readRig(stateDir: string): Rig | null {
   };
 }
 
-/** Delete every file the rig writes, then the directory if nothing else is left in it. */
-export function removeRigFiles(stateDir: string): void {
+function isRigFile(file: string): boolean {
+  return (
+    file === RIG_FILE ||
+    file === KNOWN_HOSTS_FILE ||
+    (isRigMachineName(file) && /\.(?:password|askpass|log)$/u.test(file))
+  );
+}
+
+/**
+ * Delete every file the rig writes, then the directory if nothing else is left in it. Returns
+ * whether there was such a file.
+ */
+export function removeRigFiles(stateDir: string): boolean {
   if (!existsSync(stateDir)) {
-    return;
+    return false;
   }
-  const files = [RIG_FILE, KNOWN_HOSTS_FILE];
-  for (const spec of Object.values(MACHINE_SPECS)) {
-    files.push(`${spec.name}.password`, `${spec.name}.askpass`, `${spec.name}.log`);
-  }
+  const files = readdirSync(stateDir).filter(isRigFile);
   for (const file of files) {
     rmSync(join(stateDir, file), { force: true });
   }
@@ -183,4 +192,5 @@ export function removeRigFiles(stateDir: string): void {
       throw error;
     }
   }
+  return files.length > 0;
 }

@@ -3,25 +3,38 @@ import { isMachineKind } from './machines.ts';
 import type { MachineKind } from './machines.ts';
 import { formatRig } from './report.ts';
 
-const USAGE = 'usage: rig up [--only linux|macos]... | rig status | rig down\n';
+const USAGE = 'usage: rig up [--only linux|macos]... | rig status | rig down [--guest <name>]\n';
 
 export type CliCommand =
   | { command: 'up'; only: MachineKind[] }
   | { command: 'status' }
-  | { command: 'down' };
+  | { command: 'down'; guest?: string };
 
 export class UsageError extends Error {
   override name = 'UsageError';
 }
 
-/** Read the rig's command line: a command, and for `up` any number of `--only <kind>`. */
+/**
+ * Read the rig's command line: a command, for `up` any number of `--only <kind>`, and for `down` at
+ * most one `--guest <name>`, so that no call removes several test machines of others.
+ */
 export function parseArgs(args: readonly string[]): CliCommand {
   const [command, ...rest] = args;
-  if (command === 'status' || command === 'down') {
+  if (command === 'status') {
     if (rest.length > 0) {
-      throw new UsageError(`${command} takes no arguments`);
+      throw new UsageError('status takes no arguments');
     }
     return { command };
+  }
+  if (command === 'down') {
+    const [flag, guest, ...extra] = rest;
+    if (flag === undefined) {
+      return { command };
+    }
+    if (flag !== '--guest' || guest === undefined || guest === '' || extra.length > 0) {
+      throw new UsageError('down takes only --guest and the name of one test machine');
+    }
+    return { command, guest };
   }
   if (command !== 'up') {
     throw new UsageError(command === undefined ? 'no command given' : `unknown command ${command}`);
@@ -63,9 +76,11 @@ async function main(args: readonly string[]): Promise<number> {
       return 0;
     }
     case 'down': {
-      const { removed } = await down();
+      const { removed } = await down(parsed.guest === undefined ? {} : { guest: parsed.guest });
       process.stdout.write(
-        removed.length === 0 ? 'No test machine to remove.\n' : `Removed ${removed.join(', ')}.\n`,
+        removed.length === 0
+          ? 'This checkout has no test machine to remove.\n'
+          : `Removed ${removed.join(', ')}.\n`,
       );
       return 0;
     }

@@ -11,11 +11,11 @@ test('formatRig prints paths relative to the working directory and the same ssh 
       machines: [
         {
           address: '192.0.2.10',
-          askpassFile: '/repo/.scratch/test-rig/handspike-rig-linux.askpass',
+          askpassFile: '/repo/.scratch/test-rig/handspike-rig-linux-1a2b3c4d.askpass',
           hostKeys: ['ssh-ed25519 AAAA1', 'ssh-rsa AAAA2'],
           kind: 'linux',
-          name: 'handspike-rig-linux',
-          passwordFile: '/repo/.scratch/test-rig/handspike-rig-linux.password',
+          name: 'handspike-rig-linux-1a2b3c4d',
+          passwordFile: '/repo/.scratch/test-rig/handspike-rig-linux-1a2b3c4d.password',
           port: 22,
           user: 'user',
         },
@@ -26,13 +26,13 @@ test('formatRig prints paths relative to the working directory and the same ssh 
   );
   expect(text).toBe(
     [
-      'handspike-rig-linux (linux)',
+      'handspike-rig-linux-1a2b3c4d (linux)',
       '  address   192.0.2.10:22',
       '  user      user',
-      '  password  .scratch/test-rig/handspike-rig-linux.password',
+      '  password  .scratch/test-rig/handspike-rig-linux-1a2b3c4d.password',
       '  host keys ssh-ed25519 AAAA1',
       '            ssh-rsa AAAA2',
-      `  ssh       SSH_ASKPASS=.scratch/test-rig/handspike-rig-linux.askpass SSH_ASKPASS_REQUIRE=force ssh -F none -o 'UserKnownHostsFile=".scratch/test-rig/known_hosts"' -o GlobalKnownHostsFile=none -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 -o ConnectTimeout=5 -p 22 user@192.0.2.10`,
+      `  ssh       SSH_ASKPASS=.scratch/test-rig/handspike-rig-linux-1a2b3c4d.askpass SSH_ASKPASS_REQUIRE=force ssh -F none -o 'UserKnownHostsFile=".scratch/test-rig/known_hosts"' -o GlobalKnownHostsFile=none -o StrictHostKeyChecking=yes -o PubkeyAuthentication=no -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 -o ConnectTimeout=5 -p 22 user@192.0.2.10`,
       '',
     ].join('\n'),
   );
@@ -45,11 +45,11 @@ test('the printed ssh command runs in a shell when the state path has spaces and
     machines: [
       {
         address: '192.0.2.10',
-        askpassFile: `${stateDir}/handspike-rig-linux.askpass`,
+        askpassFile: `${stateDir}/handspike-rig-linux-1a2b3c4d.askpass`,
         hostKeys: ['ssh-ed25519 AAAA1'],
         kind: 'linux',
-        name: 'handspike-rig-linux',
-        passwordFile: `${stateDir}/handspike-rig-linux.password`,
+        name: 'handspike-rig-linux-1a2b3c4d',
+        passwordFile: `${stateDir}/handspike-rig-linux-1a2b3c4d.password`,
         port: 22,
         user: 'user',
       },
@@ -66,6 +66,6 @@ test('the printed ssh command runs in a shell when the state path has spaces and
   const result = await systemHost.run(['sh', '-c', command]);
 
   expect(result.code).toBe(0);
-  expect(result.stdout).toContain(`SSH_ASKPASS=${stateDir}/handspike-rig-linux.askpass\n`);
+  expect(result.stdout).toContain(`SSH_ASKPASS=${stateDir}/handspike-rig-linux-1a2b3c4d.askpass\n`);
   expect(result.stdout).toContain(`userknownhostsfile ${stateDir}/known_hosts\n`);
 });

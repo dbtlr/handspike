@@ -3,8 +3,18 @@ import { resolve } from 'node:path';
 
 import { HOST_KEYS_COMMAND, parseHostKeys, setupScript } from './guest.ts';
 import type { Host, Launched } from './host.ts';
-import { isRigMachineName, MACHINE_SPECS, RIG_USER, selectKinds, SSH_PORT } from './machines.ts';
+import {
+  isRigMachineName,
+  MACHINE_SPECS,
+  machineName,
+  ownsMachine,
+  RIG_PREFIX,
+  RIG_USER,
+  selectKinds,
+  SSH_PORT,
+} from './machines.ts';
 import type { MachineKind, MachineSpec } from './machines.ts';
+import { DEFAULT_STATE_DIR, describeOthers } from './owners.ts';
 import { canLogInWithSudo } from './ssh.ts';
 import {
   askpassPath,
@@ -32,6 +42,7 @@ import {
   TartError,
   vmAddress,
 } from './tart.ts';
+import type { VmEntry } from './tart.ts';
 
 export type RigOptions = {
   /** Defaults to `.scratch/test-rig` at the repository root. */
@@ -41,6 +52,11 @@ export type RigOptions = {
 export type UpOptions = RigOptions & {
   /** The test machines to start; both when omitted. */
   only?: MachineKind[];
+};
+
+export type DownOptions = RigOptions & {
+  /** Remove this test machine alone, whoever started it, and no state. */
+  guest?: string;
 };
 
 /** What the rig needs from the world, so tests can replace Tart, SSH, and randomness. */
@@ -61,8 +77,6 @@ const ADDRESS_WAIT_SECONDS = 180;
 const GUEST_AGENT_WAIT_MS = 120_000;
 const LOGIN_WAIT_MS = 120_000;
 const RETRY_INTERVAL_MS = 2000;
-
-export const DEFAULT_STATE_DIR = resolve(import.meta.dirname, '../../../.scratch/test-rig');
 
 function stateDirOf(options: RigOptions): string {
   const stateDir = resolve(options.stateDir ?? DEFAULT_STATE_DIR);
@@ -142,46 +156,45 @@ async function startMachine(
   cloned: string[],
 ): Promise<Started> {
   const { host } = deps;
+  const name = machineName(spec.kind, stateDir);
   const password = deps.generatePassword();
-  writeCredential(stateDir, spec.name, password);
+  writeCredential(stateDir, name, password);
 
-  await cloneVm(host, spec.image, spec.name);
-  cloned.push(spec.name);
-  await configureVm(host, spec.name, spec);
-  const log = logPath(stateDir, spec.name);
-  const vm = watchVm(spec.name, startVm(host, spec.name, log), log);
+  await cloneVm(host, spec.image, name);
+  cloned.push(name);
+  await configureVm(host, name, spec);
+  const log = logPath(stateDir, name);
+  const vm = watchVm(name, startVm(host, name, log), log);
   const { signal } = vm;
 
   try {
-    const address = await vmAddress(host, spec.name, ADDRESS_WAIT_SECONDS, signal);
+    const address = await vmAddress(host, name, ADDRESS_WAIT_SECONDS, signal);
     const agentReady = await retryUntil(
       host,
       GUEST_AGENT_WAIT_MS,
       signal,
-      async () => (await execInVm(host, spec.name, ['true'], { signal })).code === 0,
+      async () => (await execInVm(host, name, ['true'], { signal })).code === 0,
     );
     if (!agentReady) {
-      throw new RigError(`the guest agent in ${spec.name} did not answer`);
+      throw new RigError(`the guest agent in ${name} did not answer`);
     }
 
-    const setup = await execInVm(host, spec.name, ['sudo', 'sh', '-c', setupScript(spec.kind)], {
+    const setup = await execInVm(host, name, ['sudo', 'sh', '-c', setupScript(spec.kind)], {
       signal,
       stdin: `${password}\n`,
     });
     if (setup.code !== 0) {
-      throw new RigError(
-        `setting up ${spec.name} failed (exit ${setup.code}): ${setup.stderr.trim()}`,
-      );
+      throw new RigError(`setting up ${name} failed (exit ${setup.code}): ${setup.stderr.trim()}`);
     }
-    const hostKeys = await readHostKeys(host, spec.name, signal);
+    const hostKeys = await readHostKeys(host, name, signal);
 
     const machine: Machine = {
       address,
-      askpassFile: askpassPath(stateDir, spec.name),
+      askpassFile: askpassPath(stateDir, name),
       hostKeys,
       kind: spec.kind,
-      name: spec.name,
-      passwordFile: passwordPath(stateDir, spec.name),
+      name,
+      passwordFile: passwordPath(stateDir, name),
       port: SSH_PORT,
       user: RIG_USER,
     };
@@ -221,8 +234,20 @@ async function waitForLogin(deps: RigDeps, rig: Rig, { machine, vm }: Started): 
   }
 }
 
-async function rigVmNames(host: Host): Promise<string[]> {
-  return (await listVms(host)).filter((vm) => isRigMachineName(vm.name)).map((vm) => vm.name);
+/** The test machines on the Mac: those the state directory's rig started, and all others. */
+async function rigVms(
+  host: Host,
+  stateDir: string,
+): Promise<{ own: VmEntry[]; others: VmEntry[] }> {
+  const vms = (await listVms(host)).filter((vm) => isRigMachineName(vm.name));
+  return {
+    others: vms.filter((vm) => !ownsMachine(stateDir, vm.name)),
+    own: vms.filter((vm) => ownsMachine(stateDir, vm.name)),
+  };
+}
+
+function namesOf(vms: readonly VmEntry[]): string[] {
+  return vms.map((vm) => vm.name);
 }
 
 /** The recorded rig, with the way out named when its state file is unreadable. */
@@ -257,14 +282,20 @@ function firstFailure(results: PromiseSettledResult<unknown>[]): unknown {
 
 /**
  * Start the test machines and return once each accepts a password login with sudo.
- * Refuses while any test machine or a recorded rig exists. Removes what it started when it fails.
+ * Refuses while any test machine on the Mac or a recorded rig exists. Removes what it started when
+ * it fails.
  */
 export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
   const stateDir = stateDirOf(options);
-  const existing = await rigVmNames(deps.host);
-  if (existing.length > 0) {
+  const { others, own } = await rigVms(deps.host, stateDir);
+  if (own.length > 0) {
     throw new RigError(
-      `A test rig already exists (${existing.join(', ')}), maybe from another checkout. ${DOWN_HINT}`,
+      `The test rig of ${stateDir} already exists (${namesOf(own).join(', ')}). ${DOWN_HINT}`,
+    );
+  }
+  if (others.length > 0) {
+    throw new RigError(
+      `Another test rig exists: ${await describeOthers(deps.host, namesOf(others))}`,
     );
   }
   if (readRecordedRig(stateDir) !== null) {
@@ -307,7 +338,7 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
   } catch (error) {
     let remaining: string[];
     try {
-      // Only what this call cloned: another checkout's `up` may have started its own VMs since.
+      // Only what this call cloned: an overlapping `up` with this state directory uses the same names.
       const results = await Promise.allSettled(
         cloned.map((name) => removeVm(deps.host, name, true)),
       );
@@ -316,7 +347,7 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
         throw cleanupFailure;
       }
       removeRigFiles(stateDir);
-      remaining = await rigVmNames(deps.host);
+      remaining = namesOf((await rigVms(deps.host, stateDir)).own);
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],
@@ -324,7 +355,7 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
         { cause: cleanupError },
       );
     }
-    // A clone that failed after creating its VM, or another call's VM, is still there.
+    // A clone that failed after creating its VM, or an overlapping call's VM, is still there.
     if (remaining.length > 0) {
       throw new RigError(
         `${messageOf(error)}. Test machines remain (${remaining.join(', ')}). ${DOWN_HINT}`,
@@ -336,26 +367,31 @@ export async function up(options: UpOptions, deps: RigDeps): Promise<Rig> {
 }
 
 /**
- * The rig that runs, or null when there is none. Throws when the recorded rig and the test
- * machines that exist disagree.
+ * The state directory's rig, or null when no test machine exists. Throws when the recorded rig and
+ * its test machines disagree, and when only another rig exists.
  */
 export async function status(options: RigOptions, deps: RigDeps): Promise<Rig | null> {
   const stateDir = stateDirOf(options);
   const rig = readRecordedRig(stateDir);
-  const vms = (await listVms(deps.host)).filter((vm) => isRigMachineName(vm.name));
-  if (rig === null && vms.length === 0) {
-    return null;
+  const { others, own } = await rigVms(deps.host, stateDir);
+  if (rig === null && own.length > 0) {
+    throw new RigError(
+      `Test machines exist (${namesOf(own).join(', ')}) but ${stateDir} records no rig. ${DOWN_HINT}`,
+    );
+  }
+  if (rig === null && others.length > 0) {
+    throw new RigError(
+      `${stateDir} has no test rig, but another exists: ${await describeOthers(deps.host, namesOf(others))}`,
+    );
   }
   if (rig === null) {
-    throw new RigError(
-      `Test machines exist (${vms.map((vm) => vm.name).join(', ')}) but ${stateDir} records no rig. ${DOWN_HINT}`,
-    );
+    return null;
   }
 
   const recorded = new Set(rig.machines.map((machine) => machine.name));
-  const running = new Set(vms.filter((vm) => vm.running).map((vm) => vm.name));
+  const running = new Set(namesOf(own.filter((vm) => vm.running)));
   const sameMachines =
-    vms.length === recorded.size &&
+    own.length === recorded.size &&
     recorded.size === running.size &&
     [...recorded].every((name) => running.has(name));
   if (!sameMachines) {
@@ -370,8 +406,8 @@ export async function status(options: RigOptions, deps: RigDeps): Promise<Rig | 
     if (address !== machine.address) {
       throw new RigError(`${machine.name} is no longer at ${machine.address}. ${DOWN_HINT}`);
     }
-    // A VM another checkout started in this one's place can get the same address; every start
-    // makes new host keys, so the keys tell the two apart.
+    // A later start with this state directory reuses the name and can get the same address; every
+    // start makes new host keys, so the keys tell the two apart.
     // oxlint-disable-next-line eslint/no-await-in-loop
     const hostKeys = await readHostKeys(deps.host, machine.name).catch(() => null);
     if (!sameKeys(hostKeys, machine.hostKeys)) {
@@ -397,17 +433,41 @@ async function removeVm(host: Host, name: string, running: boolean): Promise<voi
   await deleteVm(host, name);
 }
 
-/** Remove every test machine, recorded or not, and the files the rig wrote. */
-export async function down(options: RigOptions, deps: RigDeps): Promise<{ removed: string[] }> {
+async function removeGuest(host: Host, name: string): Promise<void> {
+  if (!isRigMachineName(name)) {
+    throw new RigError(`${name} is not a test machine: its name does not start with ${RIG_PREFIX}`);
+  }
+  const vm = (await listVms(host)).find((each) => each.name === name);
+  if (vm === undefined) {
+    throw new RigError(`The test machine ${name} does not exist.`);
+  }
+  await removeVm(host, vm.name, vm.running);
+}
+
+/**
+ * Remove the test machines that the state directory's rig started, recorded or not, and the files
+ * it wrote. Throws when there is nothing of its own to remove but another rig exists.
+ */
+export async function down(options: DownOptions, deps: RigDeps): Promise<{ removed: string[] }> {
+  if (options.guest !== undefined) {
+    await removeGuest(deps.host, options.guest);
+    return { removed: [options.guest] };
+  }
+
   const stateDir = stateDirOf(options);
-  const vms = (await listVms(deps.host)).filter((vm) => isRigMachineName(vm.name));
+  const { others, own } = await rigVms(deps.host, stateDir);
   const results = await Promise.allSettled(
-    vms.map((vm) => removeVm(deps.host, vm.name, vm.running)),
+    own.map((vm) => removeVm(deps.host, vm.name, vm.running)),
   );
   const failure = firstFailure(results);
   if (failure !== undefined) {
     throw failure;
   }
-  removeRigFiles(stateDir);
-  return { removed: vms.map((vm) => vm.name) };
+  const hadFiles = removeRigFiles(stateDir);
+  if (own.length === 0 && !hadFiles && others.length > 0) {
+    throw new RigError(
+      `${stateDir} has no test rig to remove. Another exists: ${await describeOthers(deps.host, namesOf(others))}`,
+    );
+  }
+  return { removed: namesOf(own) };
 }
