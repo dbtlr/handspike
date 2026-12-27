@@ -142,8 +142,9 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
   }
 
   return {
-    async apply(from: Plan): Promise<Attempt> {
-      const { stderr, stdout } = await access(['apply', '--plan', from.planId ?? 'none'], password);
+    async apply(from: Plan, config = trusting): Promise<Attempt> {
+      const args = ['apply', '--plan', from.planId ?? 'none'];
+      const { stderr, stdout } = await access(args, password, config);
       expect(stderr).toBe('');
       return attempt.parse(JSON.parse(stdout));
     },
@@ -241,8 +242,8 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
       return result.stdout.trim() === account && comment.includes(`${name}-key`);
     },
     os,
-    async plan(given: string | null = password): Promise<Plan> {
-      const { stderr, stdout } = await access(['plan', '--node', 'node-b'], given);
+    async plan(given: string | null = password, config = trusting): Promise<Plan> {
+      const { stderr, stdout } = await access(['plan', '--node', 'node-b'], given, config);
       expect(stderr).toBe('');
       return plan.parse(JSON.parse(stdout));
     },
@@ -289,6 +290,13 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
         .map((key) => `${[machine.address, ...key.split(' ').slice(0, 2)].join(' ')}\n`);
       appendFileSync(rig.knownHostsFile, lines.join(''));
     },
+    /** Settings that trust only the host key of this type. */
+    trustingOnly(type: string) {
+      const path = join(folder, `hosts-${type}`);
+      const trusted = machine.hostKeys.filter((key) => key.startsWith(`${type} `));
+      writeFileSync(path, trusted.map((key) => `${machine.address} ${key}\n`).join(''));
+      return settings(`settings-${type}`, path);
+    },
   };
 }
 
@@ -326,6 +334,17 @@ async function proveWith(node: Awaited<ReturnType<typeof operatorOf>>, machine: 
   await node.root(
     `cd ${homes}/${user} && mkdir -p .ssh && chmod 700 .ssh && printf "%s\\n" "${stranger} someone" "${hub}" > .ssh/authorized_keys && chmod 600 .ssh/authorized_keys && chown -R ${user} .ssh`,
   );
+
+  // Trust in a host key that is not the one ssh prefers is enough to prove a login.
+  node.declare({ [user]: ['hub'] });
+  for (const type of ['ecdsa-sha2-nistp256', 'ssh-rsa']) {
+    const config = node.trustingOnly(type);
+    // eslint-disable-next-line no-await-in-loop
+    const proved = await node.apply(await node.plan(null, config), config);
+    expect([type, ...results(proved)]).toEqual([type, `${user}/hub verified works`]);
+    // eslint-disable-next-line no-await-in-loop
+    await node.forget();
+  }
 
   // One account and no sudo.
   node.declare({ [user]: ['hub', 'laptop'] });

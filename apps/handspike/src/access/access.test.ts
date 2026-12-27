@@ -137,6 +137,24 @@ test('a symbolic link blocks an account', async () => {
   expect(accountOf(await node.plan(), 'dev').blocked).toContain('symbolic link');
 });
 
+test('a login is tested with the host key that known_hosts trusts, not the one ssh prefers', async () => {
+  node.hostKeyType = 'ecdsa-sha2-nistp256';
+  const attempt = await node.apply(await node.plan());
+  expect(attempt.outcome).toBe('verified');
+  expect(results(attempt)).toMatchObject({
+    'dev/hub': ['verified', 'works'],
+    'ops/hub': ['verified', 'works'],
+  });
+});
+
+test('a login that meets another host key than the first connection proves nothing', async () => {
+  const plan = await node.plan();
+  node.beforeWrite = () => {
+    node.hostKey = `SHA256:${'b'.repeat(43)}`;
+  };
+  expect(results(await node.apply(plan))).toMatchObject({ 'dev/hub': ['verified', 'no-answer'] });
+});
+
 test('an untrusted host key ends the command before anything is sent', async () => {
   node.trusted = false;
   node.password = 'secret';

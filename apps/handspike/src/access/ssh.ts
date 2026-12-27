@@ -91,6 +91,7 @@ function readLog(path: string) {
   return {
     accepted,
     hostKey: /Server host key: \S+ (SHA256:\S+)/u.exec(text)?.[1] ?? null,
+    hostKeyAlgorithm: /^debug1: kex: host key algorithm: (\S+)/mu.exec(text)?.[1] ?? null,
     offered: new Set(keys(/Offering public key: .*?(\S+) (SHA256:\S+)/gu)),
     text,
     usedKey: /Authenticated to .* using "publickey"/u.test(text) ? accepted : null,
@@ -338,7 +339,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
       ],
       { stderr: 'ignore', stdout: 'ignore' },
     ).exited;
-    const { hostKey, text, usedKey } = readLog(log);
+    const { hostKey, hostKeyAlgorithm, text, usedKey } = readLog(log);
     if (opened.kind !== 'exited' || opened.code !== 0 || hostKey === null) {
       // An ssh that was stopped gave no reason. Its last line can be what the Node asked for.
       const stopped = opened.kind === 'exited' && opened.signal;
@@ -369,6 +370,9 @@ export async function connect({ accounts, declared, expected, host, node, passwo
             ControlMaster: 'no',
             IdentitiesOnly: 'yes',
             PreferredAuthentications: 'publickey',
+            // The copied settings hold a full list, and in a list it was given ssh no longer prefers
+            // the types that known_hosts trusts. So ask for the kind that was trusted before.
+            ...(hostKeyAlgorithm === null ? {} : { HostKeyAlgorithms: hostKeyAlgorithm }),
             // The account's own settings may name another agent, which could not sign for this key.
             ...(identity.agent === null
               ? {}

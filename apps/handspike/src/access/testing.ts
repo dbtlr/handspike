@@ -123,6 +123,8 @@ export function makeNode() {
     /** Accounts that now have the home directory of another one. */
     homes: {} as Record<string, string>,
     hostKey: `SHA256:${'a'.repeat(43)}`,
+    /** The type of the only host key of the Node that known_hosts trusts. ssh prefers Ed25519. */
+    hostKeyType: 'ssh-ed25519',
     keys: { desktop, hub: hubKey, laptop },
     /** Drops the connection once a write has been carried out. */
     loseAfterWrite: false,
@@ -245,6 +247,12 @@ export function makeNode() {
     return [...new Set([...agent.filter((key) => listed.includes(key)), ...listed])];
   }
 
+  /** What ssh logs about the host key when it asks for one of this type. */
+  const presented = (type: string) => [
+    `debug1: kex: host key algorithm: ${type}`,
+    `debug1: Server host key: ${type} ${type === node.hostKeyType ? node.hostKey : `SHA256:${'z'.repeat(43)}`}`,
+  ];
+
   function login(args: readonly string[]) {
     if (node.silent > 0) {
       node.silent -= 1;
@@ -255,10 +263,20 @@ export function makeNode() {
     const file = existsSync(path) ? readFileSync(path, 'latin1') : '';
     const trusted = file && !(statSync(path).mode & 0o022) ? loginKeys(file) : new Set();
     node.tested.push(`${account} ${String(file.split('\n').filter(Boolean).length)}`);
-    const log = [`debug1: Server host key: ssh-ed25519 ${node.hostKey}`];
+    const settings = args.includes('-F') ? readFileSync(valueAfter(args, '-F'), 'utf8') : '';
+    // ssh moves the type that known_hosts trusts to the front, but never in a list it was given.
+    const [, type = node.hostKeyType] =
+      /^HostKeyAlgorithms=([^,\n]+)/mu.exec(args.join('\n')) ??
+      /^hostkeyalgorithms ([^,\n]+)/mu.exec(settings) ??
+      [];
+    const log = presented(type);
+    if (type !== node.hostKeyType) {
+      log.push('Host key verification failed.');
+      appendFileSync(valueAfter(args, '-E'), print(args, `${log.join('\n')}\n`));
+      return { code: 255 };
+    }
     // Without the agent that holds it, ssh can offer a key by its public half and never sign for it.
     const given = valueAfter(args, '-i');
-    const settings = args.includes('-F') ? readFileSync(valueAfter(args, '-F'), 'utf8') : '';
     const signs =
       !given.endsWith('.pub') ||
       args.some((value) => /^IdentityAgent="?\/agent"?$/u.test(value)) ||
@@ -332,6 +350,7 @@ export function makeNode() {
       const lines = [
         'hostname node-b.example.com',
         'port 22',
+        'hostkeyalgorithms ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512',
         `identityagent ${node.agentOf?.(valueAfter(args, '-l')) ?? (node.agent.length ? '/agent' : 'none')}`,
         ...node.configured(valueAfter(args, '-l')).map((path) => `identityfile ${path}`),
       ];
@@ -348,9 +367,7 @@ export function makeNode() {
     }
     if (args.includes('-M') || args.includes('PreferredAuthentications=none')) {
       const opens = node.trusted && args.includes('-M');
-      const log = node.trusted
-        ? [`debug1: Server host key: ssh-ed25519 ${node.hostKey}`]
-        : ['Host key verification failed.'];
+      const log = node.trusted ? presented(node.hostKeyType) : ['Host key verification failed.'];
       if (opens) {
         node.opened += 1;
         node.open.add(valueAfter(args, '-S'));
