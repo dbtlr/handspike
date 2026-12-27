@@ -95,8 +95,21 @@ const casks: Record<string, string> = {
   ...data,
   'info --json=v2 --cask --installed': JSON.stringify({
     casks: [
-      { artifacts: [{ binary: ['tool'] }], auto_updates: true, outdated: false, token: 'tool' },
-      { artifacts: [{ app: ['Self.app'] }], auto_updates: true, outdated: false, token: 'self' },
+      {
+        artifacts: [{ binary: ['tool'] }],
+        auto_updates: true,
+        outdated: false,
+        token: 'tool',
+        version: '2.0',
+      },
+      {
+        artifacts: [{ app: ['Self.app'] }],
+        auto_updates: true,
+        outdated: false,
+        token: 'self',
+        version: '2.0',
+      },
+      { artifacts: [], outdated: false, token: 'held', version: '1.2' },
     ],
   }),
   'list --cask --full-name': 'example/local/tool\nheld\nrolling\nself',
@@ -166,3 +179,44 @@ test('a stalled offer query cannot discard installed versions', async () => {
     versions: ['1.0', '0.9'],
   });
 }, 2000);
+
+test.each(['latest', 'missing', 'unavailable', '1.0'])(
+  'numbered cask receipt with %s definition and no listed updates',
+  async (version) => {
+    const listing: Record<string, string | undefined> = {
+      ...data,
+      'info --json=v2 --cask --installed':
+        version === 'unavailable'
+          ? undefined
+          : JSON.stringify({
+              casks:
+                version === 'missing'
+                  ? []
+                  : [{ artifacts: [], outdated: false, token: 'app', version }],
+            }),
+      'list --cask --full-name': 'example/local/app',
+      'list --cask --versions': 'app 1.0',
+    };
+    const result = await readBrew([], { read: async (args) => listing[args.join(' ')] });
+    expect(result.coverage).toBe('complete');
+    const app = result.rows.find((r) => r.kind === 'cask');
+    expect(app?.versions).toEqual(['1.0']);
+    expect(app?.offer).toBe(version === '1.0' ? 'current' : 'unknown');
+    expect(Boolean(app?.offerCheckedAt)).toBe(version === '1.0');
+    expect(app?.candidate).toBeUndefined();
+    expect(result.rows.find((r) => r.kind === 'formula')?.candidate).toBe('2.0');
+  },
+);
+
+test('a prefix without casks needs no cask metadata or Caskroom', async () => {
+  const calls: string[] = [];
+  const result = await readBrew([], {
+    read: async (args) => {
+      calls.push(args.join(' '));
+      return data[args.join(' ')];
+    },
+  });
+  expect(result.coverage).toBe('complete');
+  expect(calls).not.toContain('info --json=v2 --cask --installed');
+  expect(calls).not.toContain('list --cask --versions');
+});

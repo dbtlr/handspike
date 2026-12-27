@@ -58,6 +58,7 @@ const caskDetails = z.object({
   auto_updates: z.boolean().nullish(),
   outdated: z.boolean(),
   token: z.string(),
+  version: z.string().nullish(),
 });
 const caskInfo = z.object({ casks: z.array(caskDetails) });
 function parse<T>(schema: z.ZodType<T>, text: string | undefined): T | undefined {
@@ -124,8 +125,14 @@ function pinVersions(text: string | undefined) {
 }
 
 // Keep optional metadata within one budget, leaving time to publish installed rows.
-async function metadata(probe: Probe, ms: number) {
+async function metadata(probe: Probe, ms: number, hasCasks: boolean) {
   const controller = new AbortController();
+  // Agent cancellation terminates this worker. Include the detached lookup groups.
+  function terminate() {
+    controller.abort();
+    process.exit(143);
+  }
+  process.once('SIGTERM', terminate);
   const limit = Promise.withResolvers<undefined>();
   const timer = setTimeout(
     () => {
@@ -153,9 +160,10 @@ async function metadata(probe: Probe, ms: number) {
     const updates = parse(reports, raw);
     const checked = now();
     // Greedy mode compares receipts. A self-updated app may already be at the offered version.
-    const info = updates?.casks.length
-      ? parse(caskInfo, await query('info', '--json=v2', '--cask', '--installed'))
-      : undefined;
+    const info =
+      hasCasks && updates
+        ? parse(caskInfo, await query('info', '--json=v2', '--cask', '--installed'))
+        : undefined;
     return {
       checked,
       info,
@@ -163,6 +171,7 @@ async function metadata(probe: Probe, ms: number) {
       updates,
     };
   } finally {
+    process.off('SIGTERM', terminate);
     clearTimeout(timer);
   }
 }
@@ -190,6 +199,7 @@ export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 1
   const { pins, updates, checked, info } = await metadata(
     probe,
     Math.min(lookupMs, 50000 - (performance.now() - started)),
+    lists.some(({ kind, items }) => kind === 'cask' && Boolean(items?.size)),
   );
   const rows = lists.flatMap(({ kind, items }) => {
     if (!items) {
@@ -203,14 +213,16 @@ export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 1
       const candidates = kind === 'formula' ? updates?.formulae : updates?.casks;
       const match = candidates?.find((o) => o.name === name || o.name === short(name));
       const pin = kind === 'tap' ? undefined : pins[kind].get(short(name));
-      const detail =
-        kind === 'cask' && match ? info?.casks.find((c) => c.token === short(name)) : undefined;
+      const detail = kind === 'cask' ? info?.casks.find((c) => c.token === short(name)) : undefined;
       const uncertain =
         kind === 'cask' &&
-        (versions?.includes('latest') ||
+        (!detail?.version ||
+          detail.version === 'latest' ||
+          versions?.includes('latest') ||
           (match &&
-            (!detail ||
-              (detail.auto_updates && !detail.outdated && detail.artifacts.some((a) => a.app)))));
+            detail.auto_updates &&
+            !detail.outdated &&
+            detail.artifacts.some((a) => a.app)));
       const known = applicable && updates && !uncertain;
       const availability = () => {
         if (!applicable) {
