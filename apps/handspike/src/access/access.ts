@@ -8,36 +8,35 @@ import { applySteps } from './apply.js';
 import { AccessError, declare } from './declaration.js';
 import type { Declaration } from './declaration.js';
 import { parsePublicKey } from './keys.js';
-import { accountsOf, planAccounts } from './plan.js';
+import { accountsOf, own, planAccounts } from './plan.js';
 import type { Facts, Observed } from './plan.js';
 import { openRecord } from './record.js';
 import type { AccountPlan, Attempt, Held, Plan } from './record.js';
 import { probeScript, readObserved, readProbe, readScript } from './remote.js';
 import type { AccountFact } from './remote.js';
-import { connect } from './ssh.js';
+import { connect, HostKeyChangedError } from './ssh.js';
 import type { Connection } from './ssh.js';
 
 export type Request = {
   fleet: string;
-  host: Pick<Host, 'env' | 'home' | 'spawn' | 'tmpdir' | 'wait'>;
+  host: Pick<Host, 'env' | 'home' | 'spawn' | 'tmpdir' | 'uid' | 'wait'>;
   password: string | null;
   signal: AbortSignal;
   state: string;
 };
 
 const now = () => new Date().toISOString();
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const systems = { darwin: 'Darwin', linux: 'Linux' };
 const blockedOf = (plans: readonly AccountPlan[]) =>
   plans.flatMap(({ account, blocked }) => (blocked === null ? [] : [{ account, reason: blocked }]));
 
-function readDeclaration(fleet: string, node: string): Declaration {
-  let raw: unknown;
+function readFleet(fleet: string): unknown {
   try {
-    raw = JSON.parse(readFileSync(join(fleet, 'fleet.json'), 'utf8'));
+    return JSON.parse(readFileSync(join(fleet, 'fleet.json'), 'utf8'));
   } catch {
     throw new AccessError('Cannot read fleet.json. Check --fleet and the syntax of the file.');
   }
-  return declare(raw, node);
 }
 
 async function observe(
@@ -63,7 +62,15 @@ async function observe(
 }
 
 /** Works out the plan from the Node as it is now, with a digest of everything it depends on. */
-async function survey(connection: Connection, declared: Declaration, held: Held, node: string) {
+async function survey(
+  connection: Connection,
+  {
+    declared,
+    held,
+    node,
+    signal,
+  }: Pick<Facts, 'declared' | 'held'> & Pick<Request, 'signal'> & { node: string },
+) {
   const { connectAs } = declared;
   const accounts = accountsOf(declared, held);
   const session = await connection.run(connectAs, probeScript(accounts));
@@ -79,29 +86,30 @@ async function survey(connection: Connection, declared: Declaration, held: Held,
   }
   const observed: Record<string, Observed> = {};
   for (const account of accounts) {
+    // Nothing has changed yet, so a cancelled command can end here.
+    signal.throwIfAborted();
     // One at a time, so that a refused password is never sent again.
     // eslint-disable-next-line no-await-in-loop
     observed[account] = await observe(connection, account, probe.accounts.get(account));
   }
-  const known = [...connection.testable, ...Object.keys(held[connectAs] ?? {})];
+  const known = [...connection.testable, ...Object.keys(own(held, connectAs) ?? {})];
   const inUse = known.find((id) => parsePublicKey(id)?.fingerprint === connection.usedKey) ?? null;
   const facts: Facts = { declared, held, inUse, observed, testable: connection.testable };
   const plans = planAccounts(facts);
-  const basis = createHash('sha256')
-    .update(JSON.stringify([declared, held, observed, plans]))
-    .digest('hex');
+  const basis = digest([declared, held, observed, plans]);
   return { basis, facts, plans };
 }
 
 export async function planAccess(request: Request, node: string): Promise<Plan> {
   const record = openRecord(request.state);
   try {
-    const declared = readDeclaration(request.fleet, node);
+    const declared = declare(readFleet(request.fleet), node);
     const { held, last } = record.get(node);
-    const { host, password } = request;
-    const connection = await connect({ declared, host, node, password });
+    const { host, password, signal } = request;
+    const accounts = accountsOf(declared, held);
+    const connection = await connect({ accounts, declared, expected: null, host, node, password });
     try {
-      const { basis, plans } = await survey(connection, declared, held, node);
+      const { basis, plans } = await survey(connection, { declared, held, node, signal });
       const busy = plans.some(({ steps }) => steps.some(({ action }) => action !== null));
       const plan: Plan = {
         accounts: plans,
@@ -123,7 +131,11 @@ export async function planAccess(request: Request, node: string): Promise<Plan> 
         unmanaged: unmanaged.map(({ fingerprint, type }) => ({ comment: '', fingerprint, type })),
         warnings,
       }));
-      const pending = { basis, plan: { ...plan, accounts: kept, last: null } };
+      const pending = {
+        basis,
+        declared: digest(declared),
+        plan: { ...plan, accounts: kept, last: null },
+      };
       record.set(node, { held, last, pending });
       return plan;
     } finally {
@@ -163,16 +175,40 @@ export async function applyAccess(request: Request, planId: string): Promise<Att
       save(held, attempt);
       return attempt;
     };
-    const declared = readDeclaration(request.fleet, node);
-    const { host, password, signal } = request;
-    const connection = await connect({ declared, host, node, password });
+    const raw = readFleet(request.fleet);
+    let declared: Declaration;
     try {
-      if (connection.hostKey !== plan.hostKey) {
+      declared = declare(raw, node);
+    } catch (error) {
+      return stale(
+        `${error instanceof AccessError ? error.message : 'Fix fleet.json.'} Then plan again.`,
+      );
+    }
+    if (digest(declared) !== pending.declared) {
+      return stale('The declaration changed since the plan. Plan again.');
+    }
+    const { host, password, signal } = request;
+    const accounts = accountsOf(declared, held);
+    let connection: Connection;
+    try {
+      connection = await connect({
+        accounts,
+        declared,
+        expected: plan.hostKey,
+        host,
+        node,
+        password,
+      });
+    } catch (error) {
+      if (error instanceof HostKeyChangedError) {
         return stale('The host key is not the one the plan was made with. Plan again.');
       }
-      const current = await survey(connection, declared, held, node);
+      throw error;
+    }
+    try {
+      const current = await survey(connection, { declared, held, node, signal });
       if (current.basis !== basis) {
-        return stale('The declaration, the record or the Node changed since the plan. Plan again.');
+        return stale('The record or the Node changed since the plan. Plan again.');
       }
       return await applySteps({
         blocked: blockedOf(current.plans),

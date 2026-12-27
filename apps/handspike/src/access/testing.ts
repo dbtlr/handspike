@@ -32,7 +32,9 @@ export function device(seed: number): string {
 type Program = NonNullable<NonNullable<Parameters<typeof mockProcess>[0]>['programs']>[string];
 type Call = Parameters<Program>[0];
 
-const uids: Record<string, number> = { dev: 1001, ops: 1000, web: 1002 };
+// One account has the name of a property that every JavaScript object has.
+const uids: Record<string, number> = { constructor: 1003, dev: 1001, ops: 1000, web: 1002 };
+type KeyName = 'desktop' | 'hub' | 'laptop';
 
 // Stand-ins for the commands that name accounts and systems. Every other command is the real one.
 const commands: Record<string, string> = {
@@ -79,33 +81,62 @@ export function makeNode() {
   const laptop = device(2);
   const desktop = device(3);
   const identity = join(root, 'identity');
-  writeFileSync(identity, 'a stand-in for a private key');
+  // The private keys on the operator's machine, by the path of each file.
+  const files: Record<string, string> = { [identity]: hubKey, [`${identity}-2`]: desktop };
+  for (const path of Object.keys(files)) {
+    writeFileSync(path, 'a stand-in for a private key');
+  }
 
   const node = {
     /** The accounts Remote Login admits, or an empty text when it admits all. */
     admitted: '',
+    /** The names of the keys that the operator's agent holds. */
+    agent: [] as KeyName[],
     /** Runs before each write, as another program on the Node would. */
     beforeWrite: undefined as ((account: string) => void) | undefined,
     calls: [] as string[][],
+    /** Whether the Node trusts a certificate that this machine has for every key. */
+    certified: false,
+    /** The identity files that `ssh -G` prints for an account. */
+    configured: (_account: string): string[] => [identity, '~/.ssh/absent'],
+    /** The os in the fleet file, when it is not the Node's own. */
+    declaredOs: undefined as string | undefined,
     devices: { hub: hubKey, laptop } as Record<string, string>,
+    env: {} as Record<string, string>,
+    /** The value of FingerprintHash in the operator's settings. */
+    fingerprints: 'SHA256',
     hostKey: `SHA256:${'a'.repeat(43)}`,
     keys: { desktop, hub: hubKey, laptop },
     /** Drops the connection once a write has been carried out. */
     loseAfterWrite: false,
     lost: false,
+    /** The accounts whose shell runs no commands. */
+    mute: [] as string[],
+    /** How many connections were opened that log in. */
+    opened: 0,
     os: 'linux',
     password: null as string | null,
     received: [] as string[],
     /** Whether the Node refuses a login although the key file allows it. */
     refuses: (_account: string, _key: string) => false,
+    /** The first line that each script's shell read. */
+    scriptStarts: [] as string[],
     scripts: 0,
+    /** How many of the next logins the Node drops before it says who it is. */
+    silent: 0,
     ssh: {
       accounts: { dev: ['hub', 'laptop'], ops: ['hub'] } as Record<string, string[]>,
       address: 'node-b.example.com',
       connectAs: 'ops',
       default: 'dev',
     },
-    sudoFor: ['dev', 'web'],
+    sudoFor: ['constructor', 'dev', 'web'],
+    /** The logins tried, each with the number of lines in the key file at that moment. */
+    tested: [] as string[],
+    /** Whether login shells echo the commands they run. */
+    traces: false,
+    /** How often sudo asks for a password before it gives up. */
+    tries: 3,
     trusted: true,
   };
   const keyFile = (account: string) => join(homes, account, '.ssh', 'authorized_keys');
@@ -116,6 +147,7 @@ export function makeNode() {
       script += String(chunk);
     }
     node.scripts += 1;
+    node.scriptStarts.push(script.split('\n')[0] ?? '');
     const writes = script.includes('mv -f') || script.includes('rm -f "$file"');
     if (writes) {
       node.beforeWrite?.(account);
@@ -146,7 +178,7 @@ export function makeNode() {
     if (node.password === null) {
       return true;
     }
-    const prompt = /-p (\S+)/u.exec(call.args.at(-1) ?? '')?.[1] ?? '';
+    const prompt = (/-p (\S+)/u.exec(call.args.at(-1) ?? '')?.[1] ?? '').replace('%%', '%');
     call.stderr.write(prompt);
     let first = '';
     for await (const chunk of call.stdin.iterator({ destroyOnReturn: false })) {
@@ -159,51 +191,106 @@ export function makeNode() {
     if (first === `${node.password}\n`) {
       return true;
     }
-    call.stderr.write(`Sorry, try again.\n${prompt}`);
+    call.stderr.write(
+      node.tries === 1 ? 'sudo: 1 incorrect password attempt\n' : `Sorry, try again.\n${prompt}`,
+    );
     return false;
   }
 
+  const print = (args: readonly string[], text: string) =>
+    node.fingerprints === 'MD5' && !args.includes('FingerprintHash=sha256')
+      ? text.replaceAll(/SHA256:\S+/gu, 'MD5:7d:02:76')
+      : text;
+
+  // Offers keys in the order real ssh does: first those that the agent holds, then the one named on
+  // the command line, then the configured ones.
+  function offersOf(args: readonly string[], account: string) {
+    const settings = args.includes('-F')
+      ? readFileSync(valueAfter(args, '-F'), 'utf8')
+          .split('\n')
+          .flatMap((line) => (line.startsWith('identityfile ') ? [line.slice(13)] : []))
+      : node.configured(account);
+    const given = valueAfter(args, '-i');
+    const named = given.endsWith('.pub') ? readFileSync(given, 'utf8').trim() : files[given];
+    const listed = [named, ...settings.map((path) => files[path])].flatMap((key) => key ?? []);
+    const agent = node.agent.map((name) => node.keys[name]);
+    return [...new Set([...agent.filter((key) => listed.includes(key)), ...listed])];
+  }
+
   function login(args: readonly string[]) {
+    if (node.silent > 0) {
+      node.silent -= 1;
+      return { code: 255 };
+    }
     const account = valueAfter(args, '-l');
     const path = keyFile(account);
-    const fingerprint = parsePublicKey(hubKey)?.fingerprint ?? '';
-    const allowed =
-      existsSync(path) &&
-      !(statSync(path).mode & 0o022) &&
-      loginKeys(readFileSync(path, 'latin1')).has(hubKey) &&
-      !node.refuses(account, hubKey);
-    const log = [
-      `debug1: Server host key: ssh-ed25519 ${node.hostKey}`,
-      `debug1: Offering public key: ${identity} ED25519 ${fingerprint} explicit`,
-      ...(allowed
-        ? [
-            `debug1: Server accepts key: ${identity} ED25519 ${fingerprint} explicit`,
-            'Authenticated to node-b.example.com ([192.0.2.10]:22) using "publickey".',
-          ]
-        : [`${account}@node-b.example.com: Permission denied (publickey).`]),
-    ];
-    appendFileSync(valueAfter(args, '-E'), `${log.join('\n')}\n`);
+    const file = existsSync(path) ? readFileSync(path, 'latin1') : '';
+    const trusted = file && !(statSync(path).mode & 0o022) ? loginKeys(file) : new Set();
+    node.tested.push(`${account} ${String(file.split('\n').filter(Boolean).length)}`);
+    const log = [`debug1: Server host key: ssh-ed25519 ${node.hostKey}`];
+    let accepted = false;
+    for (const key of offersOf(args, account)) {
+      const name = `identity ED25519 ${parsePublicKey(key)?.fingerprint ?? ''} explicit`;
+      const certificate = name.replace('ED25519', 'ED25519-CERT');
+      log.push(`debug1: Offering public key: ${name}`);
+      if (trusted.has(key) && !node.refuses(account, key)) {
+        log.push(`debug1: Server accepts key: ${name}`);
+        accepted = true;
+      } else if (node.certified) {
+        log.push(
+          `debug1: Offering public key: ${certificate}`,
+          `debug1: Server accepts key: ${certificate}`,
+        );
+        accepted = true;
+      }
+      if (accepted) {
+        break;
+      }
+    }
+    log.push(
+      accepted
+        ? 'Authenticated to node-b.example.com ([192.0.2.10]:22) using "publickey".'
+        : `${account}@node-b.example.com: Permission denied (publickey).`,
+    );
+    appendFileSync(valueAfter(args, '-E'), print(args, `${log.join('\n')}\n`));
+    if (!accepted) {
+      return { code: 255 };
+    }
     const mark = /login-[0-9a-f]+/u.exec(args.at(-1) ?? '')?.[0] ?? '';
-    return allowed ? { stdout: `${mark}\n` } : { code: 255 };
+    return node.mute.includes(account)
+      ? { code: 1, stdout: 'This account is currently not available.\n' }
+      : { stdout: `${mark}\n` };
   }
 
   async function ssh(call: Call) {
     const { args } = call;
     node.calls.push([...args]);
     if (args.includes('-G')) {
-      return {
-        stdout: `identityagent none\nidentityfile ${identity}\nidentityfile ~/.ssh/absent\n`,
-      };
+      const lines = [
+        'hostname node-b.example.com',
+        'port 22',
+        `identityagent ${node.agent.length ? '/agent' : 'none'}`,
+        ...node.configured(valueAfter(args, '-l')).map((path) => `identityfile ${path}`),
+      ];
+      return { stdout: `${lines.join('\n')}\n` };
     }
     if (args.includes('-O')) {
       return {};
     }
-    if (args.includes('-M')) {
-      const text = node.trusted
-        ? `debug1: Server host key: ssh-ed25519 ${node.hostKey}\ndebug1: Server accepts key: ${identity} ED25519 ${parsePublicKey(hubKey)?.fingerprint ?? ''} explicit\nAuthenticated to node-b.example.com ([192.0.2.10]:22) using "publickey".\n`
-        : 'Host key verification failed.\n';
-      appendFileSync(valueAfter(args, '-E'), text);
-      return { code: node.trusted ? 0 : 255 };
+    if (args.includes('-M') || args.includes('PreferredAuthentications=none')) {
+      const opens = node.trusted && args.includes('-M');
+      const log = node.trusted
+        ? [`debug1: Server host key: ssh-ed25519 ${node.hostKey}`]
+        : ['Host key verification failed.'];
+      if (opens) {
+        node.opened += 1;
+        log.push(
+          `debug1: Server accepts key: identity ED25519 ${parsePublicKey(hubKey)?.fingerprint ?? ''} explicit`,
+          'Authenticated to node-b.example.com ([192.0.2.10]:22) using "publickey".',
+        );
+      }
+      appendFileSync(valueAfter(args, '-E'), print(args, `${log.join('\n')}\n`));
+      return { code: opens ? 0 : 255 };
     }
     if (node.lost) {
       return { code: 255 };
@@ -213,6 +300,9 @@ export function makeNode() {
     }
     const command = args.at(-1) ?? '';
     const account = / -u (\S+)/u.exec(command)?.[1] ?? valueAfter(args, '-l');
+    if (node.traces) {
+      call.stderr.write(`+ ${command}\n`);
+    }
     if (command.includes('sudo')) {
       if (!node.sudoFor.includes(account) || !(await sudoAdmits(call))) {
         return { code: 1 };
@@ -222,8 +312,8 @@ export function makeNode() {
     return await runScript(call, account);
   }
 
-  async function run(args: string[], password?: string) {
-    const definition = { account: 'dev', os: node.os, ssh: node.ssh, tags: [] };
+  async function run(args: string[], password?: string, signal?: AbortSignal) {
+    const definition = { account: 'dev', os: node.declaredOs ?? node.os, ssh: node.ssh, tags: [] };
     const contents = { devices: node.devices, nodes: { 'node-b': definition }, recipes: {} };
     writeFileSync(join(fleet, 'fleet.json'), JSON.stringify(contents));
     const mock = mockProcess({
@@ -236,18 +326,24 @@ export function makeNode() {
         fleet,
         ...(password === undefined ? [] : ['--sudo-password-stdin']),
       ],
+      env: node.env,
       home: join(root, 'operator'),
       programs: {
+        hostname: () => ({ stdout: 'hub.local\n' }),
+        id: () => ({ stdout: 'operator\n' }),
         ssh,
-        'ssh-keygen': ({ args: given }) =>
-          given.includes('-y') && given.at(-1) === identity
-            ? { stdout: `${hubKey}\n` }
-            : { code: 1 },
+        'ssh-add': () => ({
+          stdout: node.agent.map((name) => `${node.keys[name]} ${name}\n`).join(''),
+        }),
+        'ssh-keygen': ({ args: given }) => {
+          const key = files[given.at(-1) ?? ''];
+          return key ? { stdout: `${key}\n` } : { code: 1 };
+        },
       },
       stdin: password === undefined ? '' : `${password}\nnot the password\n`,
       tmpdir,
     });
-    const code = await handspike.run({ process: mock });
+    const code = await handspike.run({ process: mock, ...(signal ? { signal } : {}) });
     return { code, stderr: mock.stderr.text, stdout: mock.stdout.text };
   }
 
@@ -260,10 +356,15 @@ export function makeNode() {
   }
 
   return Object.assign(node, {
+    addKey(path: string, key: string) {
+      files[path] = key;
+      writeFileSync(path, 'a stand-in for a private key');
+    },
     apply: async ({ planId }: Plan, password?: string) =>
       attempt.parse(await answer(['apply', '--plan', planId ?? 'none'], password)),
     home: (account: string) => join(homes, account),
     hub,
+    identity,
     /** Everything the command left on this machine, to look for what must not be there. */
     leftBehind: () => ({
       record: existsSync(join(hub, 'access.json'))

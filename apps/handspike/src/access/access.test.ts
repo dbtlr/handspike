@@ -1,5 +1,5 @@
 import { appendFileSync, chmodSync, mkdirSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { mockProcess } from '@loomcli/testing';
 import { beforeEach, expect, test } from 'vite-plus/test';
@@ -277,6 +277,187 @@ test('Remote Login on a Mac is checked for each account', async () => {
   const plan = await node.plan();
   expect(accountOf(plan, 'dev').warnings).toEqual([expect.stringContaining('Remote Login')]);
   expect(accountOf(plan, 'ops').warnings).toEqual([]);
+});
+
+test('a replacement that the Node refuses never costs the old key, whichever ssh offers first', async () => {
+  node.configured = () => [node.identity, `${node.identity}-2`];
+  node.agent = ['desktop'];
+  node.devices = { hub: node.keys.desktop };
+  node.ssh.accounts = { dev: ['hub'] };
+  await node.apply(await node.plan());
+  node.devices = { hub: node.keys.hub };
+  node.refuses = (_, key) => key === node.keys.hub;
+  const attempt = await node.apply(await node.plan());
+  expect(attempt.outcome).toBe('partial');
+  expect(attempt.steps.map(({ login, outcome }) => [outcome, login])).toEqual([
+    ['verified', 'refused'],
+    ['unattempted', null],
+  ]);
+  expect(node.read('dev')).toContain(node.keys.desktop);
+});
+
+test('a second key of this machine is added beside a first one', async () => {
+  node.configured = () => [node.identity, `${node.identity}-2`];
+  node.agent = ['desktop'];
+  node.devices = { desktop: node.keys.desktop, hub: node.keys.hub };
+  node.write('dev', `${node.keys.hub}\n`);
+  node.ssh.accounts = { dev: ['hub', 'desktop'] };
+  const attempt = await node.apply(await node.plan());
+  expect([attempt.outcome, results(attempt)]).toEqual([
+    'verified',
+    { 'dev/desktop': ['verified', 'works'], 'dev/hub': ['verified', 'works'] },
+  ]);
+});
+
+test('a new key that worked is tested again after the old one goes', async () => {
+  node.devices = { hub: node.keys.desktop };
+  node.ssh.accounts = { dev: ['hub'] };
+  await node.apply(await node.plan());
+  node.devices = { hub: node.keys.hub };
+  node.refuses = () => !(node.read('dev') ?? '').includes(node.keys.desktop);
+  const attempt = await node.apply(await node.plan());
+  expect(attempt.steps.map(({ outcome }) => outcome)).toEqual(['verified', 'undone']);
+  expect(node.read('dev')).toContain(node.keys.desktop);
+});
+
+test('a Node that drops connections for a while does not undo a good change', async () => {
+  node.write('dev', `${node.keys.hub}\n`);
+  node.ssh.accounts = { dev: ['hub', 'laptop'] };
+  const plan = await node.plan();
+  node.beforeWrite = () => {
+    node.silent = 4;
+  };
+  const attempt = await node.apply(plan);
+  expect([attempt.outcome, results(attempt)['dev/laptop']]).toEqual([
+    'verified',
+    ['verified', 'not-tested'],
+  ]);
+});
+
+test('a login with a certificate says nothing about the installed key', async () => {
+  node.certified = true;
+  node.refuses = () => true;
+  node.ssh.accounts = { dev: ['hub'] };
+  const attempt = await node.apply(await node.plan());
+  expect(results(attempt)).toEqual({ 'dev/hub': ['verified', 'refused'] });
+});
+
+test('an accepted key on an account that runs no commands is not called refused', async () => {
+  node.mute = ['dev'];
+  node.ssh.accounts = { dev: ['hub'] };
+  const attempt = await node.apply(await node.plan());
+  expect(results(attempt)).toEqual({ 'dev/hub': ['verified', 'no-answer'] });
+});
+
+test('a login that was already broken is reported, and does not stop the rest', async () => {
+  node.ssh.accounts = { dev: ['hub', 'laptop'] };
+  await node.apply(await node.plan());
+  node.ssh.accounts = { dev: ['hub'] };
+  const plan = await node.plan();
+  node.refuses = () => true;
+  const attempt = await node.apply(plan);
+  expect([attempt.outcome, results(attempt)]).toEqual([
+    'partial',
+    { 'dev/hub': ['unattempted', null], 'dev/laptop': ['verified', null] },
+  ]);
+  expect(attempt.reason).toContain('the key of hub already failed');
+});
+
+test.each([
+  [
+    'a token and a variable',
+    (path: string) => path.replace(/identity$/u, ['%r-$', '{KIND}%%'].join('')),
+  ],
+  ['settings for one account', (path: string) => path],
+])('keys configured through %s are found and tested', async (name, write) => {
+  const path = join(dirname(node.identity), 'dev-key%');
+  node.addKey(path, node.keys.hub);
+  node.env = { KIND: 'key' };
+  node.configured = (account) => {
+    if (name === 'settings for one account') {
+      return account === 'dev' ? [node.identity] : [];
+    }
+    return [write(node.identity)];
+  };
+  node.ssh.accounts = { dev: ['hub'] };
+  expect(results(await node.apply(await node.plan()))).toEqual({
+    'dev/hub': ['verified', 'works'],
+  });
+});
+
+test('a shell that echoes its commands never draws out the password', async () => {
+  node.traces = true;
+  await node.plan('secret');
+  expect(node.scriptStarts.every((line) => line === '{')).toBe(true);
+});
+
+test('a refused password is sent once even when sudo asks only once', async () => {
+  Object.assign(node, { password: 'right', tries: 1 });
+  node.ssh.accounts = { dev: ['hub'], web: ['hub'] };
+  const plan = await node.plan('wrong');
+  expect(node.received).toEqual(['wrong']);
+  expect(plan.accounts.map(({ blocked }) => blocked)).toEqual([
+    'sudo refused the password.',
+    'sudo refused the password.',
+  ]);
+});
+
+test('settings that print other fingerprints change nothing', async () => {
+  node.fingerprints = 'MD5';
+  expect((await node.apply(await node.plan())).outcome).toBe('verified');
+});
+
+test('another trusted machine is noticed before the operator could log in to it', async () => {
+  const plan = await node.plan();
+  node.opened = 0;
+  node.hostKey = `SHA256:${'b'.repeat(43)}`;
+  expect((await node.apply(plan)).outcome).toBe('stale');
+  expect(node.opened).toBe(0);
+});
+
+test.each([
+  ['its ssh part is gone', { ssh: undefined }],
+  ['its os is different', { declaredOs: 'darwin' }],
+  ['a device is unknown', { devices: {} }],
+])('a plan whose definition changed so that %s is stale and spent', async (_, change) => {
+  const plan = await node.plan();
+  const before = { declaredOs: undefined, devices: node.devices, ssh: node.ssh };
+  Object.assign(node, change);
+  const attempt = await node.apply(plan);
+  expect([attempt.outcome, attempt.reason]).toEqual([
+    'stale',
+    expect.stringMatching(/plan again/iu),
+  ]);
+  Object.assign(node, before);
+  await expect(node.apply(plan)).rejects.toThrow(/Make a new plan/u);
+});
+
+test('a cancelled apply finishes the change it is making, and its undo, and starts no other', async () => {
+  node.write('dev', `${node.keys.hub}\n`);
+  node.ssh.accounts = { dev: ['hub', 'laptop'], web: ['laptop'] };
+  const plan = await node.plan();
+  const controller = new AbortController();
+  node.beforeWrite = () => {
+    controller.abort();
+  };
+  node.refuses = (account) => account === 'dev' && (node.read('dev') ?? '').includes('handspike:');
+  await node.run(['apply', '--plan', plan.planId ?? ''], undefined, controller.signal);
+  expect([node.read('dev'), node.read('web')]).toEqual([`${node.keys.hub}\n`, null]);
+  const { last } = await node.plan();
+  expect(results(last!)).toEqual({
+    'dev/hub': ['verified', 'works'],
+    'dev/laptop': ['undone', null],
+    'web/laptop': ['unattempted', null],
+  });
+  expect(node.leftBehind().temporary).toEqual([]);
+});
+
+test('an account named like a built-in property is kept on record', async () => {
+  node.ssh.accounts = { constructor: ['laptop'], dev: [] };
+  expect((await node.apply(await node.plan())).outcome).toBe('verified');
+  expect(node.leftBehind().record).toContain('"constructor":{');
+  node.ssh.accounts = { dev: [] };
+  expect(actions(await node.plan())).toEqual({ 'constructor/laptop': 'remove' });
 });
 
 test('comments of unmanaged keys are shown and never kept', async () => {

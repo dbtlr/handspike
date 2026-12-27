@@ -74,7 +74,7 @@ A key is identified by its type and data, so a device given a new key gets an `a
 
 Keys that are not approved, managed or possibly installed are listed as unmanaged with their type, fingerprint and comment. Handspike never changes them. A line it cannot read, or one that names a certificate authority, is also unmanaged and kept byte for byte.
 
-An account is blocked, with a reason, when it does not exist, its user ID is 0, sudo refuses, its file cannot be read, or `.ssh` or the key file is a symbolic link or not a regular directory and file. A blocked account has no steps, nothing changes on it and its managed keys stay on record. Other accounts can still go ahead.
+An account is blocked, with a reason, when it does not exist, its user ID is 0, sudo refuses, its file cannot be read or is larger than 1 MiB, or `.ssh` or the key file is a symbolic link or not a regular directory and file. A blocked account has no steps, nothing changes on it and its managed keys stay on record. Other accounts can still go ahead.
 
 A plan warns when:
 

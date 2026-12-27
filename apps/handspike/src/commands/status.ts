@@ -10,6 +10,6 @@ export const statusCommand = new Command('status', {
 })
   .option('state', { description: 'Private Hub directory.', required: true, type: 'string' })
   .result<StatusRows>({ views: { json: json() } })
-  .action(async ({ host, options, out }) => {
-    await out.results(await readStatus(resolve(host.cwd, options.state)));
+  .action(async ({ host, options, out, signal }) => {
+    await out.results(await readStatus(resolve(host.cwd, options.state), signal));
   });

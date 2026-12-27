@@ -16,21 +16,33 @@ export class ConnectionError extends FatalError {
 
 export const operatorFile = endpoint.extend({ operator: credential });
 
-export function request(state: string, node?: string) {
+export function request(state: string, node?: string, cancelled?: AbortSignal) {
   return operatorRequest(
     state,
     node === undefined ? '/status' : `/pair/${node}`,
     node !== undefined,
     5000,
+    cancelled,
   );
 }
 
-export async function readInventory(state: string, recipe: string, refresh: boolean) {
-  const response = await operatorRequest(state, `/inventory/${recipe}`, refresh, 90000);
+export async function readInventory(
+  state: string,
+  recipe: string,
+  refresh: boolean,
+  cancelled?: AbortSignal,
+) {
+  const response = await operatorRequest(state, `/inventory/${recipe}`, refresh, 90000, cancelled);
   return inventoryAnswer.parse(await response.json());
 }
 
-async function operatorRequest(state: string, route: string, post: boolean, timeout: number) {
+async function operatorRequest(
+  state: string,
+  route: string,
+  post: boolean,
+  timeout: number,
+  cancelled?: AbortSignal,
+) {
   try {
     const path = join(state, 'operator.json');
     const { origin, anchor, operator } = operatorFile.parse(JSON.parse(readFileSync(path, 'utf8')));
@@ -38,7 +50,7 @@ async function operatorRequest(state: string, route: string, post: boolean, time
     const response = await peer.fetch(route, {
       headers: { authorization: `Bearer ${operator}` },
       method: post ? 'POST' : 'GET',
-      signal: AbortSignal.timeout(timeout),
+      signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(cancelled ? [cancelled] : [])]),
     });
     if (response.status === 409) {
       throw new ConnectionError(
@@ -67,6 +79,7 @@ async function operatorRequest(state: string, route: string, post: boolean, time
     }
     return response;
   } catch (error) {
+    cancelled?.throwIfAborted();
     if (error instanceof ConnectionError) {
       throw error;
     }
@@ -74,12 +87,18 @@ async function operatorRequest(state: string, route: string, post: boolean, time
   }
 }
 
-export async function readStatus(state: string) {
-  const response = await request(state);
+export async function readStatus(state: string, cancelled?: AbortSignal) {
+  const response = await request(state, undefined, cancelled);
   return statusRows.parse(await response.json());
 }
 
-export async function planChanges(state: string, recipe: string, node?: string, handBack = false) {
+export async function planChanges(
+  state: string,
+  recipe: string,
+  node?: string,
+  handBack = false,
+  cancelled?: AbortSignal,
+) {
   const params = new URLSearchParams();
   if (node) {
     params.set('node', node);
@@ -92,24 +111,37 @@ export async function planChanges(state: string, recipe: string, node?: string, 
     `/plan/${recipe}?${params.toString()}`,
     true,
     90000,
+    cancelled,
   );
   return plans.parse(await response.json());
 }
-export async function applyPlan(state: string, recipe: string, id: string) {
+export async function applyPlan(
+  state: string,
+  recipe: string,
+  id: string,
+  cancelled?: AbortSignal,
+) {
   const response = await operatorRequest(
     state,
     `/apply/${recipe}?plan=${encodeURIComponent(id)}`,
     true,
     changeTimeout + 30000,
+    cancelled,
   );
   return attempt.parse(await response.json());
 }
-export async function readHistory(state: string, recipe: string, node?: string) {
+export async function readHistory(
+  state: string,
+  recipe: string,
+  node?: string,
+  cancelled?: AbortSignal,
+) {
   const response = await operatorRequest(
     state,
     `/history/${recipe}${node ? `?node=${encodeURIComponent(node)}` : ''}`,
     false,
     5000,
+    cancelled,
   );
   return history.parse(await response.json());
 }

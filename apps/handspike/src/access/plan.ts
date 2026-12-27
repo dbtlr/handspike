@@ -15,6 +15,11 @@ export type Observed =
       uid: number;
     };
 
+/** Reads an entry by a name from outside, which may also be the name of a built-in property. */
+export function own<T>(entries: Readonly<Record<string, T>>, name: string): T | undefined {
+  return Object.hasOwn(entries, name) ? entries[name] : undefined;
+}
+
 export type Facts = {
   declared: Declaration;
   held: Held;
@@ -46,12 +51,12 @@ export function keysAfter(file: string | null, steps: readonly (Step & { id: str
 
 /** The steps of one account, each with the id of its key. */
 export function stepsOf(facts: Facts, account: string): (Step & { id: string })[] {
-  const seen = facts.observed[account];
+  const seen = own(facts.observed, account);
   if (!seen || 'blocked' in seen) {
     return [];
   }
-  const approved = facts.declared.accounts[account] ?? {};
-  const held = facts.held[account] ?? {};
+  const approved = own(facts.declared.accounts, account) ?? {};
+  const held = own(facts.held, account) ?? {};
   const present = loginKeys(seen.file ?? '');
   const make = (id: string, device: string, action: Step['action']) => ({
     account,
@@ -79,7 +84,7 @@ function removalWarnings(facts: Facts, account: string, file: string | null): st
     return [];
   }
   const warnings: string[] = [];
-  const held = facts.held[account] ?? {};
+  const held = own(facts.held, account) ?? {};
   const added = new Set(steps.flatMap(({ action, id }) => (action === 'add' ? [id] : [])));
   const left = [...keysAfter(file, steps)];
   if (!left.length) {
@@ -136,12 +141,12 @@ function stateWarnings(account: string, seen: Exclude<Observed, { blocked: strin
 
 export function planAccounts(facts: Facts): AccountPlan[] {
   return accountsOf(facts.declared, facts.held).map((account) => {
-    const seen = facts.observed[account] ?? { blocked: 'The account was not checked.' };
+    const seen = own(facts.observed, account) ?? { blocked: 'The account was not checked.' };
     if ('blocked' in seen) {
       return { account, blocked: seen.blocked, steps: [], unmanaged: [], warnings: [] };
     }
-    const approved = facts.declared.accounts[account] ?? {};
-    const held = facts.held[account] ?? {};
+    const approved = own(facts.declared.accounts, account) ?? {};
+    const held = own(facts.held, account) ?? {};
     return {
       account,
       blocked: null,

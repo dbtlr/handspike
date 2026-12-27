@@ -1,5 +1,5 @@
 import { addKeys, loginKeys, removeKeys } from './keys.js';
-import { stepsOf } from './plan.js';
+import { own, stepsOf } from './plan.js';
 import type { Facts, Observed } from './plan.js';
 import type { Attempt, Held, Login } from './record.js';
 import { readObserved, readScript, unwritten, writeScript } from './remote.js';
@@ -22,7 +22,11 @@ type Written = { kind: 'written' } | { kind: 'failed'; why: string } | { kind: '
 
 const retryWait = 2000;
 
-function outcomeOf(steps: readonly Report[], blocked: Attempt['blocked']): Attempt['outcome'] {
+function outcomeOf(
+  steps: readonly Report[],
+  blocked: Attempt['blocked'],
+  broken: readonly string[],
+): Attempt['outcome'] {
   const actions = steps.filter(({ action }) => action !== null);
   const verified = actions.filter(({ outcome }) => outcome === 'verified');
   if (actions.some(({ outcome }) => outcome === 'uncertain')) {
@@ -31,7 +35,8 @@ function outcomeOf(steps: readonly Report[], blocked: Attempt['blocked']): Attem
   if (!verified.length) {
     return 'failed';
   }
-  const failedLogin = steps.some(({ login }) => login === 'refused' || login === 'no-answer');
+  const failedLogin =
+    broken.length > 0 || steps.some(({ login }) => login === 'refused' || login === 'no-answer');
   return verified.length === actions.length && !failedLogin && !blocked.length
     ? 'verified'
     : 'partial';
@@ -54,7 +59,10 @@ export async function applySteps(work: Work): Promise<Attempt> {
   const files = new Map<string, Seen>();
   const survivors = new Map<string, string[]>();
   const at = new Date().toISOString();
-  let reason: string | undefined;
+  /** Why no further change is started. */
+  let stopped: string | undefined;
+  /** Logins that were already broken, which do not stop the run. */
+  const broken: string[] = [];
 
   const report = (outcome: Attempt['outcome'], reported: readonly Report[] = steps): Attempt => ({
     at,
@@ -63,7 +71,9 @@ export async function applySteps(work: Work): Promise<Attempt> {
     node,
     outcome,
     planId,
-    ...(reason === undefined ? {} : { reason }),
+    ...(stopped === undefined && !broken.length
+      ? {}
+      : { reason: [stopped, ...broken].filter((why) => why !== undefined).join(' ') }),
     steps: reported.map((step) => ({
       account: step.account,
       action: step.action,
@@ -75,12 +85,13 @@ export async function applySteps(work: Work): Promise<Attempt> {
   });
 
   function stop(why: string) {
-    reason ??= `${why} Later changes were not started.`;
+    stopped ??= `${why} Later changes were not started.`;
   }
 
   function keysOf(account: string) {
-    held[account] ??= {};
-    return held[account];
+    const keys = own(held, account) ?? {};
+    held[account] = keys;
+    return keys;
   }
 
   function settle(group: readonly Report[], outcome: Report['outcome']) {
@@ -97,7 +108,7 @@ export async function applySteps(work: Work): Promise<Attempt> {
       // eslint-disable-next-line no-await-in-loop
       result = await connection.login(account, id);
     }
-    const key = held[account]?.[id];
+    const key = own(held, account)?.[id];
     if (key && result !== 'not-tested') {
       key.login = result;
     }
@@ -132,6 +143,9 @@ export async function applySteps(work: Work): Promise<Attempt> {
       stop(
         `The login to ${step.account} with the key of ${step.device} ${answer}. The key stays in place.`,
       );
+    } else if (step.login === 'works') {
+      // From here on this login must survive too.
+      survivors.get(step.account)?.push(step.id);
     }
   }
 
@@ -200,21 +214,29 @@ export async function applySteps(work: Work): Promise<Attempt> {
   }
 
   for (const account of accounts) {
-    const seen = facts.observed[account];
+    const seen = own(facts.observed, account);
     if (!seen || 'blocked' in seen) {
       continue;
     }
     files.set(account, seen);
-    const own = steps.filter((step) => step.account === account);
-    if (!own.some(({ action }) => action === 'add' || action === 'remove')) {
+    const mine = steps.filter((step) => step.account === account);
+    if (!mine.some(({ action }) => action === 'add' || action === 'remove')) {
       continue;
     }
-    const leaving = new Set(own.flatMap(({ action, id }) => (action === 'remove' ? [id] : [])));
+    const leaving = new Set(mine.flatMap(({ action, id }) => (action === 'remove' ? [id] : [])));
     const working: string[] = [];
     for (const id of loginKeys(seen.file ?? '')) {
+      if (!facts.testable.has(id) || leaving.has(id)) {
+        continue;
+      }
       // eslint-disable-next-line no-await-in-loop
-      if (facts.testable.has(id) && !leaving.has(id) && (await login(account, id)) === 'works') {
+      if ((await login(account, id)) === 'works') {
         working.push(id);
+      } else {
+        const name = mine.find((step) => step.id === id)?.device;
+        broken.push(
+          `The login to ${account} with ${name === undefined ? 'an unmanaged key' : `the key of ${name}`} already failed before this change.`,
+        );
       }
     }
     survivors.set(account, working);
@@ -256,7 +278,7 @@ export async function applySteps(work: Work): Promise<Attempt> {
       if (signal.aborted) {
         stop('The command was cancelled.');
       }
-      if (reason === undefined) {
+      if (stopped === undefined) {
         // eslint-disable-next-line no-await-in-loop
         await carryOut(account, action);
       }
@@ -265,11 +287,12 @@ export async function applySteps(work: Work): Promise<Attempt> {
 
   for (const { account, action, id, outcome } of steps) {
     const settled = outcome !== 'verified' && outcome !== 'uncertain';
-    if (action === 'add' && settled && held[account]?.[id]?.state === 'possible') {
-      delete held[account][id];
+    const keys = keysOf(account);
+    if (action === 'add' && settled && keys[id]?.state === 'possible') {
+      delete keys[id];
     }
   }
-  const attempt = report(outcomeOf(steps, blocked));
+  const attempt = report(outcomeOf(steps, blocked, broken));
   save(held, attempt);
   return attempt;
 }

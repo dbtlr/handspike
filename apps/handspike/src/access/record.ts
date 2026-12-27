@@ -75,8 +75,8 @@ export type Held = z.infer<typeof held>;
 const nodeRecord = z.strictObject({
   held,
   last: attempt.nullable(),
-  // `basis` is a digest of everything the plan was worked out from.
-  pending: z.strictObject({ basis: text, plan }).nullable(),
+  // Digests of the declaration, and of everything the plan was worked out from.
+  pending: z.strictObject({ basis: text, declared: text, plan }).nullable(),
 });
 export type NodeRecord = z.infer<typeof nodeRecord>;
 const records = z.record(nodeName, nodeRecord);

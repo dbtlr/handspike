@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 
@@ -7,6 +7,7 @@ import type { Host } from '@loomcli/core';
 
 import { AccessError } from './declaration.js';
 import type { Declaration } from './declaration.js';
+import { findIdentities } from './identities.js';
 import { parsePublicKey } from './keys.js';
 import type { Login } from './record.js';
 
@@ -17,6 +18,7 @@ const options = (values: Record<string, string>) =>
 // host key, lend this machine's agent or ports to the Node, or replace the command that runs there.
 const strict = options({
   ClearAllForwardings: 'yes',
+  FingerprintHash: 'sha256',
   ForwardAgent: 'no',
   ForwardX11: 'no',
   KnownHostsCommand: 'none',
@@ -31,7 +33,11 @@ const strict = options({
 const alive = options({ ConnectTimeout: '10', ServerAliveCountMax: '3', ServerAliveInterval: '5' });
 
 const sessionTimeout = 30_000;
-const localTimeout = 20_000;
+const loginTimeout = 20_000;
+// A recent sshd drops every connection from an address for a while after several failed logins.
+// That says nothing about a key, so a test outlasts it.
+const dropWait = 5000;
+const dropRetries = 6;
 
 /** What one session on the Node came to. `refused` means that its script never started. */
 export type Session =
@@ -47,17 +53,19 @@ const listen = (heard: (text: string) => void) =>
     },
   });
 
-/** What ssh wrote to its own log about a connection. A jump host's lines come before the Node's. */
+/** What ssh wrote to its log about the Node. A jump host's own connection logs elsewhere. */
 function readLog(path: string) {
   const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  const last = (pattern: RegExp) => [...text.matchAll(pattern)].at(-1)?.[1] ?? null;
-  const accepted = last(/Server accepts key: .*?(SHA256:\S+)/gu);
+  // A certificate is logged with the fingerprint of its key, and only its type tells them apart.
+  const keys = (pattern: RegExp) =>
+    [...text.matchAll(pattern)].map(([, type = '', fingerprint = '']) =>
+      type.endsWith('-CERT') ? 'certificate' : fingerprint,
+    );
+  const accepted = keys(/Server accepts key: .*?(\S+) (SHA256:\S+)/gu).at(-1) ?? null;
   return {
     accepted,
-    hostKey: last(/Server host key: \S+ (SHA256:\S+)/gu),
-    offered: new Set(
-      [...text.matchAll(/Offering public key: .*?(SHA256:\S+)/gu)].map((match) => match[1]),
-    ),
+    hostKey: /Server host key: \S+ (SHA256:\S+)/u.exec(text)?.[1] ?? null,
+    offered: new Set(keys(/Offering public key: .*?(\S+) (SHA256:\S+)/gu)),
     text,
     usedKey: /Authenticated to .* using "publickey"/u.test(text) ? accepted : null,
   };
@@ -74,71 +82,23 @@ function connectionProblem(node: string, address: string, log: string): string {
 }
 
 type Request = {
+  /** The accounts whose logins may be tested. */
+  accounts: readonly string[];
   declared: Declaration;
-  host: Pick<Host, 'env' | 'home' | 'spawn' | 'tmpdir'>;
+  /** The host key a plan was made with, or null to accept any that known_hosts trusts. */
+  expected: string | null;
+  host: Pick<Host, 'env' | 'home' | 'spawn' | 'tmpdir' | 'uid' | 'wait'>;
   node: string;
   password: string | null;
 };
 
-// A security key waits for a touch, so no login with it runs unattended.
-const usable = (line: string) => {
-  const key = parsePublicKey(line);
-  return key && !key.type.startsWith('sk-') ? key : null;
-};
-
-/**
- * The keys that ssh on this machine can use without asking anyone, each with a file that names it.
- */
-async function findTestable(
-  { declared, host }: Pick<Request, 'declared' | 'host'>,
-  folder: string,
-): Promise<Map<string, string>> {
-  async function answer(program: string, args: string[], env = host.env) {
-    const result = await host.spawn(program, args, {
-      env,
-      signal: AbortSignal.timeout(localTimeout),
-      stderr: 'ignore',
-    }).exited;
-    return result.kind === 'exited' && result.code === 0 ? result.stdout.text.split('\n') : [];
-  }
-  const settings = await answer('ssh', ['-G', '-l', declared.connectAs, '--', declared.address]);
-  const setting = (name: string) =>
-    settings.flatMap((line) => (line.startsWith(`${name} `) ? [line.slice(name.length + 1)] : []));
-  const expand = (path: string) => path.replace(/^(?:~|%d)(?=\/)/u, host.home);
-  const found = new Map<string, string>();
-
-  const [agent = 'SSH_AUTH_SOCK'] = setting('identityagent');
-  if (agent !== 'none') {
-    const named = agent.startsWith('$') ? host.env[agent.slice(1)] : expand(agent);
-    const env = agent === 'SSH_AUTH_SOCK' ? host.env : { ...host.env, SSH_AUTH_SOCK: named };
-    for (const line of await answer('ssh-add', ['-L'], env)) {
-      const key = usable(line);
-      if (key) {
-        const path = join(folder, `key-${String(found.size)}.pub`);
-        writeFileSync(path, `${key.id}\n`, { mode: 0o600 });
-        found.set(key.id, path);
-      }
-    }
-  }
-  const files = setting('identityfile')
-    .map(expand)
-    .filter((path) => existsSync(path));
-  // An empty passphrase opens only a key that has none, so this never asks for one.
-  const derived = await Promise.all(
-    files.map((path) => answer('ssh-keygen', ['-y', '-P', '', '-f', path])),
-  );
-  for (const [index, [line = '']] of derived.entries()) {
-    const key = usable(line);
-    const path = files[index];
-    if (key && path) {
-      found.set(key.id, path);
-    }
-  }
-  return found;
+/** The Node now presents another host key than the one the plan was made with. */
+export class HostKeyChangedError extends Error {
+  override name = 'HostKeyChangedError';
 }
 
 /** Opens the one connection that every read and write of a command goes over. */
-export async function connect({ declared, host, node, password }: Request) {
+export async function connect({ accounts, declared, expected, host, node, password }: Request) {
   const { address, connectAs } = declared;
   // A short name, because the path of the socket in it has a small limit.
   const folder = mkdtempSync(join(host.tmpdir, 'hs-'));
@@ -163,19 +123,20 @@ export async function connect({ declared, host, node, password }: Request) {
   async function run(account: string, script: string): Promise<Session> {
     const nonce = randomBytes(12).toString('hex');
     const ready = `ready-${nonce}\n`;
-    const prompt = `password-${nonce}`;
+    // sudo prints one percent sign for the two in its argument. A shell that echoes the command line
+    // prints both, so it can never pass for the prompt.
+    const prompt = `password%${nonce}`;
     const shell = `/bin/sh -c 'echo ready-${nonce}; exec /bin/sh -s'`;
     const command =
       account === connectAs
         ? `exec ${shell}`
-        : `cd / && exec sudo -S -k -p ${prompt} -H -u ${account} -- ${shell}`;
+        : `cd / && exec env LC_ALL=C sudo -S -k -p password%%${nonce} -H -u ${account} -- ${shell}`;
     let out = '';
     let errors = '';
     let started = false;
     let answered = false;
     let refusal: string | null = null;
 
-    // Only sudo's own prompt carries the nonce, so nothing else can ask for the password.
     function hearError(text: string) {
       errors += text;
       const prompts = errors.split(prompt).length - 1;
@@ -237,6 +198,11 @@ export async function connect({ declared, host, node, password }: Request) {
         ? { code: result.code, kind: 'done', out: out.slice(out.indexOf(ready) + ready.length) }
         : { kind: 'lost' };
     }
+    // A sudo that allows one try ends without asking again.
+    if (answered && /incorrect password attempt/u.test(errors)) {
+      passwordRefused = true;
+      refusal = 'sudo refused the password.';
+    }
     if (refusal !== null) {
       return { kind: 'refused', reason: refusal };
     }
@@ -250,7 +216,47 @@ export async function connect({ declared, host, node, password }: Request) {
     return { kind: 'refused', reason };
   }
 
+  /** Reads the host key over a connection that offers no way to log in, so it sends no secret. */
+  async function readHostKey() {
+    const path = nextLog();
+    await host.spawn(
+      'ssh',
+      [
+        ...strict,
+        ...alive,
+        ...options({ BatchMode: 'yes', ControlMaster: 'no', PreferredAuthentications: 'none' }),
+        '-v',
+        '-E',
+        path,
+        '-S',
+        'none',
+        '-T',
+        '-l',
+        connectAs,
+        '--',
+        address,
+        'true',
+      ],
+      {
+        processGroup: true,
+        signal: AbortSignal.timeout(loginTimeout),
+        stderr: 'ignore',
+        stdout: 'ignore',
+      },
+    ).exited;
+    return readLog(path);
+  }
+
   try {
+    if (expected !== null) {
+      const { hostKey, text } = await readHostKey();
+      if (hostKey === null || /Host key verification failed/u.test(text)) {
+        throw new AccessError(connectionProblem(node, address, text));
+      }
+      if (hostKey !== expected) {
+        throw new HostKeyChangedError();
+      }
+    }
     const log = nextLog();
     const opened = await host.spawn(
       'ssh',
@@ -278,13 +284,16 @@ export async function connect({ declared, host, node, password }: Request) {
     if (opened.kind !== 'exited' || opened.code !== 0 || hostKey === null) {
       throw new AccessError(connectionProblem(node, address, text));
     }
-    const testable = await findTestable({ declared, host }, folder);
+    if (expected !== null && hostKey !== expected) {
+      throw new HostKeyChangedError();
+    }
+    const identities = await findIdentities(host, folder, address, [connectAs, ...accounts]);
 
-    /** Tries a fresh login, over a new connection, and reports only on this key. */
-    async function login(account: string, id: string): Promise<Login> {
-      const identity = testable.get(id);
+    async function tryLogin(account: string, id: string): Promise<Login | 'dropped'> {
+      const identity = identities.keys.get(id);
+      const settings = identities.settings.get(account);
       const key = parsePublicKey(id);
-      if (!identity || !key) {
+      if (!identity || !settings || !key) {
         return 'not-tested';
       }
       const mark = `login-${randomBytes(12).toString('hex')}`;
@@ -300,6 +309,8 @@ export async function connect({ declared, host, node, password }: Request) {
             IdentitiesOnly: 'yes',
             PreferredAuthentications: 'publickey',
           }),
+          '-F',
+          settings,
           '-v',
           '-E',
           path,
@@ -314,22 +325,33 @@ export async function connect({ declared, host, node, password }: Request) {
           address,
           `/bin/sh -c 'echo ${mark}'`,
         ],
-        { processGroup: true, signal: AbortSignal.timeout(localTimeout), stderr: 'ignore' },
+        { processGroup: true, signal: AbortSignal.timeout(loginTimeout), stderr: 'ignore' },
       ).exited;
       const seen = readLog(path);
+      if (result.kind === 'exited' && !result.signal && seen.hostKey === null) {
+        return 'dropped';
+      }
       if (result.kind !== 'exited' || result.signal || seen.hostKey !== hostKey) {
         return 'no-answer';
       }
-      if (seen.usedKey === key.fingerprint && result.stdout.text.includes(`${mark}\n`)) {
-        return 'works';
+      if (seen.usedKey === key.fingerprint) {
+        // The key was accepted. Without the mark the account ran something else, or nothing.
+        return result.stdout.text.includes(`${mark}\n`) ? 'works' : 'no-answer';
       }
-      if (!seen.offered.has(key.fingerprint)) {
-        // Another key of this machine was accepted first, so this one never had its turn.
-        return seen.usedKey === null ? 'no-answer' : 'not-tested';
+      const decided = seen.accepted !== null || seen.text.includes('Permission denied');
+      return decided && seen.offered.has(key.fingerprint) ? 'refused' : 'no-answer';
+    }
+
+    /** Tries a fresh login, over a new connection, and reports only on this key. */
+    async function login(account: string, id: string): Promise<Login> {
+      let result = await tryLogin(account, id);
+      for (let left = dropRetries; left > 0 && result === 'dropped'; left -= 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await host.wait?.(dropWait);
+        // eslint-disable-next-line no-await-in-loop
+        result = await tryLogin(account, id);
       }
-      return seen.accepted !== null || seen.text.includes('Permission denied')
-        ? 'refused'
-        : 'no-answer';
+      return result === 'dropped' ? 'no-answer' : result;
     }
 
     return {
@@ -337,7 +359,7 @@ export async function connect({ declared, host, node, password }: Request) {
       hostKey,
       login,
       run,
-      testable: new Set(testable.keys()),
+      testable: new Set(identities.keys.keys()),
       /** The fingerprint of the key that opened the connection, or null when none did. */
       usedKey,
     };

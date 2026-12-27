@@ -12,6 +12,9 @@ import { statusCommand } from './commands/status.js';
 export const handspike = new Application('handspike', {
   description: 'Inspect Nodes and review recipe changes on the Hub machine.',
   plugins: [help(), version(), mcp({ authorize: () => false })],
+  // After Ctrl-C an access apply still tests, and if needed undoes, the change it is making. A
+  // second Ctrl-C ends it at once.
+  shutdown: { timeout: 300_000 },
   version: Package.version,
 })
   .command(statusCommand)
