@@ -10,6 +10,7 @@ type Operator = {
   folder: string;
   /** The command line that starts Handspike. */
   handspike: string[];
+  os: string;
   state: string;
   /** Settings that trust the Node, and settings that trust no machine. */
   settings: { doubting: string; trusting: string };
@@ -20,8 +21,9 @@ type Operator = {
  * dev, web and the starting login, and is refused by db.
  */
 export async function proveSessions(operator: Operator, user: string, address: string) {
-  const { devices, environment, folder, handspike, settings, state } = operator;
+  const { devices, environment, folder, handspike, os, settings, state } = operator;
   const route = (login: string, to = 'node-b') => ({
+    os,
     ssh: {
       accounts: { db: [], dev: [], [user]: [], web: [] },
       address: to,

@@ -100,6 +100,7 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
   // The agent holds the key in use, which is what makes ssh offer it before any other.
   await run(['ssh-add', '-q', join(keys, 'hub-key')], '', { SSH_AUTH_SOCK: socket });
 
+  const os = machine.kind === 'macos' ? 'darwin' : 'linux';
   const outputs: string[] = [];
   const environment = (config: string) => ({
     ...process.env,
@@ -129,7 +130,6 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
         connectAs: machine.user,
         default: Object.keys(accounts)[0],
       };
-      const os = machine.kind === 'macos' ? 'darwin' : 'linux';
       const nodes = { 'node-b': { account: machine.user, os, ssh, tags: [] } };
       writeFileSync(join(folder, 'fleet.json'), JSON.stringify({ devices, nodes, recipes: {} }));
     },
@@ -204,6 +204,7 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
       const [, comment = ''] = /Server accepts key: (.+?) \S+ SHA256:/u.exec(result.stderr) ?? [];
       return result.stdout.trim() === account && comment.includes(`${name}-key`);
     },
+    os,
     async plan(given: string | null = password): Promise<Plan> {
       const { stderr, stdout } = await access(['plan', '--node', 'node-b'], given);
       expect(stderr).toBe('');
