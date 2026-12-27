@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  openSync,
+  closeSync,
+  fsyncSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { history, managed } from '@handspike/api/changes.js';
@@ -34,12 +42,22 @@ function open(dir: string, name: string) {
       throw new Error('Hub stopped');
     }
     const tmp = `${path}.${crypto.randomUUID()}`;
-    writeFileSync(
-      tmp,
-      JSON.stringify({ entries: data.entries, owners: Object.fromEntries(owners) }),
-      { flag: 'wx', mode: 0o600 },
-    );
+    // A consumed ID must survive a crash before its command can reach the Node.
+    const contents = JSON.stringify({ entries: data.entries, owners: Object.fromEntries(owners) });
+    const file = openSync(tmp, 'wx', 0o600);
+    try {
+      writeFileSync(file, contents);
+      fsyncSync(file);
+    } finally {
+      closeSync(file);
+    }
     renameSync(tmp, path);
+    const directory = openSync(dir, 'r');
+    try {
+      fsyncSync(directory);
+    } finally {
+      closeSync(directory);
+    }
   }
   return { entries: data.entries, owners, save };
 }

@@ -34,7 +34,11 @@ export function inventoryRunner(
   sudo: boolean,
   allowApply = false,
 ) {
-  const permit = permission.parse({ account, allowApply, os: host.platform });
+  const permit = permission.parse({
+    account,
+    allowApply: allowApply || undefined,
+    os: host.platform,
+  });
   let active = false;
   async function run(raw: unknown, signal: AbortSignal) {
     const task = command.parse(raw);

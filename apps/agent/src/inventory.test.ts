@@ -623,3 +623,11 @@ test('oversized combined requests show the steps but cannot spend a plan ID', as
   expect(entry.reason).toMatch(/limit/);
   expect((await w.history()).entries).toHaveLength(1);
 });
+
+test('inventory-only Agents retain the original permission frame', () => {
+  const { host, account } = workspace();
+  const reader = inventoryRunner(host, account, false);
+  const frame = JSON.stringify(reader.permit);
+  expect(JSON.parse(frame)).toEqual({ account, os: host.platform });
+  expect(inventoryRunner(host, account, false, true).permit.allowApply).toBe(true);
+});

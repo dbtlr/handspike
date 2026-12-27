@@ -155,6 +155,42 @@ function command(kind: Kind, name: string, add: boolean) {
   return [add ? 'install' : 'uninstall', `--${kind}`, name];
 }
 
+// Homebrew can upgrade dependencies even with HOMEBREW_NO_INSTALL_UPGRADE.
+// Check only during apply: some versions trust named formulae even in dry runs.
+async function installRefusal(probe: Probe, args: string[], kind: Kind) {
+  const output = await probe.read([...args, '--dry-run']);
+  const unknown =
+    'Cannot confirm an install-only Homebrew transaction. Check tap trust and brew install --dry-run.';
+  if (!output) {
+    return unknown;
+  }
+  if (/would upgrade|->/iu.test(output)) {
+    return 'Homebrew would upgrade an installed package. Resolve the dependency separately and plan again.';
+  }
+  const target = `==> Would install 1 ${kind}:`;
+  const lines = output.trim().split(/\r?\n/u);
+  if (lines[0] !== target) {
+    return unknown;
+  }
+  for (const [index, line] of lines.entries()) {
+    if (!line.startsWith('==>')) {
+      continue;
+    }
+    const next = lines[index + 1];
+    if (!next?.trim() || next.startsWith('==>')) {
+      return unknown;
+    }
+    if (
+      line !== target &&
+      !/^==> Would install [1-9]\d* dependenc(?:y|ies) for .+:$/u.test(line) &&
+      !/^==> [1-9]\d* homebrew\/core formulae? that would build from source:$/u.test(line)
+    ) {
+      return unknown;
+    }
+  }
+  return null;
+}
+
 export function brewChanges(discover: () => Probe | null = findBrew) {
   return defineChanges({
     async apply(step, { groups, managed }) {
@@ -176,7 +212,14 @@ export function brewChanges(discover: () => Probe | null = findBrew) {
       }
       let versions = current.get(name);
       if ((add && !alreadyPresent) || action === 'uninstall') {
-        const ok = (await probe.read(command(kind, name, add))) !== undefined;
+        const args = command(kind, name, add);
+        if (add && kind !== 'tap') {
+          const reason = await installRefusal(probe, args, kind);
+          if (reason) {
+            return { outcome: 'failed', reason };
+          }
+        }
+        const ok = (await probe.read(args)) !== undefined;
         const fresh = await installed(probe, kind);
         if (!fresh) {
           return { outcome: 'uncertain', reason: 'Cannot verify the Homebrew result.' };

@@ -8,6 +8,8 @@ function fixture() {
     ['local', '2.0'],
   ]);
   const writes: string[] = [];
+  const checks: string[] = [];
+  let dry: string | undefined = '==> Would install 1 formula:\napp';
   let deps: string | undefined;
   let refuse = false;
   let incomplete = false;
@@ -33,6 +35,10 @@ function fixture() {
           )
           .join('\n');
       }
+      if (args.includes('--dry-run')) {
+        checks.push(args.join(' '));
+        return dry;
+      }
       writes.push(args.join(' '));
       if (refuse) {
         return undefined;
@@ -54,8 +60,12 @@ function fixture() {
     breakRead: () => {
       incomplete = true;
     },
+    checks,
     dependencies: (value: string) => {
       deps = value;
+    },
+    dryRun: (value: string | undefined) => {
+      dry = value;
     },
     fail: () => {
       refuse = true;
@@ -265,4 +275,52 @@ test('withdrawal orders a chain by dependents and blocks on incomplete dependenc
     'uninstall --formula middle',
     'uninstall --formula leaf',
   ]);
+});
+
+const dryInstall = '==> Would install 1 formula:\napp';
+const proposedDependency = '==> Would install 1 dependency for app:\nlib';
+const upgrade = '==> Would upgrade 1 dependency for app:\nlib';
+test.each([
+  undefined,
+  '',
+  'unrecognized',
+  '==> Would install 1 formula:',
+  `${dryInstall}\n${upgrade}`,
+  `${dryInstall}\n${upgrade}\n${dryInstall}\n${upgrade}`,
+  `${dryInstall}\n${upgrade} 1.0 -> 2.0`,
+])(
+  'refuse an unsafe or unknown Homebrew transaction before changing anything (%s)',
+  async (output) => {
+    const { run, dryRun, writes, checks } = fixture();
+    const groups = { tools: { formulae: ['app'] } };
+    const empty = { handBack: false, managed: {} };
+    const preview = await run(groups, empty);
+    if (preview.kind !== 'planned') {
+      throw new Error('Expected a plan');
+    }
+    expect(checks).toEqual([]);
+    dryRun(output);
+    const result = await run(groups, { ...empty, reviewed: preview.steps });
+    expect(writes).toEqual([]);
+    expect(result).toMatchObject({ results: [{ outcome: 'failed' }] });
+  },
+);
+test.each([
+  dryInstall,
+  `${dryInstall}\n${proposedDependency}\n${dryInstall}\n${proposedDependency}`,
+  '==> Would install 1 formula:\napp 1.0\n==> Would install 1 dependency for app:\nlib 1.0',
+])('only preflight the install that actually runs (%s)', async (output) => {
+  const { run, dryRun, writes, checks } = fixture();
+  const groups = { tools: { formulae: ['app', 'lib'] } };
+  const empty = { handBack: false, managed: {} };
+  dryRun(output);
+  const preview = await run(groups, empty);
+  if (preview.kind !== 'planned') {
+    throw new Error('Expected a plan');
+  }
+  expect(checks).toEqual([]);
+  const result = await run(groups, { ...empty, reviewed: preview.steps });
+  expect(checks).toEqual(['install --formula app --dry-run']);
+  expect(writes).toEqual(['install --formula app']);
+  expect(result).toMatchObject({ results: [{ outcome: 'verified' }, { outcome: 'verified' }] });
 });
