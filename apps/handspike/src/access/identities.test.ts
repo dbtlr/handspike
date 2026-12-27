@@ -7,7 +7,7 @@ import { expect, test } from 'vite-plus/test';
 import { findIdentities } from './identities.js';
 
 /** The settings a login test would use, read back by the real ssh. */
-async function settingsFor(printed: string[]) {
+async function settingsFor(printed: string[], hostKeyAlgorithm: string | null = null) {
   const folder = makeScratchDirectory('identities');
   const mock = mockProcess({
     programs: {
@@ -23,7 +23,11 @@ async function settingsFor(printed: string[]) {
     spawn: (command, args, options) => mock.spawn(command, args, { cwd: '/', env: {}, ...options }),
     uid: 501,
   };
-  const { settings } = await findIdentities(host, folder, 'node-b', ['dev']);
+  const { settings } = await findIdentities(host, folder, {
+    accounts: ['dev'],
+    address: 'node-b',
+    hostKeyAlgorithm,
+  });
   const path = settings.get('dev') ?? '';
   const read = Bun.spawnSync(['ssh', '-F', path, '-G', 'node-b']);
   const lines = read.stdout.toString().split('\n');
@@ -50,6 +54,15 @@ test('the operator settings survive without any identity of their own', async ()
   expect([value('hostname'), value('port')]).toEqual(['192.0.2.10', '2222']);
   expect(value('identityagent')).toBe('/tmp/with space/agent.sock');
   expect(value('userknownhostsfile')).toBe('/tmp/with space/known /tmp/second');
+});
+
+test.each([
+  ['ssh-ed25519,ecdsa-sha2-nistp256,ssh-rsa', 'ecdsa-sha2-nistp256,ssh-ed25519,ssh-rsa'],
+  ['ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp256'],
+  ['ssh-ed25519', 'ecdsa-sha2-nistp256,ssh-ed25519'],
+])('the trusted host key algorithm comes before the others of %s', async (list, expected) => {
+  const { value } = await settingsFor([`hostkeyalgorithms ${list}`], 'ecdsa-sha2-nistp256');
+  expect(value('hostkeyalgorithms')).toBe(expected);
 });
 
 test.each([

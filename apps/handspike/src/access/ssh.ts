@@ -348,7 +348,11 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     if (expected !== null && hostKey !== expected) {
       throw new HostKeyChangedError();
     }
-    const identities = await findIdentities(host, folder, address, [connectAs, ...accounts]);
+    const identities = await findIdentities(host, folder, {
+      accounts: [connectAs, ...accounts],
+      address,
+      hostKeyAlgorithm,
+    });
 
     async function tryLogin(account: string, id: string): Promise<Login | 'dropped'> {
       const identity = identities.keys.get(id);
@@ -370,9 +374,6 @@ export async function connect({ accounts, declared, expected, host, node, passwo
             ControlMaster: 'no',
             IdentitiesOnly: 'yes',
             PreferredAuthentications: 'publickey',
-            // The copied settings hold a full list, and in a list it was given ssh no longer prefers
-            // the types that known_hosts trusts. So ask for the kind that was trusted before.
-            ...(hostKeyAlgorithm === null ? {} : { HostKeyAlgorithms: hostKeyAlgorithm }),
             // The account's own settings may name another agent, which could not sign for this key.
             ...(identity.agent === null
               ? {}

@@ -15,6 +15,12 @@ export type Identities = {
   settings: ReadonlyMap<string, string>;
 };
 type Settings = { account: string; address: string; lines: string[] };
+type Request = {
+  accounts: readonly string[];
+  address: string;
+  /** The host key algorithm of the connection that is already open, or null when it is unknown. */
+  hostKeyAlgorithm: string | null;
+};
 type Machine = Pick<Host, 'env' | 'home' | 'spawn' | 'uid'>;
 
 const timeout = 20_000;
@@ -86,7 +92,7 @@ const paths = /^(?:globalknownhostsfile|identityagent|revokedhostkeys|userknownh
  * configured key whatever its command line asks for, so a test of one key needs settings that name
  * no other.
  */
-function withoutIdentities({ lines }: Settings): string {
+function withoutIdentities({ lines }: Settings, hostKeyAlgorithm: string | null): string {
   const kept = lines.flatMap((line) => {
     if (!line || dropped.test(line)) {
       return [];
@@ -100,6 +106,11 @@ function withoutIdentities({ lines }: Settings): string {
       const via = hops.length ? `-J '${hops.join(',')}' ` : '';
       const url = last.startsWith('ssh://') ? last : `ssh://${last}`;
       return [`proxycommand ssh -o BatchMode=yes ${via}-W '[%h]:%p' '${url}'`];
+    }
+    if (name === 'hostkeyalgorithms' && hostKeyAlgorithm !== null) {
+      // In a list it was given ssh no longer prefers the types that known_hosts trusts. So the one
+      // that was trusted before comes first, and the rest stay for a server that lacks it.
+      return [`${name} ${[...new Set([hostKeyAlgorithm, ...value.split(',')])].join(',')}`];
     }
     if (paths.test(line)) {
       // ssh prints a list of paths without quotes, so only the start of a path tells them apart.
@@ -116,8 +127,7 @@ function withoutIdentities({ lines }: Settings): string {
 export async function findIdentities(
   host: Machine,
   folder: string,
-  address: string,
-  accounts: readonly string[],
+  { accounts, address, hostKeyAlgorithm }: Request,
 ): Promise<Identities> {
   const resolved = await Promise.all(
     [...new Set(accounts)].map(async (account): Promise<Settings> => {
@@ -130,7 +140,7 @@ export async function findIdentities(
   const files = new Set<string>();
   for (const [index, entry] of resolved.entries()) {
     const path = join(folder, `settings-${String(index)}`);
-    writeFileSync(path, withoutIdentities(entry), { mode: 0o600 });
+    writeFileSync(path, withoutIdentities(entry, hostKeyAlgorithm), { mode: 0o600 });
     settings.set(entry.account, path);
     // Accounts can differ through Match blocks, so each one is asked about.
     // eslint-disable-next-line no-await-in-loop

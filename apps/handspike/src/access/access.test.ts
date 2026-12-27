@@ -147,6 +147,15 @@ test('a login is tested with the host key that known_hosts trusts, not the one s
   });
 });
 
+test('a login is tested where the trusted RSA key signs with another algorithm', async () => {
+  node.hostKeyType = 'ssh-rsa';
+  node.hostKeyAlgorithms = (account) => [account === 'dev' ? 'rsa-sha2-256' : 'rsa-sha2-512'];
+  expect(results(await node.apply(await node.plan()))).toMatchObject({
+    'dev/hub': ['verified', 'works'],
+    'ops/hub': ['verified', 'works'],
+  });
+});
+
 test('a login that meets another host key than the first connection proves nothing', async () => {
   const plan = await node.plan();
   node.beforeWrite = () => {
