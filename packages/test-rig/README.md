@@ -151,7 +151,9 @@ With `guest`, `down` removes the test machine with exactly that name and touches
 
 ## Tests
 
-Leave `HANDSPIKE_RIG` unset for `bun run verify`. Only run the real integration test on an idle rig host. No other checkout can use the rig during this test.
+Leave `HANDSPIKE_RIG` unset for `bun run verify`. Only run the real integration test on an idle rig host. No other checkout can use the rig during this test. Do not run package test suites beside a rig test: they compete for the same Mac, and either can run out of time.
+
+When you add or change a rig test, break the part it covers once and see the test fail. Otherwise it can pass because something else produced the expected result.
 
 `bun run test` runs the unit tests. With no rig running, run the integration test from `packages/test-rig`. It starts a real rig, logs in to each test machine with its password, and removes the rig, twice:
 
