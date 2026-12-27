@@ -10,7 +10,7 @@
 - **Recipe** — a fleet-authored module that exposes a capability.
 - **Inventory task** — a named read that turns selected group inputs into typed public observations.
 - **Installation** — one use of a recipe on a Node, currently configured or still holding managed items, even offline.
-- **Revision** — the identity of the recipe bundle and the inputs for one installation.
+- **Revision** — the identity of the recipe bundle and the inputs for one installation. A plan revision also covers the verified managed items and all configured group inputs for that recipe.
 - **Plan** — a dated preview of one installation's steps bound to a recipe revision and observed state.
 - **Adoption** — accepting management of an existing item without installing it again.
 - **Handback** — explicitly ending management while leaving an item in place.
