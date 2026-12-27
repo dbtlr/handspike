@@ -55,7 +55,7 @@ The same item never runs again after a second lost result. Its step ends as `unc
 
 After an interruption, steps that have a result stay in the entry and are not acted on again. The new plan replaces the others.
 
-An Agent that is stopped normally ends its action. If the Agent is killed, the action can outlive it. The recipe then relies on its manager to refuse overlapping work, as Homebrew does with its locks.
+An action ends with its Agent, whether the Agent is stopped or killed. A new plan therefore never runs beside an action whose result was lost.
 
 ## Withdraw owed work
 

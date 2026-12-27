@@ -16,7 +16,12 @@ import { z } from 'zod';
 // bundle and inputs on stdin, out of process listings. No task runs in the Agent.
 const worker = `
 import {userInfo} from 'node:os'
-const task = await Bun.stdin.json()
+const {agent, ...task} = await Bun.stdin.json()
+// A killed Agent cannot stop its worker, and the next Agent must not plan beside it.
+setInterval(() => {
+  try { process.kill(agent, 0) }
+  catch (error) { if (error.code === 'ESRCH') process.kill(0, 'SIGKILL') }
+}, 250)
 const user = userInfo()
 const name = Bun.spawnSync(['/usr/bin/id', '-un'])
 process.env.HOME = user.homedir
@@ -125,7 +130,13 @@ export function inventoryRunner(
           cwd: '/',
           env: { BUN_BE_BUN: '1', PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
           // The recipe helper trusts this Agent's own permission, never the Hub's claim.
-          input: JSON.stringify(task.task ? { ...task, task: { ...task.task, allowApply } } : task),
+          input: JSON.stringify({
+            ...task,
+            // The worker ends with this process. The host has no name for it.
+            // eslint-disable-next-line @loomcli/host-bypass
+            agent: process.pid,
+            ...(task.task ? { task: { ...task.task, allowApply } } : {}),
+          }),
           processGroup: true,
           signal: stop,
           stderr: 'ignore',

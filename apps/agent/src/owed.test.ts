@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import type { Run } from '@handspike/api/tasks.js';
 import { cancelWork, readHistory, runTask } from '@handspike/service/operator.js';
@@ -232,4 +233,32 @@ test('a recipe that does not build keeps its own work owed and holds up no other
   writeFileSync(w.source, valid);
   await w.sweep();
   expect(await runs(w)).toMatchObject([{ id: first.id, outcome: 'verified' }]);
+});
+
+test('an action ends with an Agent that is killed, so a new plan never overlaps it', async () => {
+  const w = await taskSetup();
+  const files = { done: join(w.dir, 'done'), started: join(w.dir, 'started') };
+  const code = `export const tasks=async()=>{
+    await Bun.write(${JSON.stringify(files.started)},'')
+    await Bun.spawn(['/bin/sh','-c','sleep 3; echo > "$0"',${JSON.stringify(files.done)}]).exited }`;
+  const item = { action: 'go', before: null, key: 'a', reason: 'r' };
+  const base = { input: {}, known: {}, managed: {}, name: 'act', otherGroups: {}, settings: {} };
+  const frame = {
+    authority: { account: w.account, os: w.host.platform },
+    code,
+    groups: {},
+    id: crypto.randomUUID(),
+    revision: 'r',
+    task: { ...base, item, preview: false, schedule: null },
+  };
+  const agent = `
+    import {processHandle} from '@loomcli/core'
+    import {inventoryRunner} from ${JSON.stringify(join(import.meta.dirname, 'inventory.ts'))}
+    const runner = inventoryRunner(processHandle(), ${JSON.stringify(w.account)}, false, true)
+    await runner.run(${JSON.stringify(frame)}, new AbortController().signal)`;
+  const child = Bun.spawn([process.execPath, '-e', agent], { cwd: import.meta.dirname });
+  await expect.poll(() => existsSync(files.started), { timeout: 5000 }).toBe(true);
+  child.kill('SIGKILL');
+  await Bun.sleep(3500);
+  expect(existsSync(files.done)).toBe(false);
 });
