@@ -15,6 +15,8 @@ const time = z.number().int();
 const cursor = z.strictObject({
   calls: z.array(taskCall),
   definition: z.string(),
+  /** How many history entries came before this definition. */
+  from: z.number().int(),
   name: z.string(),
   recipe: z.string(),
   /** Every due time up to here has been handled. */
@@ -72,7 +74,7 @@ export function scheduler({
     renameSync(tmp, path);
   }
   function note(
-    { name, recipe }: Cursor,
+    { from, name, recipe }: Cursor,
     outcome: Unstarted['outcome'],
     times: number[],
     reason: string,
@@ -80,16 +82,18 @@ export function scheduler({
     if (!times.length) {
       return;
     }
-    const first = iso(times[0]!);
+    // A waiting time can be later than times that a clock correction brought back.
+    const ordered = times.toSorted((a, b) => a - b);
+    const first = iso(ordered[0]!);
     runs.save(recipe, [
       [
-        `schedule/${name}/${first}`,
+        `schedule/${name}/${from}/${first}`,
         {
           at: iso(clock.now()),
           count: times.length,
           first,
           kind: 'schedule',
-          last: iso(times.at(-1)!),
+          last: iso(ordered.at(-1)!),
           outcome,
           reason,
           schedule: name,
@@ -97,13 +101,18 @@ export function scheduler({
       ],
     ]);
   }
-  /** Tell which times history already accounts for, as run, missed or skipped. */
-  function recorded({ name, recipe }: Cursor) {
+  /**
+   * Tell which times history already accounts for. A time that ran never runs again. A missed or
+   * skipped time counts only for the definition that recorded it, because an edit starts afresh.
+   */
+  function recorded({ from, name, recipe }: Cursor) {
     const ran = new Set<number>();
     const spans: [first: number, last: number][] = [];
-    for (const e of runs.entries(recipe)) {
+    for (const [index, e] of runs.entries(recipe).entries()) {
       if (e.kind === 'schedule' && e.schedule === name) {
-        spans.push([Date.parse(e.first), Date.parse(e.last)]);
+        if (index >= from) {
+          spans.push([Date.parse(e.first), Date.parse(e.last)]);
+        }
       } else if (e.kind === 'run' && e.trigger.kind === 'schedule' && e.trigger.name === name) {
         ran.add(Date.parse(e.trigger.due));
       }
@@ -126,7 +135,10 @@ export function scheduler({
       const waited = c.waiting === null ? [] : [c.waiting];
       const times = [...new Set([...waited, ...passed(c, now)])];
       const reason = 'The Hub was stopped or had no valid workspace.';
-      note(c, 'missed', undecided(c, times), reason);
+      // One entry covers a span. Keep a waiting time still ahead of the clock out of it.
+      for (const part of [times.filter((due) => due <= now), times.filter((due) => due > now)]) {
+        note(c, 'missed', undecided(c, part), reason);
+      }
       c.waiting = null;
       c.through = now;
     }
@@ -284,7 +296,17 @@ export function scheduler({
       if (!cursors.has(key)) {
         const { calls, name, recipe, timing } = s;
         const definition = define(s);
-        cursors.set(key, { calls, definition, name, recipe, through: now, timing, waiting: null });
+        const from = runs.entries(recipe).length;
+        cursors.set(key, {
+          calls,
+          definition,
+          from,
+          name,
+          recipe,
+          through: now,
+          timing,
+          waiting: null,
+        });
         changed = true;
       }
     }
