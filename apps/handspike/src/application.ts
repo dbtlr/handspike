@@ -4,13 +4,17 @@ import { mcp } from '@loomcli/plugins/mcp';
 import { version } from '@loomcli/plugins/version';
 
 import Package from '../package.json' with { type: 'json' };
+import { planCommand, applyCommand, historyCommand } from './commands/changes.js';
 import { inventoryCommand } from './commands/inventory.js';
 import { statusCommand } from './commands/status.js';
 
 export const handspike = new Application('handspike', {
-  description: 'Read inventory and Node status on the Hub machine.',
+  description: 'Inspect Nodes and review recipe changes on the Hub machine.',
   plugins: [help(), version(), mcp({ authorize: () => false })],
   version: Package.version,
 })
   .command(statusCommand)
-  .command(inventoryCommand);
+  .command(inventoryCommand)
+  .command(planCommand)
+  .command(applyCommand)
+  .command(historyCommand);

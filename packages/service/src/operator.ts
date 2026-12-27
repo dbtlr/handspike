@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { plans, history, attempt, changeTimeout } from '@handspike/api/changes.js';
 import { credential, endpoint, statusRows } from '@handspike/api/connection.js';
 import { inventoryAnswer } from '@handspike/api/inventory.js';
 import { EX_UNAVAILABLE, FatalError } from '@loomcli/core';
@@ -44,13 +45,20 @@ async function operatorRequest(state: string, route: string, post: boolean, time
         'Node already paired. Use its existing file or choose a different name.',
       );
     }
+    if (response.status === 422 && route.startsWith('/apply/')) {
+      throw new ConnectionError(
+        'Check history for this plan. Use a fresh plan if it was consumed or replaced.',
+      );
+    }
     if (response.status === 422 || response.status === 400) {
       throw new ConnectionError(
         'Check the Hub --fleet directory, fleet.json, recipe and inventory store.',
       );
     }
     if (response.status === 429) {
-      throw new ConnectionError('Another refresh is running. Try again after it finishes.');
+      throw new ConnectionError(
+        'Another refresh or change is running. Try again after it finishes.',
+      );
     }
     if (!response.ok) {
       throw new ConnectionError(
@@ -69,4 +77,39 @@ async function operatorRequest(state: string, route: string, post: boolean, time
 export async function readStatus(state: string) {
   const response = await request(state);
   return statusRows.parse(await response.json());
+}
+
+export async function planChanges(state: string, recipe: string, node?: string, handBack = false) {
+  const params = new URLSearchParams();
+  if (node) {
+    params.set('node', node);
+  }
+  if (handBack) {
+    params.set('handBack', 'true');
+  }
+  const response = await operatorRequest(
+    state,
+    `/plan/${recipe}?${params.toString()}`,
+    true,
+    90000,
+  );
+  return plans.parse(await response.json());
+}
+export async function applyPlan(state: string, recipe: string, id: string) {
+  const response = await operatorRequest(
+    state,
+    `/apply/${recipe}?plan=${encodeURIComponent(id)}`,
+    true,
+    changeTimeout + 30000,
+  );
+  return attempt.parse(await response.json());
+}
+export async function readHistory(state: string, recipe: string, node?: string) {
+  const response = await operatorRequest(
+    state,
+    `/history/${recipe}${node ? `?node=${encodeURIComponent(node)}` : ''}`,
+    false,
+    5000,
+  );
+  return history.parse(await response.json());
 }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { changeRequest, changeReply } from './changes.js';
 import { nodeName } from './connection.js';
 
 export const accountName = z
@@ -8,6 +9,8 @@ export const accountName = z
   .refine((value) => value.toLowerCase() !== 'root');
 export const platform = z.enum(['darwin', 'linux']);
 export const authority = z.strictObject({ account: accountName, os: platform });
+export const permission = authority.extend({ allowApply: z.boolean().optional() });
+export type Permission = z.infer<typeof permission>;
 export type Authority = z.infer<typeof authority>;
 
 const field = z.string().min(1);
@@ -50,6 +53,7 @@ export const inventoryLimit = 2 * 1024 * 1024;
 export const readTimeout = 60000;
 export const command = z.strictObject({
   authority,
+  change: changeRequest.optional(),
   code: field,
   groups,
   id: z.uuid(),
@@ -58,7 +62,7 @@ export const command = z.strictObject({
 export type InventoryCommand = z.infer<typeof command>;
 export const reply = z.strictObject({
   id: z.uuid(),
-  result: observation.nullable(),
+  result: z.union([observation, changeReply]).nullable(),
   revision: field,
 });
 export const reading = observation.safeExtend({ receivedAt: z.iso.datetime(), revision: field });

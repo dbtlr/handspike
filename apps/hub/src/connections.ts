@@ -1,14 +1,21 @@
+import { changeTimeout } from '@handspike/api/changes.js';
+import type { ChangeReply } from '@handspike/api/changes.js';
 import { silenceMs } from '@handspike/api/connection.js';
 import type { StatusRows } from '@handspike/api/connection.js';
-import { authority, reply, inventoryLimit, readTimeout } from '@handspike/api/inventory.js';
-import type { Authority, InventoryCommand, Observation } from '@handspike/api/inventory.js';
+import { permission, reply, inventoryLimit, readTimeout } from '@handspike/api/inventory.js';
+import type {
+  Permission,
+  Authority,
+  InventoryCommand,
+  Observation,
+} from '@handspike/api/inventory.js';
 
 import type { openState } from './state.js';
 
-type Answer = Observation | 'failed' | 'refused';
+type Answer = Observation | ChangeReply | 'failed' | 'refused';
 type Pending = { id: string; revision: string; finish: (result: Answer) => void };
 type Session = {
-  permit?: Authority;
+  permit?: Permission;
   pending?: Pending | undefined;
   node: string;
   reported: boolean;
@@ -20,6 +27,7 @@ export function connections(
   state: Awaited<ReturnType<typeof openState>>,
   warn: (message: string) => void,
 ) {
+  let closed = false;
   const sockets = new Map<string, Socket>();
   function drop(socket: Socket) {
     socket.data.pending?.finish('failed');
@@ -50,7 +58,7 @@ export function connections(
         try {
           const body: unknown = JSON.parse(data);
           if (!socket.data.reported) {
-            socket.data.permit = authority.parse(body);
+            socket.data.permit = permission.parse(body);
             return;
           }
           const pending = socket.data.pending;
@@ -101,7 +109,20 @@ export function connections(
       };
     });
   }
+  function canApply(node: string, owner: Authority) {
+    const session = sockets.get(node)?.data;
+    return (
+      session?.reported === true &&
+      session.permit?.account === owner.account &&
+      session.permit.os === owner.os &&
+      session.permit.allowApply === true
+    );
+  }
   return {
+    canApply,
+    get closed() {
+      return closed;
+    },
     async read(node: string, task: InventoryCommand): Promise<Answer> {
       const socket = sockets.get(node);
       if (!socket?.data.reported || socket.data.pending) {
@@ -109,6 +130,9 @@ export function connections(
       }
       const { permit } = socket.data;
       if (!permit || task.authority.os !== permit.os || task.authority.account !== permit.account) {
+        return 'refused';
+      }
+      if (task.change?.reviewed && !canApply(node, task.authority)) {
         return 'refused';
       }
       const frame = JSON.stringify(task);
@@ -123,7 +147,10 @@ export function connections(
         }
         answer.resolve(result);
       }
-      const timeout = setTimeout(() => finish('failed'), readTimeout);
+      const timeout = setTimeout(
+        () => finish('failed'),
+        task.change?.reviewed ? changeTimeout : readTimeout,
+      );
       socket.data.pending = { finish, id: task.id, revision: task.revision };
       if (socket.send(frame) === 0) {
         finish('failed');
@@ -132,6 +159,7 @@ export function connections(
     },
     status,
     stop() {
+      closed = true;
       for (const socket of sockets.values()) {
         drop(socket);
         socket.terminate();

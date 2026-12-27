@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { nodeName } from '@handspike/api/connection.js';
 import { authority, inventoryLimit, platform } from '@handspike/api/inventory.js';
-import type { Authority, Groups } from '@handspike/api/inventory.js';
+import type { Groups } from '@handspike/api/inventory.js';
 import type { Host } from '@loomcli/core';
 import { z } from 'zod';
 
@@ -22,9 +22,8 @@ const workspace = z.strictObject({
   recipes: z.record(nodeName, recipe),
 });
 export type Workspace = { fleet: string; host: Pick<Host, 'program' | 'spawn'> };
-export type Target = { node: string; authority: Authority; groups: Groups };
 
-export function select(raw: unknown, name: string): Target[] {
+export function select(raw: unknown, name: string, previous: ReadonlySet<string> = new Set()) {
   const { nodes, recipes } = workspace.parse(raw);
   const selected = Object.hasOwn(recipes, name) ? recipes[name] : undefined;
   if (!selected) {
@@ -49,22 +48,31 @@ export function select(raw: unknown, name: string): Target[] {
         rule.tagsAny?.some((t) => tags.includes(t))
       );
     }
-    if (!matches(selected.on)) {
+    const withdrawal = !matches(selected.on);
+    if (withdrawal && !previous.has(node)) {
       return [];
     }
-    const groups = Object.fromEntries(
-      Object.entries(selected.groups)
-        .filter(([, value]) => matches(value.on))
-        .map(([id, value]) => [id, value.input]),
-    );
-    return [{ authority: { account, os }, groups, node }];
+    const groups: Groups = Object.create(null);
+    const otherGroups: Groups = Object.create(null);
+    for (const [key, value] of Object.entries(selected.groups)) {
+      if (!withdrawal && matches(value.on)) {
+        groups[key] = value.input;
+      } else {
+        otherGroups[key] = value.input;
+      }
+    }
+    return [{ authority: { account, os }, groups, node, otherGroups, withdrawal }];
   });
 }
 
 // The compiler sees source, never operator credentials or the Hub's environment.
-export async function resolveFleet({ fleet, host }: Workspace, name: string) {
+export async function resolveFleet(
+  { fleet, host }: Workspace,
+  name: string,
+  previous?: ReadonlySet<string>,
+) {
   const raw = await readFile(join(fleet, 'fleet.json'), 'utf8');
-  const targets = select(JSON.parse(raw), nodeName.parse(name));
+  const targets = select(JSON.parse(raw), nodeName.parse(name), previous);
   const child = host.spawn(
     host.program[0]!,
     [
@@ -98,13 +106,16 @@ export async function resolveFleet({ fleet, host }: Workspace, name: string) {
   const bundle = createHash('sha256').update(code).digest('hex');
   return {
     code,
-    targets: targets.map((target) => ({
-      authority: target.authority,
-      groups: target.groups,
-      node: target.node,
+    targets: targets.map(({ authority: local, groups, node, otherGroups, withdrawal }) => ({
+      authority: local,
+      groups,
+      node,
+      otherGroups,
+      // Inventory identity includes only the original effective inputs.
       revision: createHash('sha256')
-        .update(JSON.stringify([bundle, target]))
+        .update(JSON.stringify([bundle, { authority: local, groups, node }]))
         .digest('hex'),
+      withdrawal,
     })),
   };
 }

@@ -1,6 +1,7 @@
 import { defineInventory } from '@handspike/api/recipe.js';
 import { z } from 'zod';
 
+import { brewChanges } from './manage.js';
 import { readBrew } from './native.js';
 
 const names = z.array(z.string().min(1));
@@ -34,3 +35,5 @@ export default defineInventory({
     title: 'name',
   },
 });
+
+export const changes = brewChanges();

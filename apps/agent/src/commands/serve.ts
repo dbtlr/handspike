@@ -23,6 +23,11 @@ export const serveCommand = new Command('serve', {
     description: 'Use a pre-authorized noninteractive sudo switch for the inventory account.',
     type: 'boolean',
   })
+  .option('allow-apply', {
+    description: 'Allow reviewed changes under the inventory account.',
+    type: 'boolean',
+  })
+  .requires('allow-apply', 'inventory-as')
   .requires('inventory-sudo', 'inventory-as')
   .action(async ({ host, options, signal, out }) => {
     const path = resolve(host.cwd, options.pairing);
@@ -33,7 +38,12 @@ export const serveCommand = new Command('serve', {
       }
       const pair = pairing.parse(JSON.parse(readFileSync(path, 'utf8')));
       const reader = options['inventory-as']
-        ? inventoryRunner(host, options['inventory-as'], options['inventory-sudo'])
+        ? inventoryRunner(
+            host,
+            options['inventory-as'],
+            options['inventory-sudo'],
+            options['allow-apply'],
+          )
         : undefined;
       connectAgent(
         pair,

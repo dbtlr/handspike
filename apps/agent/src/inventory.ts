@@ -1,11 +1,11 @@
+import { changeTimeout, changeReply } from '@handspike/api/changes.js';
 import {
-  authority,
+  permission,
   command,
   inventoryLimit,
   observation,
   readTimeout,
 } from '@handspike/api/inventory.js';
-import type { Observation } from '@handspike/api/inventory.js';
 import type { Host } from '@loomcli/core';
 
 // The child checks its real identity before loading the trusted module. Keep the
@@ -19,8 +19,10 @@ process.env.HOME = user.homedir
 if (!process.geteuid() || !name.success || name.stdout.toString().trim() !== task.authority.account || process.platform !== task.authority.os)
   throw new Error('Wrong execution identity')
 const url = 'data:text/javascript;base64,' + Buffer.from(task.code).toString('base64')
-const read = (await import(url)).default
-const result = await read(task.groups)
+const recipe = await import(url)
+const result = task.change
+  ? (recipe.changes ? await recipe.changes(task.groups,task.change) : {kind:'blocked',reason:'This recipe has no changes export.'})
+  : await recipe.default(task.groups)
 await Bun.write(Bun.stdout, JSON.stringify(result))
 // A timer from an abandoned lookup must not hold the completed reading open.
 process.exit(0)
@@ -30,14 +32,20 @@ export function inventoryRunner(
   host: Pick<Host, 'platform' | 'program' | 'spawn'>,
   account: string,
   sudo: boolean,
+  allowApply = false,
 ) {
-  const permit = authority.parse({ account, os: host.platform });
+  const permit = permission.parse({
+    account,
+    allowApply: allowApply || undefined,
+    os: host.platform,
+  });
   let active = false;
   async function run(raw: unknown, signal: AbortSignal) {
     const task = command.parse(raw);
-    async function invoke(): Promise<Observation | null> {
+    async function invoke() {
       if (
         active ||
+        (task.change?.reviewed && !allowApply) ||
         signal.aborted ||
         permit.os !== task.authority.os ||
         permit.account !== task.authority.account
@@ -64,7 +72,10 @@ export function inventoryRunner(
         : runtime;
       active = true;
       try {
-        const stop = AbortSignal.any([signal, AbortSignal.timeout(readTimeout - 1000)]);
+        const stop = AbortSignal.any([
+          signal,
+          AbortSignal.timeout((task.change?.reviewed ? changeTimeout : readTimeout) - 1000),
+        ]);
         const proc = host.spawn(program!, args, {
           cwd: '/',
           env: { BUN_BE_BUN: '1', PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
@@ -81,7 +92,7 @@ export function inventoryRunner(
         ) {
           return null;
         }
-        return observation.parse(JSON.parse(result.stdout.text));
+        return (task.change ? changeReply : observation).parse(JSON.parse(result.stdout.text));
       } catch {
         return null;
       } finally {
