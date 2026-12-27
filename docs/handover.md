@@ -44,10 +44,13 @@ A request can reach a Node that still has its old updater, for example because i
 Do this while the Node is connected, and finish every step before the next one. The old updater returns last.
 
 1. Run `handspike history --state ./hub --recipe homebrew --node node-a --owed`. Wait for that work to end, or [cancel](owed.md#cancel) it. **Do not skip this step.** Owed work follows `fleet.json` as it stands when the work runs, so an owed apply uninstalls the packages that you deselect in the next step.
-2. In `fleet.json`, stop selecting the recipe for the Node, for example by removing its tag. Keep the recipe and the Node's definition. Scheduled runs on that Node stop.
+2. In `fleet.json`, change the selection so that this recipe no longer selects the Node. Keep the recipe and the Node's definition.
+   - If only this recipe selects by a tag, remove that tag from the Node.
+   - If another recipe selects by the same tag, keep the tag and change this recipe's own `on`. Removing a shared tag also withdraws the Node from the other recipe. An apply that the other recipe still owes then uninstalls its packages.
+   - Scheduled runs of this recipe stop on the Node when the recipe's own `on` no longer matches it. A recipe without `on` selects every Node, so removing a tag that only its groups use does not stop them.
 3. Run `handspike plan --state ./hub --recipe homebrew --node node-a --hand-back`. Every step shows `hand-back`. **Do not apply a plan without `--hand-back` here.** It would uninstall the packages that lost their selection.
-4. Apply the plan by its ID. The packages stay installed, and Handspike no longer manages them.
-5. Restart the Agent without `--allow-apply` and `--allow-scheduled`.
+4. Apply the plan by its ID. Continue only when the outcome is `verified`. The packages stay installed, and Handspike no longer manages them. If the outcome is `owed`, leave the Agent's permissions as they are. Wait until the Node returns and `handspike history` shows this apply as `verified`. An Agent that restarts without the permissions refuses the owed handback, and Handspike still manages the packages.
+5. Restart the Agent without `--allow-apply` and `--allow-scheduled`. This stops changes by every recipe on the Node.
 6. Restore the old updater. A scheduler that catches up on missed times can start it at once.
 7. Compare the Node with the state that you saved.
 
