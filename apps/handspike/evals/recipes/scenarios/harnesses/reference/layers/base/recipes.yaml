@@ -1,8 +1,0 @@
-recipes:
-  claude-code:
-    packages:
-      claude: { manager: mise, name: claude, version: latest }
-    expose:
-      program: { value: claude, requires: [claude] }
-use:
-  claude: { recipe: claude-code }

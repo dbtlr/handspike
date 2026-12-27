@@ -19,18 +19,18 @@ Loom's lint rules, such as `host-bypass`, come from `@loomcli/eslint-plugin`, a 
 
 The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does.
 
-CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node.js from `mise.toml`, so a version bump there reaches CI too. No branch rule requires the check yet, because GitHub's free plan has no branch rules for a private repository. Merge a pull request only when `verify` passes.
+CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node.js from `mise.toml`, so a version bump there reaches CI too. Merge a pull request only when `verify` passes.
 
 ## Layout
 
 - `apps/`: the programs. `apps/handspike` is the CLI, the command-line tool handspike starts from. `apps/hub` is the Hub and `apps/agent` is the Agent.
-- `packages/`: shared code. `engine` composes the Fleet configuration, plans changes, and provides capture, formulas, executors and drift checks. Import its modules by path, such as `@handspike/engine/fleet/repo.js`. `api` defines the shared wire formats, checks, Hub client and descriptions of plans and runs. `service` provides shared service infrastructure, including state, durable writes, TLS and the Agent connection. `testing` provides shared test helpers. `test-rig` runs the disposable virtual machines.
+- `packages/`: `api` defines pairing and status data, `service` provides shared connection and state infrastructure, `testing` holds test helpers, and `test-rig` runs disposable virtual machines.
 - `vite.config.ts`: Vite+ settings for the formatter, the linter, and the staged-file check. Lint and format rules live only here; add a package-specific rule as an override. The `vite.config.ts` of a package holds only its test settings.
 - `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it, and the root `tsconfig.json` extends it for the TypeScript outside `apps/` and `packages/`.
 - `.vite-hooks/`: git hooks. `bun install` points git at them.
 - `.agents/skills/` and `.claude/skills/`: skills for agents working in the repository.
 
-An app imports another app's modules only in a test, and only where the test proves the two programs fit together: `apps/agent`'s round trips with the Hub, pairing among them, and `apps/handspike`'s requests to the Hub and the Hub's check of the recipe skill's examples import the Hub's modules, so `@handspike/hub` is a development dependency of both. The test rig's connection and pairing proofs do the same, to read the Hub's real database and store. The rig also imports the CLI's recipe example reader so the workspace proof runs the Bash that the installed skill teaches. Code the programs share at run time goes in `packages/`.
+An app imports another app only in tests that prove the programs work together. Code shared at run time belongs in `packages/`.
 
 A package is a directory under `apps/` or `packages/` with a `package.json`. Give it:
 
@@ -45,9 +45,7 @@ Tests sit beside their module as `<module>.test.ts` and import from `vite-plus/t
 
 A test keeps its files in a folder from `makeScratchDirectory(prefix)` of `@handspike/testing/scratch.js`, called in the test or a `beforeEach`, and not in a concurrent test. The folder sits under `.scratch/tests/` at the root of the checkout, which git ignores, and is removed when the test finishes, after its `afterEach` hooks run. A run stopped part way leaves its folders there, and `rm -r .scratch/tests` removes them all. A lint rule refuses `tmpdir` from `node:os` in a test, because nothing removes a folder left in the system temporary folder and no one can tell whose it is. A scratch folder is inside the handspike repository, so a test whose fixture must not find a git repository above it sets `GIT_CEILING_DIRECTORIES` to the `scratchRoot` that the module exports.
 
-Test the executor, formulas, and lane adapters in a real scratch folder. Script the results of programs they run, never the filesystem. Do not substitute an in-memory filesystem. When a test relies on how a native tool behaves, check that behavior against the real tool.
-
-A change that adds a field or a kind of declaration to the recipe format also extends the recipe eval grader and the `handspike-recipes` skill, and reruns the evals the change touches. `apps/handspike/evals/recipes/README.md` says how.
+Use real scratch directories for state. Exercise the connection on loopback with disposable credentials. Keep all machine changes inside the disposable rig.
 
 ## Rules
 

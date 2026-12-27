@@ -1,2 +1,0 @@
-- Mark scripts and package changes with `changesNetwork: true` to require a reviewed plan digest and fresh connection checks before later work starts.
-- Recover a held Node with `handspike-hub node verify-network` and explicit approval of a new plan. Installed jobs keep running while automatic upgrades wait.

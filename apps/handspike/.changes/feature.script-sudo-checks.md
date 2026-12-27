@@ -1,1 +1,0 @@
-- Declare exact commands and arguments under `passwordlessSudo` in `scripts.yaml`. Plans show which steps lack a confirmed rule, and the Agent verifies local policy again at apply. Pairing and permission checks leave sudo rules unchanged.

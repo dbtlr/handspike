@@ -1,3 +1,0 @@
-git-config:
-  entries:
-    prune: { key: fetch.prune, value: 'true' }

@@ -1,32 +1,39 @@
+import { once } from 'node:events';
+import { resolve } from 'node:path';
+
 import { Command } from '@loomcli/core';
 
-import { defaultListen, serveHub, servingNameSchema } from '../actions/serve.js';
-import { buildsOption } from './builds-option.js';
-import { databaseOption } from './database-option.js';
-import { fleetOption } from './fleet-option.js';
-import { updateBoundOptions } from './update-options.js';
+import { startHub } from '../hub.js';
 
 export const serveCommand = new Command('serve', {
-  description:
-    "Run the Hub service: its HTTP API over its database, served only over TLS with a certificate the Hub's trust anchor signed, and the work of node apply, node update, node inventory --refresh, and procedure run, which those commands hand it on a Unix socket in the serve folder beside the database. One Hub serves a database: a second serve on it fails.",
+  description: 'Start the Hub in the foreground.',
 })
+  .option('state', { description: 'Private Hub directory.', required: true, type: 'string' })
   .option('listen', {
-    default: defaultListen,
-    description: 'The address to listen on, as host:port.',
-    env: 'HANDSPIKE_HUB_LISTEN',
+    default: '127.0.0.1:7420',
+    description: 'Concrete host:port used by the Hub and its Nodes.',
     type: 'string',
   })
-  .option('name', {
-    description:
-      'A DNS name or an IP address callers reach the Hub at, which its serving certificate names. Give it once for each. Defaults to the listen host, unless that is a wildcard address. The environment variable takes a comma-separated list.',
-    env: 'HANDSPIKE_HUB_NAMES',
-    envDelimiter: ',',
-    multiple: true,
-    type: 'string',
-    validate: servingNameSchema,
-  })
-  .options(fleetOption)
-  .options(databaseOption)
-  .options(buildsOption)
-  .options(updateBoundOptions)
-  .action(serveHub);
+  .action(async ({ options, host, signal, out }) => {
+    const server = await startHub(
+      resolve(host.cwd, options.state),
+      options.listen,
+      async (args, input) => {
+        const result = await host.spawn('openssl', args, { input }).exited;
+        return result.kind === 'exited'
+          ? { code: result.code, stderr: result.stderr.text, stdout: result.stdout.text }
+          : { code: undefined, stderr: '', stdout: '' };
+      },
+      (message) => {
+        void out.warn(message);
+      },
+    );
+    try {
+      await out.info(`Hub listening at ${server.origin}`);
+      if (!signal.aborted) {
+        await once(signal, 'abort');
+      }
+    } finally {
+      await server.stop();
+    }
+  });

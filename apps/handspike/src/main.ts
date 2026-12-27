@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { handspike } from './application.js';
 
 await handspike.run();

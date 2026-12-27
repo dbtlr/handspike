@@ -1,38 +1,34 @@
+import { once } from 'node:events';
+import { lstatSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+import { pairing } from '@handspike/api/connection.js';
+import { ConnectionError } from '@handspike/service/operator.js';
 import { Command } from '@loomcli/core';
-import { z } from 'zod';
 
-import { serveAgent } from '../actions/serve.js';
-import { defaultCheckInSeconds, defaultListen } from '../serve-rules.js';
-
-// A whole number of seconds from 1, written in plain digits.
-const secondsSchema = z
-  .string()
-  .regex(/^[1-9]\d*$/u, 'Give a whole number of seconds from 1.')
-  .transform(Number)
-  .refine(Number.isSafeInteger, 'Give a whole number of seconds from 1.');
+import { connectAgent } from '../connection.js';
 
 export const serveCommand = new Command('serve', {
-  description:
-    'Run the Agent service on this Node: its connection to the Hub, which carries every call of the Hub, its health listener on the loopback address, and its local state-shift log.',
+  description: 'Send heartbeats to the Hub until stopped.',
 })
-  .option('listen', {
-    default: defaultListen,
-    description:
-      'The address to listen on, as host:port. It must be a loopback address, such as 127.0.0.1:7421 or [::1]:7421: the listener serves only health, to this Node.',
-    env: 'HANDSPIKE_AGENT_LISTEN',
-    type: 'string',
-  })
-  .option('check-in-interval', {
-    default: String(defaultCheckInSeconds),
-    description:
-      'Seconds between check-ins, when the Agent captures this Node and reports it to the Hub, until the Node’s file in the Fleet configuration sets an interval, which the Hub names and the Agent keeps in place of this one. Each wait varies by up to a tenth.',
-    type: 'string',
-    validate: secondsSchema,
-  })
-  .option('state', {
-    description:
-      'The folder for the Agent state. Defaults to handspike-agent/state under $XDG_STATE_HOME, or under $HOME/.local/state.',
-    env: 'HANDSPIKE_AGENT_STATE',
-    type: 'string',
-  })
-  .action(serveAgent);
+  .option('pairing', { description: 'Private Node pairing file.', required: true, type: 'string' })
+  .action(async ({ host, options, signal, out }) => {
+    const path = resolve(host.cwd, options.pairing);
+    try {
+      const info = lstatSync(path);
+      if (!info.isFile() || info.mode & 0o077) {
+        throw new Error('Invalid file mode');
+      }
+      const pair = pairing.parse(JSON.parse(readFileSync(path, 'utf8')));
+      connectAgent(pair, signal, (message) => {
+        void out.warn(message);
+      });
+    } catch {
+      throw new ConnectionError(
+        'Check --pairing. Supply a valid, private pairing file (mode 0600).',
+      );
+    }
+    if (!signal.aborted) {
+      await once(signal, 'abort');
+    }
+  });

@@ -1,3 +1,0 @@
-items:
-  - { manager: brew, name: jq }
-  - { manager: brew, name: python@3.13, version: latest }

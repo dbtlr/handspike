@@ -1,1 +1,0 @@
-- Schedule recurring commands on macOS and Debian with `jobs.yaml` and inspect their results on the Hub. Review privileged schedules with `--approve-jobs` and apply the previewed digest.

@@ -3,24 +3,20 @@
   "version": "0.0.0",
   "private": true,
   "bin": {
-    "handspike": "dist/main.js"
+    "handspike": "dist/handspike"
   },
   "type": "module",
   "scripts": {
-    "build": "loom build --target node && loom build --out dist/handspike",
+    "build": "loom build --out dist/handspike",
     "test": "bun --bun vp test"
   },
   "dependencies": {
     "@handspike/api": "workspace:*",
-    "@handspike/engine": "workspace:*",
     "@handspike/service": "workspace:*",
     "@loomcli/core": "0.22.0",
-    "@loomcli/plugins": "0.22.0",
-    "@loomcli/prompts": "0.22.0",
-    "@loomcli/validators": "0.22.0"
+    "@loomcli/plugins": "0.22.0"
   },
   "devDependencies": {
-    "@handspike/hub": "workspace:*",
     "@handspike/testing": "workspace:*",
     "@loomcli/loom": "0.22.0",
     "@loomcli/testing": "0.22.0",

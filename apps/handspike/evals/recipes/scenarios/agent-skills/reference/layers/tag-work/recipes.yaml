@@ -1,4 +1,0 @@
-use:
-  triage:
-    recipe: shared-skill
-    with: { skill: triage, source: { ref: community.folder }, path: skills/triage }

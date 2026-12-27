@@ -1,4 +1,0 @@
-use:
-  feed-server:
-    recipe: feed-server
-    with: { version: '${feed.version}', port: '${feed.port}' }

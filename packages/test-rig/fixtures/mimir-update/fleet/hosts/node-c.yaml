@@ -1,4 +1,0 @@
-name: node-c
-os: debian
-checkInInterval: 10
-tags: [mimir-client]

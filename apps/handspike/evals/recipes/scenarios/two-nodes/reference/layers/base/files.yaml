@@ -1,2 +1,0 @@
-'~/.vimrc': { link: '~/.config/vim/vimrc' }
-'~/.old-profile': { state: absent }
