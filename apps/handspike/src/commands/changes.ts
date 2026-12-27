@@ -36,9 +36,11 @@ export const planCommand = new Command('plan', {
   })
   .requires('hand-back', 'node')
   .result<Plans>({ views: { json: json() } })
-  .action(async ({ host, options, out }) => {
+  .action(async ({ host, options, out, signal }) => {
     const dir = resolve(host.cwd, options.state);
-    await out.results(await planChanges(dir, options.recipe, options.node, options['hand-back']));
+    await out.results(
+      await planChanges(dir, options.recipe, options.node, options['hand-back'], signal),
+    );
   });
 
 export const applyCommand = new Command('apply', {
@@ -55,9 +57,9 @@ export const applyCommand = new Command('apply', {
     type: 'string',
   })
   .result<Attempt>({ views: { json: json() } })
-  .action(async ({ host, options, out }) => {
+  .action(async ({ host, options, out, signal }) => {
     await out.results(
-      await applyPlan(resolve(host.cwd, options.state), options.recipe, options.plan),
+      await applyPlan(resolve(host.cwd, options.state), options.recipe, options.plan, signal),
     );
   });
 
@@ -72,8 +74,8 @@ export const historyCommand = new Command('history', {
   .option('recipe', recipe)
   .option('node', node)
   .result<History>({ views: { json: json() } })
-  .action(async ({ host, options, out }) => {
+  .action(async ({ host, options, out, signal }) => {
     await out.results(
-      await readHistory(resolve(host.cwd, options.state), options.recipe, options.node),
+      await readHistory(resolve(host.cwd, options.state), options.recipe, options.node, signal),
     );
   });

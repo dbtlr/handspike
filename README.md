@@ -54,4 +54,8 @@ By default a task upgrades only packages that a reviewed plan already adopted or
 
 The example `fleet.json` also has two schedules. They start nothing on a Node until its Agent has both `--allow-apply` and `--allow-scheduled`. The Hub must be running at the scheduled time. A missed time is recorded in history and does not run later. Setting `"settings": { "vulnerabilityLookup": true }` on the recipe adds a vulnerability check, which sends the names, source addresses and versions of installed formulae to OSV.dev. See [recipe tasks](docs/tasks.md) for schedules, permissions and outcomes.
 
+## Approve a device for login
+
+List your devices' public keys and each Node's login accounts in `fleet.json`. Then preview and apply the change from the Hub machine, using an SSH login you already have. See [device access](docs/access.md) for the declaration, the sudo password and what happens when a login breaks.
+
 See the [principles](docs/principles.md), [architecture](docs/architecture.md), [glossary](docs/glossary.md) and [test rig](packages/test-rig/README.md).

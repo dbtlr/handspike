@@ -18,17 +18,23 @@ export class ConnectionError extends FatalError {
 
 export const operatorFile = endpoint.extend({ operator: credential });
 
-export function request(state: string, node?: string) {
+export function request(state: string, node?: string, cancelled?: AbortSignal) {
   return operatorRequest(
     state,
     node === undefined ? '/status' : `/pair/${node}`,
     node !== undefined,
     5000,
+    cancelled,
   );
 }
 
-export async function readInventory(state: string, recipe: string, refresh: boolean) {
-  const response = await operatorRequest(state, `/inventory/${recipe}`, refresh, 90000);
+export async function readInventory(
+  state: string,
+  recipe: string,
+  refresh: boolean,
+  cancelled?: AbortSignal,
+) {
+  const response = await operatorRequest(state, `/inventory/${recipe}`, refresh, 90000, cancelled);
   return inventoryAnswer.parse(await response.json());
 }
 
@@ -37,6 +43,7 @@ async function operatorRequest(
   route: string,
   post: boolean,
   timeout: number | null,
+  cancelled?: AbortSignal,
   body?: string,
 ) {
   try {
@@ -48,7 +55,11 @@ async function operatorRequest(
       method: post ? 'POST' : 'GET',
       ...(body === undefined ? {} : { body }),
       // Bun drops a silent connection after five minutes unless told otherwise.
-      ...(timeout === null ? { timeout: false } : { signal: AbortSignal.timeout(timeout) }),
+      ...(timeout === null ? { timeout: false } : {}),
+      signal: AbortSignal.any([
+        ...(timeout === null ? [] : [AbortSignal.timeout(timeout)]),
+        ...(cancelled ? [cancelled] : []),
+      ]),
     });
     if (response.status === 409) {
       throw new ConnectionError(
@@ -82,6 +93,7 @@ async function operatorRequest(
     }
     return response;
   } catch (error) {
+    cancelled?.throwIfAborted();
     if (error instanceof ConnectionError) {
       throw error;
     }
@@ -89,12 +101,18 @@ async function operatorRequest(
   }
 }
 
-export async function readStatus(state: string) {
-  const response = await request(state);
+export async function readStatus(state: string, cancelled?: AbortSignal) {
+  const response = await request(state, undefined, cancelled);
   return statusRows.parse(await response.json());
 }
 
-export async function planChanges(state: string, recipe: string, node?: string, handBack = false) {
+export async function planChanges(
+  state: string,
+  recipe: string,
+  node?: string,
+  handBack = false,
+  cancelled?: AbortSignal,
+) {
   const params = new URLSearchParams();
   if (node) {
     params.set('node', node);
@@ -107,34 +125,52 @@ export async function planChanges(state: string, recipe: string, node?: string, 
     `/plan/${recipe}?${params.toString()}`,
     true,
     90000,
+    cancelled,
   );
   return plans.parse(await response.json());
 }
-export async function applyPlan(state: string, recipe: string, id: string) {
+export async function applyPlan(
+  state: string,
+  recipe: string,
+  id: string,
+  cancelled?: AbortSignal,
+) {
   const response = await operatorRequest(
     state,
     `/apply/${recipe}?plan=${encodeURIComponent(id)}`,
     true,
     changeTimeout + 30000,
+    cancelled,
   );
   return attempt.parse(await response.json());
 }
-export async function readHistory(state: string, recipe: string, node?: string) {
+export async function readHistory(
+  state: string,
+  recipe: string,
+  node?: string,
+  cancelled?: AbortSignal,
+) {
   const response = await operatorRequest(
     state,
     `/history/${recipe}${node ? `?node=${encodeURIComponent(node)}` : ''}`,
     false,
     5000,
+    cancelled,
   );
   return history.parse(await response.json());
 }
 /** Waits as long as the run takes. The Hub finishes it even if this caller goes away. */
-export async function runTask(state: string, recipe: string, call: RunRequest) {
+export async function runTask(
+  state: string,
+  recipe: string,
+  call: RunRequest,
+  cancelled?: AbortSignal,
+) {
   const body = JSON.stringify(call);
-  const response = await operatorRequest(state, `/run/${recipe}`, true, null, body);
+  const response = await operatorRequest(state, `/run/${recipe}`, true, null, cancelled, body);
   return runs.parse(await response.json());
 }
-export async function readFindings(state: string, recipe: string) {
-  const response = await operatorRequest(state, `/findings/${recipe}`, false, 5000);
+export async function readFindings(state: string, recipe: string, cancelled?: AbortSignal) {
+  const response = await operatorRequest(state, `/findings/${recipe}`, false, 5000, cancelled);
   return findings.parse(await response.json());
 }

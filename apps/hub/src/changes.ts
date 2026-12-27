@@ -1,13 +1,5 @@
 import { createHash } from 'node:crypto';
-import {
-  openSync,
-  closeSync,
-  fsyncSync,
-  existsSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { attempt, managed, preview as previewEntry } from '@handspike/api/changes.js';
@@ -15,6 +7,7 @@ import type { Attempt, Preview, StepResult } from '@handspike/api/changes.js';
 import { nodeName } from '@handspike/api/connection.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 import { authority, inventoryLimit } from '@handspike/api/inventory.js';
+import { savePrivate } from '@handspike/service/private-file.js';
 import { z } from 'zod';
 
 import type { connections } from './connections.js';
@@ -32,7 +25,8 @@ type Journal = z.infer<typeof journal>;
 const now = () => new Date().toISOString();
 
 export function openJournal(dir: string, name: string) {
-  const path = join(dir, `changes-${name}.json`);
+  const file = `changes-${name}.json`;
+  const path = join(dir, file);
   const data: Journal = existsSync(path)
     ? journal.parse(JSON.parse(readFileSync(path, 'utf8')))
     : { entries: [], owners: {} };
@@ -41,23 +35,9 @@ export function openJournal(dir: string, name: string) {
     if (lifetime.closed) {
       throw new Error('Hub stopped');
     }
-    const tmp = `${path}.${crypto.randomUUID()}`;
     // A consumed ID must survive a crash before its command can reach the Node.
     const contents = JSON.stringify({ entries: data.entries, owners: Object.fromEntries(owners) });
-    const file = openSync(tmp, 'wx', 0o600);
-    try {
-      writeFileSync(file, contents);
-      fsyncSync(file);
-    } finally {
-      closeSync(file);
-    }
-    renameSync(tmp, path);
-    const directory = openSync(dir, 'r');
-    try {
-      fsyncSync(directory);
-    } finally {
-      closeSync(directory);
-    }
+    savePrivate(dir, file, contents);
   }
   return { entries: data.entries, owners, save };
 }

@@ -50,6 +50,7 @@
         "zod": "^4.6.7",
       },
       "devDependencies": {
+        "@handspike/test-rig": "workspace:*",
         "@handspike/testing": "workspace:*",
         "@loomcli/loom": "0.22.0",
         "@loomcli/testing": "0.22.0",

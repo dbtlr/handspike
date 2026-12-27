@@ -49,9 +49,11 @@ const zone = z.string().refine((name) => {
     return false;
   }
 });
-const machine = authority.extend({ tags: z.array(tag) });
+// The access commands own `ssh` and `devices`, and report mistakes in them.
+const machine = authority.extend({ ssh: z.unknown().optional(), tags: z.array(tag) });
 const workspace = z
   .strictObject({
+    devices: z.unknown().optional(),
     nodes: z.record(nodeName, machine),
     recipes: z.record(nodeName, recipe),
     timeZone: zone.optional(),

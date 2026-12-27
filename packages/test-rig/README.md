@@ -117,4 +117,10 @@ Leave `HANDSPIKE_RIG` unset for `bun run verify`. Only run the real integration 
 HANDSPIKE_RIG=1 bun --bun vp test --run src/rig.integration.test.ts
 ```
 
+The device access test starts its own rig too, and proves `handspike access` against real SSH and sudo. Run it from `apps/handspike`, also on an idle rig host:
+
+```sh
+HANDSPIKE_RIG=1 bun --bun vp test --run src/access/access.rig.test.ts
+```
+
 CI leaves `HANDSPIKE_RIG` unset because it runs on Linux without Tart.

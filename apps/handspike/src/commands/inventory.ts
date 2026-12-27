@@ -25,8 +25,13 @@ export const inventoryCommand = new Command('inventory', {
     type: 'boolean',
   })
   .result<InventoryAnswer>({ views: { json: json() } })
-  .action(async ({ host, options, out }) => {
+  .action(async ({ host, options, out, signal }) => {
     await out.results(
-      await readInventory(resolve(host.cwd, options.state), options.recipe, options.refresh),
+      await readInventory(
+        resolve(host.cwd, options.state),
+        options.recipe,
+        options.refresh,
+        signal,
+      ),
     );
   });

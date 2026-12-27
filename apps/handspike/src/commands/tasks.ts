@@ -42,15 +42,15 @@ export const runCommand = new Command('run', {
   .option('node', { description: 'Run on one Node only.', type: 'string', validate: nodeName })
   .option('preview', { description: 'Show what would run, without changes.', type: 'boolean' })
   .result<Runs>({ views: { json: json() } })
-  .action(async ({ host, options, out }) => {
+  .action(async ({ host, options, out, signal }) => {
     const input = z.json().parse(JSON.parse(options.input));
     await out.results(
-      await runTask(resolve(host.cwd, options.state), options.recipe, {
-        input,
-        node: options.node,
-        preview: options.preview,
-        task: options.task,
-      }),
+      await runTask(
+        resolve(host.cwd, options.state),
+        options.recipe,
+        { input, node: options.node, preview: options.preview, task: options.task },
+        signal,
+      ),
     );
   });
 
@@ -63,6 +63,6 @@ export const findingsCommand = new Command('findings', {
   .option('state', state)
   .option('recipe', recipe)
   .result<Findings>({ views: { json: json() } })
-  .action(async ({ host, options, out }) => {
-    await out.results(await readFindings(resolve(host.cwd, options.state), options.recipe));
+  .action(async ({ host, options, out, signal }) => {
+    await out.results(await readFindings(resolve(host.cwd, options.state), options.recipe, signal));
   });
