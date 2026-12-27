@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { pairing } from '@handspike/api/connection.js';
@@ -197,4 +197,79 @@ test('a run whose last result arrives late ends with it, without another plan', 
   w.go();
   await expect.poll(async () => (await runs(w))[0]?.outcome, { timeout: 4000 }).toBe('verified');
   expect(w.log()).toEqual(['plan false', 'go a {}']);
+});
+
+test('a schedule removed while its task plans, or between its actions, sends nothing more', async () => {
+  const w = await taskSetup();
+  const files = { hold: join(w.dir, 'hold'), planning: join(w.dir, 'planning') };
+  const hold = `if (existsSync(${JSON.stringify(files.hold)})) {
+    appendFileSync(${JSON.stringify(files.planning)}, 'x')
+    while (existsSync(${JSON.stringify(files.hold)})) await Bun.sleep(20)
+  }
+  log('plan '`;
+  writeFileSync(w.source, readFileSync(w.source, 'utf8').replace("log('plan '", hold));
+  w.schedule(often());
+  await w.checkAt('2027-01-10T12:05:00Z');
+  await w.connect(true, true, true);
+  writeFileSync(files.hold, '');
+  await w.checkAt('2027-01-10T12:30:01Z');
+  await expect.poll(() => existsSync(files.planning)).toBe(true);
+  w.schedule({});
+  rmSync(files.hold);
+  await w.settled(1);
+  expect(w.log()).toEqual(['plan sfalse']);
+  w.schedule(often());
+  await w.checkAt('2027-01-10T12:31:00Z');
+  w.script('a wait', 'b verified');
+  await w.checkAt('2027-01-10T13:00:01Z');
+  await expect.poll(() => w.log().at(-1)).toBe('go a {}');
+  w.schedule({});
+  w.go();
+  await w.settled(2);
+  expect(w.log().at(-1)).toBe('go a {}');
+  expect((await runs(w)).map((r) => r.outcome)).toEqual(['skipped', 'cancelled']);
+});
+
+test('a false time that is withdrawn never replaces the run a Node is rightly owed', async () => {
+  const w = await taskSetup();
+  w.schedule(often());
+  await w.checkAt('2027-01-10T12:05:00Z');
+  await w.checkAt('2027-01-10T12:30:01Z');
+  await expect.poll(async () => (await runs(w)).length).toBe(1);
+  await w.idle();
+  // The Hub's one clock is right again as soon as the run for the false time is on disk.
+  const file = join(w.state, 'runs-sample.jsonl');
+  let ahead = Date.parse('2027-01-10T13:00:01Z');
+  Object.defineProperty(w.clock, 'time', {
+    get() {
+      if (readFileSync(file, 'utf8').includes('"due":"2027-01-10T13:00')) {
+        ahead = Date.parse('2027-01-10T12:31:00Z');
+      }
+      return ahead;
+    },
+    set() {},
+  });
+  await w.checkAt('2027-01-10T13:00:01Z');
+  await expect.poll(async () => (await runs(w)).length).toBe(2);
+  await w.idle();
+  await w.connect(true, true, true);
+  await w.settled(2);
+  expect((await runs(w)).map((r) => r.outcome)).toEqual(['verified', 'missed']);
+});
+
+test('work stays owed while the workspace misses its Node, and runs after the repair', async () => {
+  const w = await taskSetup();
+  await w.run();
+  const nodes = { ...w.config.nodes };
+  Object.assign(w.config, { nodes: {} });
+  w.save();
+  await w.connect(true, true);
+  await w.sweep();
+  expect(await runs(w)).toMatchObject([
+    { outcome: 'owed', reason: expect.stringContaining('Node definition') },
+  ]);
+  Object.assign(w.config, { nodes });
+  w.save();
+  await w.sweep();
+  expect(await runs(w)).toMatchObject([{ outcome: 'verified' }]);
 });

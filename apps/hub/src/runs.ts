@@ -248,6 +248,34 @@ export async function collectRun(context: HubContext, place: Place): Promise<Pro
   return undefined;
 }
 
+function block(context: HubContext, place: Place, reason: string): Progress {
+  if (context.runs.findOwed(place.recipe, place.key)?.entry.reason !== reason) {
+    change(context, place, (row) => {
+      row.entry.reason = reason;
+    });
+  }
+  return 'blocked';
+}
+
+/** A schedule gives authority only while the workspace holds it. Returns why a run must stop. */
+async function checkSchedule(context: WorkContext, place: Place): Promise<Progress | undefined> {
+  const trigger = context.runs.findOwed(place.recipe, place.key)?.entry.trigger;
+  if (trigger?.kind !== 'schedule') {
+    return undefined;
+  }
+  const schedules = await readSchedules(context.workspace).catch(() => null);
+  if (!schedules) {
+    return block(context, place, reasons.broken);
+  }
+  const now = schedules.find((s) => s.recipe === place.recipe && s.name === trigger.name);
+  const { work } = context.runs.findOwed(place.recipe, place.key) ?? {};
+  if (work && now && definitionOf(now) === work.schedule) {
+    return undefined;
+  }
+  withdrawRun(context, place, 'skipped', 'The schedule changed before it finished.');
+  return 'ended';
+}
+
 type Turn = {
   command: ReturnType<typeof commandFor>;
   connection: object;
@@ -257,11 +285,14 @@ type Turn = {
 /** Send each action that is left, and save its result before the next one. */
 async function act(context: WorkContext, { command, connection, place, target }: Turn) {
   for (;;) {
-    const row = context.runs.findOwed(place.recipe, place.key);
-    if (!row) {
-      return 'ended';
+    const left = () => context.runs.findOwed(place.recipe, place.key)?.entry.steps.find(isLeft);
+    // An edit can land while the Node plans or acts. Each action needs its schedule's authority.
+    // eslint-disable-next-line no-await-in-loop
+    const halted = left() && (await checkSchedule(context, place));
+    if (halted) {
+      return halted;
     }
-    const step = row.entry.steps.find(isLeft);
+    const step = left();
     if (!step) {
       change(context, place, (draft) => close(draft, iso(context), outcomeOf(draft.entry.steps)));
       return 'ended';
@@ -295,31 +326,19 @@ export async function advanceRun(context: WorkContext, place: Place): Promise<Pr
     );
     return 'ended';
   };
-  const blocked = (reason: string): Progress => {
-    if (context.runs.findOwed(recipe, place.key)?.entry.reason !== reason) {
-      change(context, place, (row) => {
-        row.entry.reason = reason;
-      });
-    }
-    return 'blocked';
-  };
+  const blocked = (reason: string) => block(context, place, reason);
   const fleet = await resolveFleet(context.workspace, recipe).catch(() => null);
-  const schedules = await readSchedules(context.workspace).catch(() => null);
+  const halted = await checkSchedule(context, place);
+  if (halted) {
+    return halted;
+  }
   const row = context.runs.findOwed(recipe, place.key);
   if (!row) {
     return 'ended';
   }
-  const { entry, work } = row;
-  if (!fleet || !schedules) {
+  const { entry } = row;
+  if (!fleet) {
     return blocked(reasons.broken);
-  }
-  const { trigger } = entry;
-  if (trigger.kind === 'schedule') {
-    const now = schedules.find((s) => s.recipe === recipe && s.name === trigger.name);
-    if (!now || definitionOf(now) !== work.schedule) {
-      withdrawRun(context, place, 'skipped', 'The schedule changed before it finished.');
-      return 'ended';
-    }
   }
   if (!fleet.nodes.has(entry.node)) {
     return blocked(reasons.undefined);

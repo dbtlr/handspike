@@ -55,7 +55,7 @@ The same item never runs again after a second lost result. Its step ends as `unc
 
 After an interruption, steps that have a result stay in the entry and are not acted on again. The new plan replaces the others.
 
-An action ends with its Agent, whether the Agent is stopped or killed. A new plan therefore never runs beside an action whose result was lost.
+An action ends with its Agent, whether the Agent is stopped or killed, so a new plan does not run beside an action whose result was lost. After a kill this needs a recipe that awaits its work. Code that blocks the event loop can outlive the Agent for as long as it blocks.
 
 ## Withdraw owed work
 

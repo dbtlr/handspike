@@ -79,6 +79,8 @@ export function workQueue({
 
   /** Withdraw the runs that a later time of their schedule replaced or a wrong clock decided. */
   function tidyRecipe(recipe: string) {
+    const limit = now() + aheadBy;
+    const isAhead = (due: string) => Date.parse(due) > limit;
     const owed = runs.owed(recipe);
     // The last task first, so that none ends as skipped because an earlier one ended.
     for (const { entry, key, work } of owed.toReversed()) {
@@ -87,12 +89,15 @@ export function workQueue({
         continue;
       }
       const place = { key, recipe };
+      // A time that is itself withdrawn or false replaces nothing.
       const later = ({ entry: e, work: w }: (typeof owed)[number]) =>
         e.node === node &&
         e.trigger.kind === 'schedule' &&
         e.trigger.name === trigger.name &&
-        w.order > work.order;
-      if (Date.parse(trigger.due) > now() + aheadBy) {
+        w.order > work.order &&
+        !w.withdrawn &&
+        !isAhead(e.trigger.due);
+      if (isAhead(trigger.due)) {
         const reason = 'The Hub’s clock was ahead when this time came.';
         withdrawRun(context, place, 'missed', reason);
       } else if (owed.some(later)) {
