@@ -11,3 +11,6 @@
 - **Inventory task** — a named read that turns selected group inputs into typed public observations.
 - **Installation** — one configured use of a recipe on a Node, even when that Node is offline.
 - **Revision** — the identity of the recipe bundle and the inputs for one installation.
+- **Plan** — a dated preview of one installation's steps bound to a recipe revision and observed state.
+- **Adoption** — accepting management of an existing item without installing it again.
+- **Handback** — explicitly ending management while leaving an item in place.

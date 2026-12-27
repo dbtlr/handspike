@@ -21,3 +21,7 @@ Prove this with isolated state, loopback TLS and the operator interface. Exercis
 ## Read inventory over the paired connection
 
 The operator can request a [named inventory](inventory.md) from a trusted fleet workspace. Pairing authorizes heartbeats only. Each Agent must opt in locally and choose the execution account. The Agent announces local permission first. The Hub bundles without evaluating the recipe and sends the bundle and selected inputs, identified by their revision, only to a matching opted-in Node. The Agent runs that trusted code separately from its connection loop. Only a matching reply on the same connection contributes evidence. The Hub persists dated public results and retains the latest attempt and last complete reading across failures and restarts. A cached query runs no task.
+
+## Apply a reviewed change
+
+The [change interface](changes.md) extends the trusted recipe connection. The operator previews selected installations and authorizes a saved plan for one Node. A separate local opt-in permits apply under the chosen account. The Hub owns plan identity, delivery, durable attempt history and the last verified recipe state per item. A Node runs the recipe's planner and verifies each action. The recipe owns selection semantics, drift, native commands and the meaning of removal. Inventory remains observational. No work runs automatically on reconnect.
