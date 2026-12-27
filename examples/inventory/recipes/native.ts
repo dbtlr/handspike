@@ -6,9 +6,35 @@ type Group = {
   taps?: string[] | undefined;
 };
 export type Probe = { read: (args: string[], signal?: AbortSignal) => Promise<string | undefined> };
+/** Upgrades use other settings, and a report can matter even when Homebrew exits with an error. */
+export type Brew = Probe & {
+  report: (args: string[]) => Promise<string>;
+  upgrade: (args: string[]) => Promise<boolean>;
+};
 export type Kind = 'formula' | 'cask' | 'tap';
 
-export function findBrew(): Probe | null {
+const quietEnv = {
+  HOMEBREW_NO_ANALYTICS: '1',
+  HOMEBREW_NO_AUTOREMOVE: '1',
+  HOMEBREW_NO_AUTO_UPDATE: '1',
+  HOMEBREW_NO_ENV_HINTS: '1',
+  NONINTERACTIVE: '1',
+};
+const readEnv = {
+  ...quietEnv,
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1',
+  HOMEBREW_NO_INSTALL_CLEANUP: '1',
+  HOMEBREW_NO_INSTALL_UPGRADE: '1',
+};
+// Homebrew keeps dependents working and removes the old version of what it upgraded. The long
+// period keeps its cleanup of every other package from running.
+const upgradeEnv = {
+  ...quietEnv,
+  HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS: '36500',
+  HOMEBREW_NO_ASK: '1',
+};
+
+export function findBrew(): Brew | null {
   const mac = process.platform === 'darwin';
   const path = mac
     ? '/opt/homebrew/bin:/usr/local/bin'
@@ -17,41 +43,37 @@ export function findBrew(): Probe | null {
   if (!brew) {
     return null;
   }
+  async function invoke(args: string[], env: Record<string, string>, signal?: AbortSignal) {
+    const child = Bun.spawn([brew!, ...args], {
+      cwd: '/',
+      detached: Boolean(signal),
+      env: { ...Bun.env, ...env },
+      stderr: 'ignore',
+      stdout: 'pipe',
+    });
+    // Brew may leave a descendant holding stdout. End the whole optional lookup.
+    function stop() {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        /* Already exited. */
+      }
+    }
+    signal?.addEventListener('abort', stop, { once: true });
+    try {
+      const [text, exit] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      return { ok: exit === 0, text: text.trim() };
+    } finally {
+      signal?.removeEventListener('abort', stop);
+    }
+  }
   return {
     async read(args, signal) {
-      const child = Bun.spawn([brew, ...args], {
-        cwd: '/',
-        detached: Boolean(signal),
-        env: {
-          ...Bun.env,
-          HOMEBREW_NO_ANALYTICS: '1',
-          HOMEBREW_NO_AUTOREMOVE: '1',
-          HOMEBREW_NO_AUTO_UPDATE: '1',
-          HOMEBREW_NO_ENV_HINTS: '1',
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1',
-          HOMEBREW_NO_INSTALL_CLEANUP: '1',
-          HOMEBREW_NO_INSTALL_UPGRADE: '1',
-          NONINTERACTIVE: '1',
-        },
-        stderr: 'ignore',
-        stdout: 'pipe',
-      });
-      // Brew may leave a descendant holding stdout. End the whole optional lookup.
-      function stop() {
-        try {
-          process.kill(-child.pid, 'SIGKILL');
-        } catch {
-          /* Already exited. */
-        }
-      }
-      signal?.addEventListener('abort', stop, { once: true });
-      try {
-        const [text, exit] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-        return exit === 0 ? text.trim() : undefined;
-      } finally {
-        signal?.removeEventListener('abort', stop);
-      }
+      const { ok, text } = await invoke(args, readEnv, signal);
+      return ok ? text : undefined;
     },
+    report: async (args) => (await invoke(args, readEnv)).text,
+    upgrade: async (args) => (await invoke(args, upgradeEnv)).ok,
   };
 }
 
@@ -66,11 +88,17 @@ const artifact = z.object({ app: z.unknown().optional() });
 const caskDetails = z.object({
   artifacts: z.array(artifact),
   auto_updates: z.boolean().nullish(),
+  disabled: z.boolean().nullish(),
   outdated: z.boolean(),
   token: z.string(),
   version: z.string().nullish(),
 });
-const caskInfo = z.object({ casks: z.array(caskDetails) });
+const formulaDetails = z.object({
+  disabled: z.boolean().nullish(),
+  full_name: z.string(),
+  outdated: z.boolean(),
+});
+const details = z.object({ casks: z.array(caskDetails), formulae: z.array(formulaDetails) });
 function parse<T>(schema: z.ZodType<T>, text: string | undefined): T | undefined {
   if (!text) {
     return undefined;
@@ -82,7 +110,7 @@ function parse<T>(schema: z.ZodType<T>, text: string | undefined): T | undefined
   }
 }
 const lines = (text: string) => text.split(/\r?\n/u).filter(Boolean);
-const short = (name: string) => name.slice(name.lastIndexOf('/') + 1);
+export const short = (name: string) => name.slice(name.lastIndexOf('/') + 1);
 const now = () => new Date().toISOString();
 
 // Brew reports full names and installed versions in mutually exclusive modes.
@@ -135,7 +163,7 @@ function pinVersions(text: string | undefined) {
 }
 
 // Keep optional metadata within one budget, leaving time to publish installed rows.
-async function metadata(probe: Probe, ms: number, hasCasks: boolean) {
+async function metadata(probe: Probe, ms: number, hasPackages: boolean) {
   const controller = new AbortController();
   // Agent cancellation terminates this worker. Include the detached lookup groups.
   function terminate() {
@@ -169,10 +197,11 @@ async function metadata(probe: Probe, ms: number, hasCasks: boolean) {
     ]);
     const updates = parse(reports, raw);
     const checked = now();
-    // Greedy mode compares receipts. A self-updated app may already be at the offered version.
+    // An absent update proves nothing: Homebrew omits untrusted taps from the report. Greedy
+    // mode also compares cask receipts, and a self-updated app may already be at the offer.
     const info =
-      hasCasks && updates
-        ? parse(caskInfo, await query('info', '--json=v2', '--cask', '--installed'))
+      hasPackages && updates
+        ? parse(details, await query('info', '--json=v2', '--installed'))
         : undefined;
     return {
       checked,
@@ -186,7 +215,11 @@ async function metadata(probe: Probe, ms: number, hasCasks: boolean) {
   }
 }
 
-export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 15000) {
+export async function readBrew(
+  groups: Group[],
+  probe: Probe | null = findBrew(),
+  lookupMs = 15000,
+) {
   const started = performance.now();
   if (!probe) {
     return {
@@ -209,7 +242,7 @@ export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 1
   const { pins, updates, checked, info } = await metadata(
     probe,
     Math.min(lookupMs, 50000 - (performance.now() - started)),
-    lists.some(({ kind, items }) => kind === 'cask' && Boolean(items?.size)),
+    lists.some(({ kind, items }) => kind !== 'tap' && Boolean(items?.size)),
   );
   const rows = lists.flatMap(({ kind, items }) => {
     if (!items) {
@@ -233,7 +266,11 @@ export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 1
             detail.auto_updates &&
             !detail.outdated &&
             detail.artifacts.some((a) => a.app)));
-      const known = applicable && updates && !uncertain;
+      const formula = info?.formulae.find((f) => f.full_name === name);
+      const unreported = kind === 'formula' && !match && formula?.outdated !== false;
+      // Homebrew never calls a disabled package outdated, whatever version exists.
+      const disabled = kind !== 'tap' && Boolean((kind === 'cask' ? detail : formula)?.disabled);
+      const known = applicable && updates && !uncertain && !unreported && !disabled;
       const availability = () => {
         if (!applicable) {
           return 'not-applicable' as const;
@@ -242,6 +279,12 @@ export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 1
           return 'unknown' as const;
         }
         return match ? ('available' as const) : ('current' as const);
+      };
+      const reason = () => {
+        if (applicable && (match?.pinned || pin)) {
+          return 'Homebrew pin';
+        }
+        return disabled ? 'Disabled by Homebrew, which no longer upgrades it.' : undefined;
       };
       return {
         candidate: known ? (match?.current_version ?? undefined) : undefined,
@@ -253,7 +296,7 @@ export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 1
         offer: availability(),
         offerCheckedAt: known ? checked : undefined,
         pinned: applicable ? (match?.pinned_version ?? pin) : undefined,
-        reason: applicable && (match?.pinned || pin) ? 'Homebrew pin' : undefined,
+        reason: reason(),
         selected: wanted.has(name),
         versions: versions ?? [],
       };
@@ -262,5 +305,5 @@ export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 1
   if (lists.some((list) => !list.items)) {
     return { coverage: 'partial' as const, note: 'Incomplete Homebrew listing.', observedAt, rows };
   }
-  return { coverage: 'complete' as const, observedAt, rows };
+  return { coverage: 'complete' as const, observedAt, offers: Boolean(updates), rows };
 }

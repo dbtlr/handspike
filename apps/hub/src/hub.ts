@@ -11,6 +11,10 @@ import { ConnectionError } from '@handspike/service/operator.js';
 import { connections } from './connections.js';
 import type { Workspace } from './fleet.js';
 import { recipeEndpoint } from './inventory.js';
+import { runStore } from './run-store.js';
+import { scheduler } from './schedules.js';
+import type { Clock } from './schedules.js';
+import { workSlot } from './slot.js';
 import { lockState, openState } from './state.js';
 
 function authorized(req: Request, token: string) {
@@ -25,6 +29,7 @@ export async function startHub(
   run: RunOpenssl,
   warn: (message: string) => void = () => {},
   workspace?: Workspace,
+  clock: Clock = { everyMs: 5000, now: Date.now },
 ) {
   const { hostname, port } = parseListen(listen);
   if (!isServingName(hostname)) {
@@ -41,7 +46,18 @@ export async function startHub(
     if (state.previous && url.origin !== state.previous.origin) {
       throw new ConnectionError(`Restart with the original Hub endpoint ${state.previous.origin}`);
     }
-    const recipes = recipeEndpoint(dir, workspace);
+    const lifetime = { closed: false };
+    // A certificate renewal replaces the listener and its connections. A run may outlast one.
+    let current: ReturnType<typeof connections> | undefined;
+    const context = {
+      dir,
+      lifetime,
+      links: () => current!,
+      now: clock.now,
+      runs: runStore(dir, lifetime),
+    };
+    const slot = workSlot();
+    const recipes = recipeEndpoint(context, slot, workspace);
     const listener = await serveFreshCertificate({
       issue: () =>
         issueServingCertificate({
@@ -52,8 +68,9 @@ export async function startHub(
         }),
       listen(tls, replaced) {
         const links = connections(state, warn);
+        current = links;
         const server = Bun.serve({
-          fetch(req, serverRequest) {
+          async fetch(req, serverRequest) {
             const path = new URL(req.url).pathname;
             if (path.startsWith('/agent/') && req.method === 'GET') {
               const node = path.slice(7);
@@ -70,11 +87,12 @@ export async function startHub(
               return new Response(null, { status: 401 });
             }
             if (
-              /^\/(?:inventory|plan|apply|history)\//u.test(path) &&
+              /^\/(?:inventory|plan|apply|run|findings|history)\//u.test(path) &&
               (req.method === 'GET' || req.method === 'POST')
             ) {
               serverRequest.timeout(req, 0);
-              return recipes(new URL(req.url), req.method, links);
+              const body = await req.text();
+              return recipes({ body, method: req.method, url: new URL(req.url) }, links);
             }
             if (path === '/status' && req.method === 'GET') {
               return Response.json(links.status());
@@ -108,15 +126,20 @@ export async function startHub(
       },
       warn,
     });
+    let schedules: ReturnType<typeof scheduler> | undefined;
     try {
       state.publish(url.origin);
+      schedules = workspace && scheduler({ clock, context, slot, warn, workspace });
     } catch (error) {
       await listener.stop();
       throw error;
     }
     return {
+      checkSchedules: async () => schedules?.tick(),
       origin: url.origin,
       stop: async () => {
+        lifetime.closed = true;
+        schedules?.stop();
         try {
           await listener.stop();
         } finally {

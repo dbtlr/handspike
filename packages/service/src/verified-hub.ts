@@ -21,7 +21,7 @@ export function verifiedHub(origin: string, anchor: string) {
     rejectUnauthorized: true,
   };
   return {
-    fetch(path: string, options: RequestInit) {
+    fetch(path: string, options: BunFetchRequestInit) {
       const target = new URL(path, origin);
       if (target.origin !== origin) {
         throw new Error('Unexpected Hub origin.');

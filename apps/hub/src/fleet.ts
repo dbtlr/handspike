@@ -15,14 +15,53 @@ const selector = z.strictObject({
   tagsAny: z.array(tag).min(1).optional(),
 });
 const group = z.strictObject({ input: z.json(), on: selector.optional() });
-const recipe = z.strictObject({ groups: z.record(tag, group), on: selector.optional() });
+export const taskCall = z.strictObject({ input: z.json().default({}), task: tag });
+export type TaskCall = z.infer<typeof taskCall>;
+const divides = (every: string) => {
+  const count = Number.parseInt(every, 10);
+  return count > 0 && (every.endsWith('h') ? 24 : 60) % count === 0;
+};
+const schedule = z
+  .strictObject({
+    daily: z
+      .string()
+      .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u)
+      .optional(),
+    every: z
+      .string()
+      .regex(/^\d{1,2}[hm]$/u)
+      .refine(divides)
+      .optional(),
+    run: z.union([taskCall.transform((call) => [call]), z.array(taskCall).min(1)]),
+  })
+  .refine((s) => (s.daily === undefined) !== (s.every === undefined));
+export type Schedule = z.infer<typeof schedule>;
+const recipe = z.strictObject({
+  groups: z.record(tag, group),
+  on: selector.optional(),
+  schedules: z.record(nodeName, schedule).default({}),
+  settings: z.json().default({}),
+});
+const zone = z.string().refine((name) => {
+  try {
+    return Boolean(Temporal.Now.zonedDateTimeISO(name));
+  } catch {
+    return false;
+  }
+});
 // The access commands own `ssh` and `devices`, and report mistakes in them.
 const machine = authority.extend({ ssh: z.unknown().optional(), tags: z.array(tag) });
-const workspace = z.strictObject({
-  devices: z.unknown().optional(),
-  nodes: z.record(nodeName, machine),
-  recipes: z.record(nodeName, recipe),
-});
+const workspace = z
+  .strictObject({
+    devices: z.unknown().optional(),
+    nodes: z.record(nodeName, machine),
+    recipes: z.record(nodeName, recipe),
+    timeZone: zone.optional(),
+  })
+  .refine(
+    (w) => w.timeZone || Object.values(w.recipes).every((r) => !Object.keys(r.schedules).length),
+    'Schedules need a timeZone',
+  );
 export type Workspace = { fleet: string; host: Pick<Host, 'program' | 'spawn'> };
 
 export function select(raw: unknown, name: string, previous: ReadonlySet<string> = new Set()) {
@@ -67,6 +106,27 @@ export function select(raw: unknown, name: string, previous: ReadonlySet<string>
   });
 }
 
+/** Every configured schedule, without building a recipe. */
+export async function readSchedules({ fleet }: Workspace) {
+  const raw = await readFile(join(fleet, 'fleet.json'), 'utf8');
+  const { recipes, timeZone } = workspace.parse(JSON.parse(raw));
+  return Object.entries(recipes).flatMap(([name, { schedules }]) =>
+    Object.entries(schedules).map(([key, { daily, every, run }]) => ({
+      calls: run,
+      name: key,
+      recipe: name,
+      timing: { daily, every, timeZone: timeZone! },
+    })),
+  );
+}
+export type ConfiguredSchedule = Awaited<ReturnType<typeof readSchedules>>[number];
+
+/** The Nodes a recipe targets now, without building it. */
+export async function targetNodes({ fleet }: Workspace, name: string) {
+  const raw = await readFile(join(fleet, 'fleet.json'), 'utf8');
+  return new Set(select(JSON.parse(raw), name).map((t) => t.node));
+}
+
 // The compiler sees source, never operator credentials or the Hub's environment.
 export async function resolveFleet(
   { fleet, host }: Workspace,
@@ -74,7 +134,9 @@ export async function resolveFleet(
   previous?: ReadonlySet<string>,
 ) {
   const raw = await readFile(join(fleet, 'fleet.json'), 'utf8');
-  const targets = select(JSON.parse(raw), nodeName.parse(name), previous);
+  const config: unknown = JSON.parse(raw);
+  const targets = select(config, nodeName.parse(name), previous);
+  const { settings } = workspace.parse(config).recipes[name]!;
   const child = host.spawn(
     host.program[0]!,
     [
@@ -108,6 +170,7 @@ export async function resolveFleet(
   const bundle = createHash('sha256').update(code).digest('hex');
   return {
     code,
+    settings,
     targets: targets.map(({ authority: local, groups, node, otherGroups, withdrawal }) => ({
       authority: local,
       groups,

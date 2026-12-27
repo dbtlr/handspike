@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { brewChanges } from './manage.js';
 import { readBrew } from './native.js';
+import { brewTasks } from './update.js';
 
 const names = z.array(z.string().min(1));
 export default defineInventory({
@@ -37,3 +38,4 @@ export default defineInventory({
 });
 
 export const changes = brewChanges();
+export const tasks = brewTasks();

@@ -7,7 +7,8 @@
     "src/connection.ts",
     "src/changes.ts",
     "src/inventory.ts",
-    "src/recipe.ts"
+    "src/recipe.ts",
+    "src/tasks.ts"
   ],
   "type": "module",
   "exports": {

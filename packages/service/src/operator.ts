@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { plans, history, attempt, changeTimeout } from '@handspike/api/changes.js';
+import { plans, attempt, changeTimeout } from '@handspike/api/changes.js';
 import { credential, endpoint, statusRows } from '@handspike/api/connection.js';
 import { inventoryAnswer } from '@handspike/api/inventory.js';
+import { findings, history, runs } from '@handspike/api/tasks.js';
+import type { RunRequest } from '@handspike/api/tasks.js';
 import { EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 
 import { verifiedHub } from './verified-hub.js';
@@ -40,8 +42,9 @@ async function operatorRequest(
   state: string,
   route: string,
   post: boolean,
-  timeout: number,
+  timeout: number | null,
   cancelled?: AbortSignal,
+  body?: string,
 ) {
   try {
     const path = join(state, 'operator.json');
@@ -50,7 +53,13 @@ async function operatorRequest(
     const response = await peer.fetch(route, {
       headers: { authorization: `Bearer ${operator}` },
       method: post ? 'POST' : 'GET',
-      signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(cancelled ? [cancelled] : [])]),
+      ...(body === undefined ? {} : { body }),
+      // Bun drops a silent connection after five minutes unless told otherwise.
+      ...(timeout === null ? { timeout: false } : {}),
+      signal: AbortSignal.any([
+        ...(timeout === null ? [] : [AbortSignal.timeout(timeout)]),
+        ...(cancelled ? [cancelled] : []),
+      ]),
     });
     if (response.status === 409) {
       throw new ConnectionError(
@@ -60,6 +69,11 @@ async function operatorRequest(
     if (response.status === 422 && route.startsWith('/apply/')) {
       throw new ConnectionError(
         'Check history for this plan. Use a fresh plan if it was consumed or replaced.',
+      );
+    }
+    if (response.status === 422 && route.startsWith('/run/')) {
+      throw new ConnectionError(
+        'Check the recipe name, --node, and the Hub --fleet directory. History shows a run that started.',
       );
     }
     if (response.status === 422 || response.status === 400) {
@@ -144,4 +158,19 @@ export async function readHistory(
     cancelled,
   );
   return history.parse(await response.json());
+}
+/** Waits as long as the run takes. The Hub finishes it even if this caller goes away. */
+export async function runTask(
+  state: string,
+  recipe: string,
+  call: RunRequest,
+  cancelled?: AbortSignal,
+) {
+  const body = JSON.stringify(call);
+  const response = await operatorRequest(state, `/run/${recipe}`, true, null, cancelled, body);
+  return runs.parse(await response.json());
+}
+export async function readFindings(state: string, recipe: string, cancelled?: AbortSignal) {
+  const response = await operatorRequest(state, `/findings/${recipe}`, false, 5000, cancelled);
+  return findings.parse(await response.json());
 }

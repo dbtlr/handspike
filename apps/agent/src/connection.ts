@@ -66,7 +66,7 @@ export function connectAgent(
     });
     async function answerInventory(data: string, runner: InventoryRunner) {
       try {
-        const answer = await runner.run(JSON.parse(data), session.signal);
+        const answer = await runner.run(JSON.parse(data), session.signal, signal);
         if (close === disconnect && socket.readyState === WebSocket.OPEN) {
           socket.send(answer);
         }
