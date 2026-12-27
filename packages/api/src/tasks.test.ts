@@ -38,6 +38,10 @@ const run = defineTasks({
         if (input.name === 'boom') {
           throw new Error('private detail');
         }
+        if (input.name === 'found' || input.name === 'claimed') {
+          const key = input.name === 'found' ? 'a' : 'b';
+          return [{ action: null, before: '2', key, reason: 'done', state: { version: '2' } }];
+        }
         return input.name === 'none'
           ? { blocked: 'Nothing here.' }
           : [{ action: 'upgrade', before: '1', key: 'a', reason: input.name }];
@@ -128,4 +132,10 @@ test('an inspection accounts for every known subject and has no preview', async 
   checked = [];
   await expect(run(groups, inspect)).rejects.toThrow();
   expect(await run(groups, { ...inspect, preview: true })).toMatchObject({ kind: 'blocked' });
+});
+
+test('an item that needs nothing can carry its record, but never one for an unmanaged item', async () => {
+  const found = await run(groups, { ...request, input: { name: 'found' } });
+  expect(found).toMatchObject({ items: [{ key: 'a', state: { version: '2' } }] });
+  await expect(run(groups, { ...request, input: { name: 'claimed' } })).rejects.toThrow();
 });

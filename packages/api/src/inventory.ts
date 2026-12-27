@@ -65,6 +65,10 @@ export const command = z.strictObject({
   task: taskRequest.optional(),
 });
 export type InventoryCommand = z.infer<typeof command>;
+/** Ask for the result of an action that was sent before, by its command ID. */
+export const collect = z.strictObject({ collect: z.uuid() });
+/** The Agent holds no result for that command, so the result is lost. */
+export const unknownCommand = z.strictObject({ id: z.uuid(), unknown: z.literal(true) });
 export const reply = z.strictObject({
   id: z.uuid(),
   result: z.union([observation, changeReply, taskReply]).nullable(),

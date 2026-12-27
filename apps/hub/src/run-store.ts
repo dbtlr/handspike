@@ -15,13 +15,23 @@ import { run, unstarted } from '@handspike/api/tasks.js';
 import type { Run, Unstarted } from '@handspike/api/tasks.js';
 import { z } from 'zod';
 
+import { work } from './owed.js';
+import type { Work } from './owed.js';
+
 const saved = z.strictObject({
   entry: z.discriminatedUnion('kind', [run, unstarted]),
   key: z.string(),
+  /** Present while a run entry is owed. */
+  work: work.optional(),
 });
 /** One line holds everything one save changed, so a crash keeps all of it or none. */
 const line = z.array(saved);
 type Entry = Run | Unstarted;
+type Row = z.infer<typeof saved>;
+export type OwedRun = { entry: Run; key: string; work: Work };
+export type RunChange = [key: string, entry: Entry, work?: Work];
+
+const isOwed = (row: Row): row is OwedRun => row.entry.kind === 'run' && row.work !== undefined;
 
 /** The Hub's life, distinct from one listener's. Nothing may write once another Hub can start. */
 export type Lifetime = { closed: boolean };
@@ -42,26 +52,26 @@ function write(path: string, flag: string, contents: string, length?: number) {
 }
 
 function load(path: string) {
-  const entries = new Map<string, Entry>();
+  const rows = new Map<string, Row>();
   if (!existsSync(path)) {
-    return { entries, length: 0 };
+    return { length: 0, rows };
   }
   const lines = readFileSync(path, 'utf8').split('\n');
   // Only a crash during the last append can leave text after the final newline.
   lines.pop();
   for (const text of lines) {
-    for (const { entry, key } of line.parse(JSON.parse(text))) {
-      entries.set(key, entry);
+    for (const row of line.parse(JSON.parse(text))) {
+      rows.set(row.key, row);
     }
   }
   const tmp = `${path}.${crypto.randomUUID()}`;
   const length = write(
     tmp,
     'wx',
-    [...entries].map(([key, entry]) => `${JSON.stringify([{ entry, key }])}\n`).join(''),
+    [...rows.values()].map((row) => `${JSON.stringify([row])}\n`).join(''),
   );
   renameSync(tmp, path);
-  return { entries, length };
+  return { length, rows };
 }
 
 /**
@@ -77,17 +87,26 @@ export function runStore(dir: string, lifetime: Lifetime) {
     return loaded;
   }
   return {
-    entries: (recipe: string): Entry[] => [...open(recipe).entries.values()],
+    entries: (recipe: string): Entry[] => Array.from(open(recipe).rows.values(), (r) => r.entry),
+    /** The entry with this key while it is owed. */
+    findOwed(recipe: string, key: string): OwedRun | undefined {
+      const row = open(recipe).rows.get(key);
+      return row && isOwed(row) ? row : undefined;
+    },
+    get: (recipe: string, key: string) => open(recipe).rows.get(key)?.entry,
+    owed: (recipe: string): OwedRun[] => [...open(recipe).rows.values()].filter(isOwed),
     /** Save entries together. They all count, or a failure keeps none of them. */
-    save(recipe: string, changed: [key: string, entry: Entry][]) {
+    save(recipe: string, changed: RunChange[]) {
       if (lifetime.closed) {
         throw new Error('Hub stopped');
       }
       const loaded = open(recipe);
-      const batch = JSON.stringify(changed.map(([key, entry]) => ({ entry, key })));
+      const batch = JSON.stringify(
+        changed.map(([key, entry, owed]) => ({ entry, key, work: owed })),
+      );
       loaded.length = write(file(recipe), 'a', `${batch}\n`, loaded.length);
-      for (const [key, entry] of changed) {
-        loaded.entries.set(key, structuredClone(entry));
+      for (const [key, entry, owed] of changed) {
+        loaded.rows.set(key, structuredClone({ entry, key, work: owed }));
       }
     },
   };

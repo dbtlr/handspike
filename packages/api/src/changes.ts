@@ -58,9 +58,20 @@ const report = step.extend({
 });
 export const attempt = z.strictObject({
   at,
+  finishedAt: at.nullable(),
   kind: z.literal('apply'),
   node: nodeName,
-  outcome: z.enum(['verified', 'partial', 'failed', 'uncertain', 'stale', 'refused']),
+  outcome: z.enum([
+    'owed',
+    'verified',
+    'unchanged',
+    'partial',
+    'failed',
+    'uncertain',
+    'stale',
+    'refused',
+    'cancelled',
+  ]),
   planId,
   reason: publicReason.optional(),
   steps: z.array(report),

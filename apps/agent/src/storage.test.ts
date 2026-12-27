@@ -57,7 +57,7 @@ test('a failed save of schedule state delays that run instead of stopping the sc
   expect(await w.history()).toEqual(['12:30 ran verified', '13:00 ran verified']);
 });
 
-test('a run that cannot be saved is recorded as missed, and the schedule goes on', async () => {
+test('a run that cannot be saved waits until storage works again', async () => {
   const w = await scheduled();
   await w.run();
   const unlock = lock(join(w.state, 'runs-sample.jsonl'));
@@ -66,28 +66,27 @@ test('a run that cannot be saved is recorded as missed, and the schedule goes on
   unlock();
   await w.checkAt('2027-01-10T13:00:01Z');
   await w.settled(2);
-  expect(await w.history()).toEqual(['run', '12:30 missed', '13:00 ran verified']);
+  expect((await w.history()).toSorted()).toEqual(['12:30 ran verified', '13:00 skipped', 'run']);
 });
 
-test('a run stopped before its first task is uncertain, never skipped by a task that never was', async () => {
-  const w = await scheduled({
-    often: { every: '30m', run: [{ task: 'act' }, { task: 'look' }] },
-  });
+test('a result that cannot be saved is asked for again, although the Node never left', async () => {
+  const w = await taskSetup();
+  await w.connect(true, true);
   await w.run();
-  const locked = Promise.withResolvers<() => void>();
-  const { spawn } = w.host;
-  w.host.spawn = (name, args, options) => {
-    const child = spawn(name, args, options);
-    if (args[0] === 'build') {
-      locked.resolve(lock(w.state));
-    }
-    return child;
-  };
-  await w.checkAt('2027-01-10T12:30:01Z');
-  await expect.poll(async () => w.history()).toHaveLength(3);
-  await expect.poll(() => w.warnings.at(-1)).toContain('Cannot save');
-  (await locked.promise)();
-  expect(await w.history()).toEqual(['run', '12:30 ran uncertain', '12:30 ran skipped']);
+  w.script('b wait');
+  const mine = expect(w.run()).rejects.toThrow();
+  await expect.poll(() => w.log().at(-1)).toBe('go b {}');
+  const unlock = lock(join(w.state, 'runs-sample.jsonl'));
+  w.go();
+  await mine;
+  unlock();
+  expect((await w.entries()).at(-1)).toMatchObject({ outcome: 'owed' });
+  await w.sweep();
+  expect((await w.entries()).at(-1)).toMatchObject({
+    outcome: 'verified',
+    steps: [{ key: 'b', outcome: 'verified' }],
+  });
+  expect(w.log().filter((line) => line === 'go b {}')).toHaveLength(1);
 });
 
 test('one Node that cannot save never frees the Hub while another still acts', async () => {
@@ -169,7 +168,7 @@ test('a schedule removed while its recipe builds does not run', async () => {
   w.schedule({});
   await w.checkAt('2027-01-10T12:30:06Z');
   await Bun.sleep(600);
-  expect(await w.history()).toEqual(['12:30 skipped']);
+  expect(await w.history()).toEqual(['12:30 ran skipped']);
   expect(w.log()).toEqual([]);
 });
 
@@ -188,99 +187,83 @@ test('a clock that was once ahead neither silences a schedule nor repeats a run'
   expect(runs).toEqual(['12:30 ran verified', '13:00 ran verified']);
 });
 
-test('a time already missed, skipped or waiting is not decided again after a clock correction', async () => {
+test('a time already missed, run or waiting is not decided again after a clock correction', async () => {
   const w = await scheduled();
-  await w.checkAt('2027-01-10T12:40:00Z');
+  await w.checkAt('2027-01-10T13:10:00Z');
+  await w.settled(1);
   await w.checkAt('2027-01-10T12:29:00Z');
   await w.checkAt('2027-01-10T12:30:01Z');
+  await w.checkAt('2027-01-10T13:00:01Z');
   w.script('a wait');
   const mine = w.run();
-  await expect.poll(() => w.log().length).toBe(2);
-  await w.checkAt('2027-01-10T13:00:01Z');
-  await w.checkAt('2027-01-10T12:59:50Z');
-  await w.checkAt('2027-01-10T13:00:05Z');
+  await expect.poll(() => w.log().length).toBe(4);
+  await w.checkAt('2027-01-10T13:30:01Z');
+  await w.checkAt('2027-01-10T13:29:50Z');
+  await w.checkAt('2027-01-10T13:30:05Z');
   w.go();
   await mine;
-  await w.settled(2);
-  expect((await w.history()).toSorted()).toEqual(['12:30 missed', '13:00 ran verified', 'run']);
-  // A restart after a correction must not call a finished run missed.
-  await w.checkAt('2027-01-10T12:59:50Z');
+  await w.settled(3);
+  const all = ['12:30 missed', '13:00 ran verified', '13:30 ran verified', 'run'];
+  expect((await w.history()).toSorted()).toEqual(all);
+  // A restart after a correction must not run a finished time again.
+  await w.checkAt('2027-01-10T13:29:50Z');
   await w.stop();
-  w.clock.time = Date.parse('2027-01-10T13:10:00Z');
+  w.clock.time = Date.parse('2027-01-10T13:40:00Z');
   await w.restart();
-  expect((await w.history()).toSorted()).toEqual(['12:30 missed', '13:00 ran verified', 'run']);
+  await w.checkAt('2027-01-10T13:40:00Z');
+  expect((await w.history()).toSorted()).toEqual(all);
 });
 
 test('an edited schedule starts again, whatever the old one recorded under a wrong clock', async () => {
   const w = await scheduled();
   await w.checkAt('2027-01-11T12:10:00Z');
+  await w.settled(1);
   await w.checkAt('2027-01-10T12:06:00Z');
   w.schedule({ often: { every: '20m', run: { task: 'act' } } });
   await w.checkAt('2027-01-10T12:06:05Z');
   await w.checkAt('2027-01-10T12:20:01Z');
-  await w.settled(1);
-  await w.checkAt('2027-01-10T12:40:01Z');
   await w.settled(2);
+  await w.checkAt('2027-01-10T12:40:01Z');
+  await w.settled(3);
   expect((await w.history()).toSorted()).toEqual([
+    '12:00 ran verified',
     '12:20 ran verified',
     '12:30 missed',
     '12:40 ran verified',
   ]);
-  expect((await w.entries()).find((e) => e.kind === 'schedule')).toMatchObject({ count: 48 });
+  expect((await w.entries()).find((e) => e.kind === 'schedule')).toMatchObject({ count: 47 });
 });
 
-// 13:00 waits behind a request when the clock goes back to 12:20 and the Hub stops.
-async function stoppedAfterCorrection(every: string, restartAt: string) {
-  const w = await taskSetup();
-  w.schedule({ often: { every, run: { task: 'act' } } });
-  await w.connect(true, true, true);
+test('a run waiting for a time that a corrected clock has not reached never starts', async () => {
+  const w = await scheduled();
   await w.checkAt('2027-01-10T12:50:01Z');
+  await w.settled(1);
   w.script('a wait');
-  const mine = expect(w.run()).rejects.toThrow();
-  await expect.poll(() => w.log().length).toBe(2);
+  const mine = w.run();
+  await expect.poll(() => w.log().length).toBe(4);
   await w.checkAt('2027-01-10T13:00:01Z');
-  await w.checkAt('2027-01-10T12:20:00Z');
-  await w.stop();
-  await mine;
+  await w.checkAt('2027-01-10T12:40:00Z');
   w.go();
-  w.clock.time = Date.parse(restartAt);
-  await w.restart();
-  w.script('a verified');
-  await w.connect(true, true, true);
-  const missed = async () =>
-    (await w.entries()).flatMap((e) =>
-      e.kind === 'schedule' ? [`${e.first.slice(11, 16)}-${e.last.slice(11, 16)} x${e.count}`] : [],
-    );
-  const ran = async () => outcomes(await w.entries()).filter((line) => line.includes(' ran '));
-  return { ...w, missed, ran };
-}
-
-test('a stop after a clock correction records its missed times in order, and they never run', async () => {
-  const w = await stoppedAfterCorrection('30m', '2027-01-10T13:20:00Z');
-  expect(await w.missed()).toEqual(['12:30-13:00 x2']);
-  await w.checkAt('2027-01-10T12:20:00Z');
-  await w.checkAt('2027-01-10T12:30:01Z');
+  await mine;
   await w.checkAt('2027-01-10T13:00:01Z');
   await w.checkAt('2027-01-10T13:30:01Z');
-  await expect.poll(w.ran).toEqual(['13:30 ran verified']);
+  await w.settled(3);
+  expect((await w.history()).toSorted()).toEqual([
+    '12:30 ran verified',
+    '13:00 missed',
+    '13:30 ran verified',
+    'run',
+  ]);
 });
 
-test('a waiting time still ahead of the clock does not hide the times before it', async () => {
-  const w = await stoppedAfterCorrection('10m', '2027-01-10T12:31:00Z');
-  expect((await w.missed()).toSorted()).toEqual(['12:30-12:30 x1', '13:00-13:00 x1']);
-  await w.checkAt('2027-01-10T12:40:01Z');
-  await expect.poll(w.ran).toEqual(['12:40 ran verified']);
-});
-
-test('time missed under an invalid workspace stays missed when the repair edits the schedule', async () => {
+test('an edit made while the workspace was invalid drops the times that passed', async () => {
   const w = await scheduled();
   writeFileSync(join(w.fleet, 'fleet.json'), '{');
   await w.checkAt('2027-01-10T12:30:01Z');
   w.schedule({ often: { every: '15m', run: { task: 'act' } } });
   await w.checkAt('2027-01-10T14:00:30Z');
   expect(await w.entries()).toMatchObject([
-    { count: 3, outcome: 'missed', reason: 'The workspace was invalid at this time.' },
-    { count: 1, first: '2027-01-10T14:00:00.000Z', outcome: 'skipped' },
+    { count: 4, first: '2027-01-10T12:30:00.000Z', outcome: 'skipped' },
   ]);
 });
 

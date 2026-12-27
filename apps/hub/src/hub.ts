@@ -11,11 +11,16 @@ import { ConnectionError } from '@handspike/service/operator.js';
 import { connections } from './connections.js';
 import type { Workspace } from './fleet.js';
 import { recipeEndpoint } from './inventory.js';
+import { journalStore } from './journal.js';
 import { runStore } from './run-store.js';
 import { scheduler } from './schedules.js';
 import type { Clock } from './schedules.js';
 import { workSlot } from './slot.js';
 import { lockState, openState } from './state.js';
+import { workQueue } from './work.js';
+
+/** How often the Hub looks for owed work that could not run when its Node returned. */
+const sweepMs = 60_000;
 
 function authorized(req: Request, token: string) {
   const actual = Buffer.from(req.headers.get('authorization') ?? '');
@@ -51,13 +56,22 @@ export async function startHub(
     let current: ReturnType<typeof connections> | undefined;
     const context = {
       dir,
+      journals: journalStore(dir, lifetime),
       lifetime,
       links: () => current!,
       now: clock.now,
       runs: runStore(dir, lifetime),
     };
     const slot = workSlot();
-    const recipes = recipeEndpoint(context, slot, workspace);
+    let schedules: ReturnType<typeof scheduler> | undefined;
+    const queue = workQueue({
+      context,
+      refresh: async () => schedules?.tick(),
+      slot,
+      warn,
+      workspace,
+    });
+    const recipes = recipeEndpoint(context, queue, slot, workspace);
     const listener = await serveFreshCertificate({
       issue: () =>
         issueServingCertificate({
@@ -67,7 +81,7 @@ export async function startHub(
           workFolder: dir,
         }),
       listen(tls, replaced) {
-        const links = connections(state, warn);
+        const links = connections(state, warn, () => void queue.sweep());
         current = links;
         const server = Bun.serve({
           async fetch(req, serverRequest) {
@@ -87,7 +101,7 @@ export async function startHub(
               return new Response(null, { status: 401 });
             }
             if (
-              /^\/(?:inventory|plan|apply|run|findings|history)\//u.test(path) &&
+              /^\/(?:inventory|plan|apply|run|cancel|findings|history)\//u.test(path) &&
               (req.method === 'GET' || req.method === 'POST')
             ) {
               serverRequest.timeout(req, 0);
@@ -126,19 +140,21 @@ export async function startHub(
       },
       warn,
     });
-    let schedules: ReturnType<typeof scheduler> | undefined;
     try {
       state.publish(url.origin);
-      schedules = workspace && scheduler({ clock, context, slot, warn, workspace });
+      schedules = workspace && scheduler({ clock, context, queue, slot, warn, workspace });
     } catch (error) {
       await listener.stop();
       throw error;
     }
+    const sweeper = setInterval(() => void queue.sweep(), sweepMs);
     return {
+      checkOwed: queue.sweep,
       checkSchedules: async () => schedules?.tick(),
       origin: url.origin,
       stop: async () => {
         lifetime.closed = true;
+        clearInterval(sweeper);
         schedules?.stop();
         try {
           await listener.stop();

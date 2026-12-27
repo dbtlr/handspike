@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 
 import { nodeName } from '@handspike/api/connection.js';
-import type { Findings, Runs } from '@handspike/api/tasks.js';
-import { readFindings, runTask } from '@handspike/service/operator.js';
+import type { Findings, Runs, Withdrawn } from '@handspike/api/tasks.js';
+import { cancelWork, readFindings, runTask } from '@handspike/service/operator.js';
 import { Command } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';
 import { mcpCommand } from '@loomcli/plugins/mcp/extension';
@@ -25,7 +25,8 @@ const inputJson = z.string().refine((text) => {
 }, 'Expected JSON');
 
 export const runCommand = new Command('run', {
-  description: 'Run a recipe task now on every matching Node and wait for each result.',
+  description:
+    'Run a recipe task on every matching Node and wait for the connected ones. A Node that is away is owed the run.',
   extensions: [
     mcpCommand({ annotations: { destructive: true, openWorld: true, readOnly: false } }),
   ],
@@ -49,6 +50,33 @@ export const runCommand = new Command('run', {
         resolve(host.cwd, options.state),
         options.recipe,
         { input, node: options.node, preview: options.preview, task: options.task },
+        signal,
+      ),
+    );
+  });
+
+export const cancelCommand = new Command('cancel', {
+  description: 'Withdraw what is still owed of one run or apply. An action already sent finishes.',
+  extensions: [
+    mcpCommand({ annotations: { destructive: true, openWorld: false, readOnly: false } }),
+  ],
+})
+  .option('state', state)
+  .option('recipe', recipe)
+  .option('id', {
+    description: 'Run ID or plan ID, as history --owed lists it.',
+    required: true,
+    type: 'string',
+    validate: z.uuid(),
+  })
+  .option('node', { description: 'Cancel on one Node only.', type: 'string', validate: nodeName })
+  .result<Withdrawn>({ views: { json: json() } })
+  .action(async ({ host, options, out, signal }) => {
+    await out.results(
+      await cancelWork(
+        resolve(host.cwd, options.state),
+        options.recipe,
+        { id: options.id, node: options.node },
         signal,
       ),
     );

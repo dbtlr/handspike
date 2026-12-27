@@ -1,5 +1,6 @@
 import { changeTimeout, changeReply } from '@handspike/api/changes.js';
 import {
+  collect,
   permission,
   command,
   inventoryLimit,
@@ -9,6 +10,7 @@ import {
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 import { taskReply, taskTimeout } from '@handspike/api/tasks.js';
 import type { Host } from '@loomcli/core';
+import { z } from 'zod';
 
 // The child checks its real identity before loading the trusted module. Keep the
 // bundle and inputs on stdin, out of process listings. No task runs in the Agent.
@@ -58,7 +60,11 @@ export function inventoryRunner(
     allowScheduled: allowScheduled || undefined,
     os: host.platform,
   });
-  let active = false;
+  const message = z.union([collect, command]);
+  // One command at a time. A stopped one may still be ending when the next connection sends another.
+  let last: Promise<unknown> = Promise.resolve();
+  /** The Hub may never have saved a result it was sent, so keep it until a newer action. */
+  let kept: { answer: Promise<string>; id: string } | undefined;
   function permitted({ change, task }: InventoryCommand) {
     if (change?.reviewed || task?.item || task?.schedule) {
       return allowApply && (allowScheduled || !task?.schedule);
@@ -67,11 +73,27 @@ export function inventoryRunner(
   }
   /** An action already sent outlives its connection, so a brief loss never kills an upgrade. */
   async function run(raw: unknown, connected: AbortSignal, serving: AbortSignal = connected) {
-    const task = command.parse(raw);
-    const signal = task.task?.item ? serving : connected;
+    const task = message.parse(raw);
+    if ('collect' in task) {
+      return kept?.id === task.collect
+        ? kept.answer
+        : JSON.stringify({ id: task.collect, unknown: true });
+    }
+    const acts = Boolean(task.task?.item ?? task.change?.reviewed);
+    const previous = last;
+    const answer = (async () => {
+      await previous;
+      return carryOut(task, acts ? serving : connected);
+    })();
+    last = answer;
+    if (acts) {
+      kept = { answer, id: task.id };
+    }
+    return answer;
+  }
+  async function carryOut(task: InventoryCommand, signal: AbortSignal) {
     async function invoke() {
       if (
-        active ||
         !permitted(task) ||
         signal.aborted ||
         permit.os !== task.authority.os ||
@@ -97,7 +119,6 @@ export function inventoryRunner(
             ...runtime,
           ]
         : runtime;
-      active = true;
       try {
         const stop = AbortSignal.any([signal, AbortSignal.timeout(limit(task) - 1000)]);
         const proc = host.spawn(program!, args, {
@@ -120,8 +141,6 @@ export function inventoryRunner(
         return expected(task).parse(JSON.parse(result.stdout.text));
       } catch {
         return null;
-      } finally {
-        active = false;
       }
     }
     const result = await invoke();

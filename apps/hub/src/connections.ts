@@ -2,7 +2,13 @@ import { changeTimeout } from '@handspike/api/changes.js';
 import type { ChangeReply } from '@handspike/api/changes.js';
 import { silenceMs } from '@handspike/api/connection.js';
 import type { StatusRows } from '@handspike/api/connection.js';
-import { permission, reply, inventoryLimit, readTimeout } from '@handspike/api/inventory.js';
+import {
+  permission,
+  reply,
+  inventoryLimit,
+  readTimeout,
+  unknownCommand,
+} from '@handspike/api/inventory.js';
 import type {
   Permission,
   Authority,
@@ -12,9 +18,18 @@ import type {
 import { taskTimeout } from '@handspike/api/tasks.js';
 import type { TaskReply } from '@handspike/api/tasks.js';
 
+import type { Sent } from './owed.js';
 import type { openState } from './state.js';
 
-type Answer = Observation | ChangeReply | TaskReply | 'failed' | 'refused';
+/** `interrupted`: the connection ended first. `unknown`: the Agent no longer has the result. */
+type Answer =
+  | Observation
+  | ChangeReply
+  | TaskReply
+  | 'failed'
+  | 'interrupted'
+  | 'refused'
+  | 'unknown';
 type Pending = { id: string; revision: string; finish: (result: Answer) => void };
 type Session = {
   permit?: Permission;
@@ -35,11 +50,12 @@ function timeLimit({ change, task }: InventoryCommand) {
 export function connections(
   state: Awaited<ReturnType<typeof openState>>,
   warn: (message: string) => void,
+  /** Called when a Node can take work, after its first heartbeat on a connection. */
+  ready: () => void = () => {},
 ) {
-  let closed = false;
   const sockets = new Map<string, Socket>();
   function drop(socket: Socket) {
-    socket.data.pending?.finish('failed');
+    socket.data.pending?.finish('interrupted');
     clearTimeout(socket.data.timeout);
     if (sockets.get(socket.data.node) === socket) {
       sockets.delete(socket.data.node);
@@ -74,6 +90,13 @@ export function connections(
           if (!pending) {
             return;
           }
+          const lost = unknownCommand.safeParse(body);
+          if (lost.success) {
+            if (lost.data.id === pending.id) {
+              pending.finish('unknown');
+            }
+            return;
+          }
           const value = reply.parse(body);
           if (value.id === pending.id && value.revision === pending.revision) {
             pending.finish(value.result ?? 'failed');
@@ -91,9 +114,13 @@ export function connections(
         socket.terminate();
         return;
       }
+      const first = !socket.data.reported;
       socket.data.reported = true;
       arm(socket);
       socket.send('ack');
+      if (first) {
+        ready();
+      }
     },
     open(socket) {
       const { node } = socket.data;
@@ -133,10 +160,35 @@ export function connections(
       (!task?.schedule || granted(node, authority)?.allowScheduled === true)
     );
   }
+  /** Send one frame and wait for the answer that carries its command ID and revision. */
+  async function exchange(
+    socket: Socket,
+    frame: string,
+    { id, limit, revision }: { id: string; limit: number; revision: string },
+  ) {
+    const answer = Promise.withResolvers<Answer>();
+    function finish(result: Answer) {
+      clearTimeout(timeout);
+      if (socket.data.pending?.id === id) {
+        socket.data.pending = undefined;
+      }
+      answer.resolve(result);
+    }
+    const timeout = setTimeout(() => finish('failed'), limit);
+    socket.data.pending = { finish, id, revision };
+    if (socket.send(frame) === 0) {
+      finish('interrupted');
+    }
+    return answer.promise;
+  }
   return {
     canApply,
-    get closed() {
-      return closed;
+    /** Ask for the result of an action that was sent before, on this or an earlier connection. */
+    async collect(node: string, { id, revision }: Sent, limit: number): Promise<Answer> {
+      const socket = sockets.get(node);
+      return socket?.data.reported
+        ? exchange(socket, JSON.stringify({ collect: id }), { id, limit, revision })
+        : 'interrupted';
     },
     /** Identifies the live connection, so a run can tell that a Node reconnected. */
     connection(node: string): object | undefined {
@@ -145,7 +197,10 @@ export function connections(
     },
     async read(node: string, task: InventoryCommand): Promise<Answer> {
       const socket = sockets.get(node);
-      if (!socket?.data.reported || socket.data.pending) {
+      if (!socket?.data.reported) {
+        return 'interrupted';
+      }
+      if (socket.data.pending) {
         return 'failed';
       }
       const { permit } = socket.data;
@@ -159,24 +214,11 @@ export function connections(
       if (Buffer.byteLength(frame) > inventoryLimit) {
         return 'failed';
       }
-      const answer = Promise.withResolvers<Answer>();
-      function finish(result: Answer) {
-        clearTimeout(timeout);
-        if (socket?.data.pending?.id === task.id) {
-          socket.data.pending = undefined;
-        }
-        answer.resolve(result);
-      }
-      const timeout = setTimeout(() => finish('failed'), timeLimit(task));
-      socket.data.pending = { finish, id: task.id, revision: task.revision };
-      if (socket.send(frame) === 0) {
-        finish('failed');
-      }
-      return answer.promise;
+      const { id, revision } = task;
+      return exchange(socket, frame, { id, limit: timeLimit(task), revision });
     },
     status,
     stop() {
-      closed = true;
       for (const socket of sockets.values()) {
         drop(socket);
         socket.terminate();

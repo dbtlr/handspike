@@ -6,6 +6,8 @@ import { input as group, state } from './manage.js';
 import { findBrew, installed, readBrew, short } from './native.js';
 import type { Brew, Kind } from './native.js';
 
+type State = z.infer<typeof state>;
+
 const names = z.array(z.string().min(1)).min(1);
 const selection = z
   .strictObject({
@@ -37,7 +39,7 @@ async function listPackages(probe: Brew): Promise<Listing | null> {
 function propose(
   key: string,
   row: Row | undefined,
-  { offers, unmanaged }: { offers: boolean; unmanaged: boolean },
+  { offers, record, unmanaged }: { offers: boolean; record: State | undefined; unmanaged: boolean },
 ): Item {
   const base = {
     action: null,
@@ -56,7 +58,9 @@ function propose(
     return hold('Not installed. Review a plan to restore it.');
   }
   if (row.offer === 'current') {
-    return { ...base, reason: 'Already at the offered version.' };
+    // After an upgrade whose result was lost, this corrects the managed record.
+    const found = record ? { state: { ...record, versions: row.versions } } : {};
+    return { ...base, ...found, reason: 'Already at the offered version.' };
   }
   if (row.pinned) {
     return hold(`Pinned at ${row.pinned}.`);
@@ -310,6 +314,7 @@ export function brewTasks(discover: () => Brew | null = findBrew) {
           return [...new Set(wanted())].toSorted().map((key) =>
             propose(key, byKey.get(key), {
               offers,
+              record: managed[key],
               unmanaged: !all && !Object.hasOwn(managed, key),
             }),
           );

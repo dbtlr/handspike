@@ -163,6 +163,17 @@ type Inspection<I extends z.ZodType, X> = {
 };
 export type { Check, Finding, Item } from './tasks.js';
 
+function checkState(
+  change: { key: string; state?: unknown },
+  state: z.ZodType,
+  managed: Record<string, unknown>,
+) {
+  if (change.state === null || !Object.hasOwn(managed, change.key)) {
+    throw new Error('A task cannot change which items are managed');
+  }
+  state.parse(change.state);
+}
+
 function publicResult(
   raw: unknown,
   state: z.ZodType,
@@ -174,15 +185,22 @@ function publicResult(
   const result = itemResult.parse(JSON.parse(encoded));
   const own = result.outcome === 'verified' ? [{ key, state: result.state }] : [];
   for (const change of [...own, ...(result.also ?? [])]) {
-    if (change.state === undefined) {
-      continue;
+    if (change.state !== undefined) {
+      checkState(change, state, managed);
     }
-    if (change.state === null || !Object.hasOwn(managed, change.key)) {
-      throw new Error('A task cannot change which items are managed');
-    }
-    state.parse(change.state);
   }
   return result;
+}
+
+function publicItems(raw: Item[], state: z.ZodType, managed: Record<string, unknown>) {
+  const encoded = JSON.stringify(raw);
+  const proposed = items.parse(JSON.parse(encoded));
+  for (const item of proposed) {
+    if (item.state !== undefined) {
+      checkState({ key: item.key, state: item.state }, state, managed);
+    }
+  }
+  return proposed;
 }
 
 function blocked(reason: string): TaskReply {
@@ -255,7 +273,7 @@ export function defineTasks<
     if (!request.item) {
       const proposed = await task.plan(context, input);
       return Array.isArray(proposed)
-        ? { items: items.parse(proposed), kind: 'items' }
+        ? { items: publicItems(proposed, recipe.state, context.managed), kind: 'items' }
         : blocked(publicReason.parse(proposed.blocked));
     }
     try {

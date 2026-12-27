@@ -165,6 +165,14 @@ test('current, pinned, missing and unverifiable formulae are told apart', async 
   });
 });
 
+test('an upgrade whose result was lost leaves the record that matches what is installed', async () => {
+  const { run } = fixture({ gh: { versions: ['2'] } });
+  const managed = { 'formula:gh': owned('1') };
+  expect(await run(groups, { ...request, managed })).toMatchObject({
+    items: [{ action: null, key: 'formula:gh', state: owned('2') }],
+  });
+});
+
 test('metadata refreshes once before a run, never for a preview, and a failure upgrades nothing', async () => {
   const { calls, flags, run } = fixture({ gh: { offer: '2', versions: ['1'] } });
   await plan(run, { preview: true });

@@ -39,10 +39,10 @@ On a disposable Node with Homebrew, use the workspace above and replace the exam
 
 1. Run `handspike plan --state ./hub --recipe homebrew`. With inventory access alone, the preview explains what would happen without issuing an apply ID.
 2. To allow changes, restart the Agent with the same arguments plus `--allow-apply`. Plan again. Check the Node, account, actions, observed versions and selection reasons. Adoption accepts an existing installation without reinstalling it.
-3. Run `handspike apply --state ./hub --recipe homebrew --plan <id>` with the reviewed Node’s ID. Check the outcome. A refusal stops the batch. After an uncertain result, inspect the Node before making another plan.
+3. Run `handspike apply --state ./hub --recipe homebrew --plan <id>` with the reviewed Node’s ID. Check the outcome. A refusal stops the batch. After an uncertain result, inspect the Node before making another plan. If the Node is away, its plan has no steps, and applying its ID leaves the attempt `owed`. When the Node returns, the Hub brings it to what `fleet.json` says then.
 4. Run `handspike history --state ./hub --recipe homebrew` to see the dated attempts. Plan again to check for remaining changes.
 
-Removing the last selection of a managed package proposes an uninstall, including for an adopted package. To leave it installed, generate a separate plan with `--node node-a --hand-back` instead. Review that plan before applying. An inventory refresh never approves changes. See [reviewed changes](docs/changes.md) for withdrawal, verification and failure handling. The same three commands are available over operator MCP.
+Removing the last selection of a managed package proposes an uninstall, including for an adopted package. To leave it installed, generate a separate plan with `--node node-a --hand-back` instead. Review that plan before applying. An inventory refresh never approves changes. See [work owed to a Node](docs/owed.md) for Nodes that are away and for work that was interrupted, and use `handspike history --owed` and `handspike cancel` to list and withdraw it. See [reviewed changes](docs/changes.md) for withdrawal, verification and failure handling. The same commands are available over operator MCP.
 
 ## Update on request or on a schedule
 
@@ -52,7 +52,7 @@ By default a task upgrades only packages that a reviewed plan already adopted or
 2. Run the same command without `--preview`. The Agent needs `--allow-apply`. The result lists each upgrade, anything held back and other packages that moved with it.
 3. Run `handspike run --state ./hub --recipe homebrew --task inspect`, then `handspike findings --state ./hub --recipe homebrew` to read lasting warnings about deprecated packages.
 
-The example `fleet.json` also has two schedules. They start nothing on a Node until its Agent has both `--allow-apply` and `--allow-scheduled`. The Hub must be running at the scheduled time. A missed time is recorded in history and does not run later. Setting `"settings": { "vulnerabilityLookup": true }` on the recipe adds a vulnerability check, which sends the names, source addresses and versions of installed formulae to OSV.dev. See [recipe tasks](docs/tasks.md) for schedules, permissions and outcomes.
+The example `fleet.json` also has two schedules. They start nothing on a Node until its Agent has both `--allow-apply` and `--allow-scheduled`. If the Hub or a Node was away, a missed schedule runs once when it can, not once per missed time. Setting `"settings": { "vulnerabilityLookup": true }` on the recipe adds a vulnerability check, which sends the names, source addresses and versions of installed formulae to OSV.dev. See [recipe tasks](docs/tasks.md) for schedules, permissions and outcomes.
 
 ## Approve a device for login
 

@@ -122,9 +122,9 @@ export async function readSchedules({ fleet }: Workspace) {
 export type ConfiguredSchedule = Awaited<ReturnType<typeof readSchedules>>[number];
 
 /** The Nodes a recipe targets now, without building it. */
-export async function targetNodes({ fleet }: Workspace, name: string) {
+export async function listTargets({ fleet }: Workspace, name: string) {
   const raw = await readFile(join(fleet, 'fleet.json'), 'utf8');
-  return new Set(select(JSON.parse(raw), name).map((t) => t.node));
+  return select(JSON.parse(raw), name);
 }
 
 // The compiler sees source, never operator credentials or the Hub's environment.
@@ -170,6 +170,7 @@ export async function resolveFleet(
   const bundle = createHash('sha256').update(code).digest('hex');
   return {
     code,
+    nodes: new Set(Object.keys(workspace.parse(config).nodes)),
     settings,
     targets: targets.map(({ authority: local, groups, node, otherGroups, withdrawal }) => ({
       authority: local,

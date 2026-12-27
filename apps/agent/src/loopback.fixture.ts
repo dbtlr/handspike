@@ -110,6 +110,14 @@ export async function setup() {
     await hub.stop();
     hub = await start(listen);
   };
+  // The Agent keeps running, and an action it has started goes on.
+  const restartHub = async () => {
+    await hub.stop();
+    hub = await start(listen);
+    await expect
+      .poll(async () => (await readStatus(state))[0]?.status, { timeout: 10_000 })
+      .toBe('connected');
+  };
   const read = async (refresh = false) =>
     (await readInventory(state, 'sample', refresh)).entries[0]!;
   const stop = async () => {
@@ -125,11 +133,16 @@ export async function setup() {
     checkAt,
     clock,
     connect,
-    disconnect: () => control.abort(),
+    disconnect: async () => {
+      control.abort();
+      await expect.poll(async () => (await readStatus(state))[0]?.status).toBe('disconnected');
+    },
     pair,
     read,
     restart,
+    restartHub,
     stop,
+    sweep: async () => hub.checkOwed(),
     warnings,
   };
 }

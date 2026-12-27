@@ -44,7 +44,8 @@ export const planCommand = new Command('plan', {
   });
 
 export const applyCommand = new Command('apply', {
-  description: 'Apply one reviewed Node plan. This can remove managed items.',
+  description:
+    'Apply one Node plan. This can remove managed items. If the Node is away, it is owed until the Node returns.',
   extensions: [
     mcpCommand({ annotations: { destructive: true, openWorld: true, readOnly: false } }),
   ],
@@ -52,7 +53,7 @@ export const applyCommand = new Command('apply', {
   .option('state', state)
   .option('recipe', recipe)
   .option('plan', {
-    description: 'Single-use ID from the reviewed preview.',
+    description: 'Single-use ID from the plan.',
     required: true,
     type: 'string',
   })
@@ -65,7 +66,7 @@ export const applyCommand = new Command('apply', {
 
 export const historyCommand = new Command('history', {
   description:
-    'Read dated plans, apply attempts and task runs, including interrupted or missed work.',
+    'Read dated plans, apply attempts and task runs, including owed, cancelled or missed work.',
   extensions: [
     mcpCommand({ annotations: { destructive: false, openWorld: false, readOnly: true } }),
   ],
@@ -73,9 +74,15 @@ export const historyCommand = new Command('history', {
   .option('state', state)
   .option('recipe', recipe)
   .option('node', node)
+  .option('owed', { description: 'List only work that is still owed.', type: 'boolean' })
   .result<History>({ views: { json: json() } })
   .action(async ({ host, options, out, signal }) => {
     await out.results(
-      await readHistory(resolve(host.cwd, options.state), options.recipe, options.node, signal),
+      await readHistory(
+        resolve(host.cwd, options.state),
+        options.recipe,
+        { node: options.node, owed: options.owed },
+        signal,
+      ),
     );
   });

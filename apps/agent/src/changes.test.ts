@@ -111,7 +111,7 @@ test('the CLI issues a plan and returns the exact saved attempt through history'
   expect(await cli('history')).toEqual({ entries: [preview.entries[0], result], recipe: 'sample' });
 });
 
-test('loss of a reply leaves an uncertain attempt and a spent ID after Hub restart', async () => {
+test('a lost reply leaves the attempt owed and its ID spent, and a new plan settles it', async () => {
   const w = await changeSetup();
   writeFileSync(
     w.source,
@@ -124,13 +124,26 @@ test('loss of a reply leaves an uncertain attempt and a spent ID after Hub resta
   await w.restart();
   await pending;
   expect((await w.history()).entries.at(-1)).toMatchObject({
+    finishedAt: null,
     kind: 'apply',
-    outcome: 'uncertain',
+    outcome: 'owed',
     steps: [{ outcome: 'uncertain' }],
   });
   await expect(w.apply(entry.planId)).rejects.toThrow();
+  writeFileSync(w.source, w.sourceText);
   await w.connect(true, true);
-  expect(await w.preview()).toMatchObject({ steps: [{ action: 'claim', before: 'claim' }] });
+  await expect
+    .poll(async () => (await w.history()).entries.at(-1), { timeout: 5000 })
+    .toMatchObject({
+      outcome: 'verified',
+      steps: [
+        {
+          action: 'claim',
+          before: 'claim',
+          reasonForOutcome: 'An earlier claim was sent and its result was lost.',
+        },
+      ],
+    });
 }, 30000);
 
 test('a refused step keeps earlier verification, skips later work and remains in the next preview', async () => {
