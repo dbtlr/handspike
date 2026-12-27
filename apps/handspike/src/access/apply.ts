@@ -117,7 +117,11 @@ export async function applySteps(work: Work): Promise<Attempt> {
 
   /** Writes, then trusts only what the file holds afterwards. */
   async function write(account: string, wanted: Write): Promise<Written> {
-    const session = await connection.run(account, writeScript(wanted));
+    const owner = files.get(account);
+    if (!owner) {
+      return { kind: 'failed', why: 'The account was not read.' };
+    }
+    const session = await connection.run(account, writeScript(wanted, owner));
     if (session.kind === 'refused') {
       return { kind: 'failed', why: session.reason };
     }

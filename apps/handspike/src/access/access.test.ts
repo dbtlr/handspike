@@ -253,6 +253,50 @@ test('a refused replacement keeps the old key, and the next plan says what remov
   expect(accountOf(next, 'dev').warnings.join(' ')).toContain('new key of hub failed');
 });
 
+test.each([
+  [
+    'user ID',
+    () => {
+      node.uids = { dev: 2001 };
+    },
+  ],
+  [
+    'home directory',
+    () => {
+      node.homes = { dev: 'web' };
+    },
+  ],
+])('an account whose %s changes before the write gets nothing', async (_, change) => {
+  node.ssh.accounts = { dev: ['laptop'] };
+  const plan = await node.plan();
+  node.beforeWrite = change;
+  const attempt = await node.apply(plan);
+  expect([attempt.outcome, results(attempt)]).toEqual([
+    'failed',
+    { 'dev/laptop': ['failed', null] },
+  ]);
+  expect(attempt.reason).toContain('not the one that was planned');
+  expect([node.read('dev'), node.read('web')]).toEqual([null, null]);
+});
+
+test.each([
+  ['the starting login', 'ops'],
+  ['another account', 'dev'],
+])(
+  'a key that only the agent named for %s holds is tested through that agent',
+  async (_, owner) => {
+    node.agent = ['desktop'];
+    node.agentOf = (account) => (account === owner ? '/agent' : 'none');
+    node.devices = { desktop: node.keys.desktop };
+    node.ssh.accounts = { dev: ['desktop'], web: ['desktop'] };
+    const attempt = await node.apply(await node.plan());
+    expect(results(attempt)).toEqual({
+      'dev/desktop': ['verified', 'works'],
+      'web/desktop': ['verified', 'works'],
+    });
+  },
+);
+
 test('a file that another program changes during an apply is not overwritten', async () => {
   node.write('dev', '');
   const plan = await node.plan();

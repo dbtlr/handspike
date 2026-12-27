@@ -6,9 +6,11 @@ import type { Host } from '@loomcli/core';
 
 import { parsePublicKey } from './keys.js';
 
-/** What a login test needs: a file for each key it can use, and ssh settings for each account. */
+/** The file that names a key, and the socket of the agent when only an agent can use the key. */
+export type Identity = { agent: string | null; file: string };
+/** What a login test needs: each key it can use, and ssh settings for each account. */
 export type Identities = {
-  keys: ReadonlyMap<string, string>;
+  keys: ReadonlyMap<string, Identity>;
   settings: ReadonlyMap<string, string>;
 };
 type Settings = { account: string; address: string; lines: string[] };
@@ -145,18 +147,21 @@ export async function findIdentities(
     }
   }
 
-  const keys = new Map<string, string>();
+  const keys = new Map<string, Identity>();
   const held = await Promise.all(
-    [...agents]
-      .filter(Boolean)
-      .map((socket) => answer(host, 'ssh-add', ['-L'], { ...host.env, SSH_AUTH_SOCK: socket })),
+    [...agents].filter(Boolean).map(async (agent) => {
+      const lines = await answer(host, 'ssh-add', ['-L'], { ...host.env, SSH_AUTH_SOCK: agent });
+      return { agent, lines };
+    }),
   );
-  for (const line of held.flat()) {
-    const key = usable(line);
-    if (key) {
-      const path = join(folder, `key-${String(keys.size)}.pub`);
-      writeFileSync(path, `${key.id}\n`, { mode: 0o600 });
-      keys.set(key.id, path);
+  for (const { agent, lines } of held) {
+    for (const line of lines) {
+      const key = usable(line);
+      if (key) {
+        const file = join(folder, `key-${String(keys.size)}.pub`);
+        writeFileSync(file, `${key.id}\n`, { mode: 0o600 });
+        keys.set(key.id, { agent, file });
+      }
     }
   }
   await Promise.all(
@@ -165,7 +170,7 @@ export async function findIdentities(
       const [line = ''] = await answer(host, 'ssh-keygen', ['-y', '-P', '', '-f', file]);
       const key = usable(line);
       if (key) {
-        keys.set(key.id, file);
+        keys.set(key.id, { agent: null, file });
       }
     }),
   );

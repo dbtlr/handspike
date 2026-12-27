@@ -59,6 +59,15 @@ test('a key file yields its keys, including limited ones, and what it cannot rea
   ]);
 });
 
+test('an option value that mentions an authority does not make a login key one', () => {
+  const line = `command="log a,cert-authority,\\"b" ${laptop} limited`;
+  expect(readKeys(line).map(({ authority, key }) => [key?.id, authority])).toEqual([
+    [laptop, false],
+  ]);
+  expect(removeKeys(`${line}\n`, new Set([laptop]))).toBe('');
+  expect(readKeys(`cert-authority,command="x" ${laptop}`)[0]?.authority).toBe(true);
+});
+
 test('adding keeps every byte and starts a new line', () => {
   const odd = '# caf\u00e9 \u00ff\r\nnot a key';
   expect(addKeys(odd, [{ device: 'laptop', id: laptop }])).toBe(

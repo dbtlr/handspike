@@ -92,6 +92,8 @@ export function makeNode() {
     admitted: '',
     /** The names of the keys that the operator's agent holds. */
     agent: [] as KeyName[],
+    /** The agent that the operator's settings name for an account. */
+    agentOf: undefined as ((account: string) => string) | undefined,
     /** Runs before each write, as another program on the Node would. */
     beforeWrite: undefined as ((account: string) => void) | undefined,
     calls: [] as string[][],
@@ -105,6 +107,8 @@ export function makeNode() {
     env: {} as Record<string, string>,
     /** The value of FingerprintHash in the operator's settings. */
     fingerprints: 'SHA256',
+    /** Accounts that now have the home directory of another one. */
+    homes: {} as Record<string, string>,
     hostKey: `SHA256:${'a'.repeat(43)}`,
     keys: { desktop, hub: hubKey, laptop },
     /** Drops the connection once a write has been carried out. */
@@ -138,6 +142,8 @@ export function makeNode() {
     /** How often sudo asks for a password before it gives up. */
     tries: 3,
     trusted: true,
+    /** User IDs that differ from the usual ones. */
+    uids: {} as Record<string, number>,
   };
   const keyFile = (account: string) => join(homes, account, '.ssh', 'authorized_keys');
 
@@ -154,10 +160,13 @@ export function makeNode() {
     }
     const child = Bun.spawn(['/bin/sh', '-s'], {
       env: {
-        HOME: join(homes, account),
+        HOME: join(
+          homes,
+          Object.hasOwn(node.homes, account) ? (node.homes[account] ?? '') : account,
+        ),
         NODE_ADMITTED: node.admitted,
         NODE_SYSTEM: node.os === 'darwin' ? 'Darwin' : 'Linux',
-        NODE_UID: String(uids[account]),
+        NODE_UID: String({ ...uids, ...node.uids }[account]),
         NODE_USER: account,
         PATH: [bin, '/usr/bin', '/bin'].join(delimiter),
       },
@@ -228,6 +237,14 @@ export function makeNode() {
     const trusted = file && !(statSync(path).mode & 0o022) ? loginKeys(file) : new Set();
     node.tested.push(`${account} ${String(file.split('\n').filter(Boolean).length)}`);
     const log = [`debug1: Server host key: ssh-ed25519 ${node.hostKey}`];
+    // Without the agent that holds it, ssh can offer a key by its public half and never sign for it.
+    const given = valueAfter(args, '-i');
+    const settings = args.includes('-F') ? readFileSync(valueAfter(args, '-F'), 'utf8') : '';
+    const signs =
+      !given.endsWith('.pub') ||
+      args.some((value) => /^IdentityAgent="?\/agent"?$/u.test(value)) ||
+      (!args.some((value) => value.startsWith('IdentityAgent=')) &&
+        /^identityagent "?\/agent"?$/mu.test(settings));
     let accepted = false;
     for (const key of offersOf(args, account)) {
       const name = `identity ED25519 ${parsePublicKey(key)?.fingerprint ?? ''} explicit`;
@@ -235,7 +252,7 @@ export function makeNode() {
       log.push(`debug1: Offering public key: ${name}`);
       if (trusted.has(key) && !node.refuses(account, key)) {
         log.push(`debug1: Server accepts key: ${name}`);
-        accepted = true;
+        accepted = signs;
       } else if (node.certified) {
         log.push(
           `debug1: Offering public key: ${certificate}`,
@@ -269,7 +286,7 @@ export function makeNode() {
       const lines = [
         'hostname node-b.example.com',
         'port 22',
-        `identityagent ${node.agent.length ? '/agent' : 'none'}`,
+        `identityagent ${node.agentOf?.(valueAfter(args, '-l')) ?? (node.agent.length ? '/agent' : 'none')}`,
         ...node.configured(valueAfter(args, '-l')).map((path) => `identityfile ${path}`),
       ];
       return { stdout: `${lines.join('\n')}\n` };

@@ -59,7 +59,9 @@ function readLine(line: string): KeyLine | null {
     const [, type, data, comment = ''] = /^(\S+)[ \t]+(\S+)(?:[ \t]+(.*))?$/u.exec(rest) ?? [];
     const key = keyOf(type, data);
     if (key) {
-      const authority = /(?:^|,)cert-authority(?:,|$)/iu.test(prefix);
+      // The value of another option may hold the same word, and only inside quotes.
+      const names = prefix.replaceAll(/"(?:\\.|[^"\\])*"/gu, '');
+      const authority = /(?:^|,)cert-authority(?:,|$)/iu.test(names);
       return { authority, comment: Buffer.from(comment, 'latin1').toString(), key };
     }
   }

@@ -308,6 +308,10 @@ export async function connect({ accounts, declared, expected, host, node, passwo
             ControlMaster: 'no',
             IdentitiesOnly: 'yes',
             PreferredAuthentications: 'publickey',
+            // The account's own settings may name another agent, which could not sign for this key.
+            ...(identity.agent === null
+              ? {}
+              : { IdentityAgent: `"${identity.agent.replaceAll('%', '%%')}"` }),
           }),
           '-F',
           settings,
@@ -318,7 +322,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
           'none',
           '-T',
           '-i',
-          identity,
+          identity.file,
           '-l',
           account,
           '--',

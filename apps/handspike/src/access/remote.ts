@@ -153,6 +153,7 @@ export const unwritten: Readonly<Record<number, string>> = {
   42: 'The key file or its folder is now a symbolic link.',
   43: 'The write was refused.',
   44: 'The file changed since it was read.',
+  46: 'The account is not the one that was planned.',
 };
 
 // Fills a temporary file, named by a shell variable, from the script itself.
@@ -161,12 +162,15 @@ const put = (name: string, text: string) =>
 
 /** Null stands for no file, on either side. */
 export type Write = { from: string | null; mode: string; to: string | null };
+type Owner = Pick<Seen, 'home' | 'uid'>;
 
 /** Replaces the running account's key file as a whole, only while it still holds `from`. */
-export function writeScript({ from, mode, to }: Write): string {
+export function writeScript({ from, mode, to }: Write, { home, uid }: Owner): string {
   return [
     '{',
     'umask 077',
+    `[ "$(id -u)" = ${String(uid)} ] || exit 46`,
+    `[ "$HOME" = "$(echo ${Buffer.from(home, 'latin1').toString('base64')} | base64 -d)" ] || exit 46`,
     'cd "$HOME" || exit 41',
     'file=.ssh/authorized_keys',
     '[ ! -L .ssh ] && [ ! -L "$file" ] || exit 42',
