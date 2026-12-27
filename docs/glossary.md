@@ -14,3 +14,7 @@
 - **Plan** — a dated preview of one installation's steps bound to its plan revision and observed state.
 - **Adoption** — accepting management of an existing item without installing it again.
 - **Handback** — explicitly ending management while leaving an item in place.
+- **Device** — something that connects with its own key, known by one name and one public key, and approved for login accounts on Nodes.
+- **Starting login** — the account on a Node that the operator can already log in to, from which access to its other accounts is changed.
+- **Default login** — the account an interactive login to a Node uses when none is named.
+- **Managed key** — a device's public key on one account that Handspike installed or took over, and may therefore remove.

@@ -44,4 +44,8 @@ On a disposable Node with Homebrew, use the workspace above and replace the exam
 
 Removing the last selection of a managed package proposes an uninstall, including for an adopted package. To leave it installed, generate a separate plan with `--node node-a --hand-back` instead. Review that plan before applying. An inventory refresh never approves changes. See [reviewed changes](docs/changes.md) for withdrawal, verification and failure handling. The same three commands are available over operator MCP.
 
+## Approve a device for login
+
+List your devices' public keys and each Node's login accounts in `fleet.json`. Then preview and apply the change from the Hub machine, using an SSH login you already have. See [device access](docs/access.md) for the declaration, the sudo password and what happens when a login breaks.
+
 See the [principles](docs/principles.md), [architecture](docs/architecture.md), [glossary](docs/glossary.md) and [test rig](packages/test-rig/README.md).
