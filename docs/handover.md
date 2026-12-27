@@ -4,13 +4,14 @@ Move the packages of one Node from an existing updater, such as a daily `brew up
 
 Keep one rule throughout: at most one automatic writer per Node. Handspike and another updater do not wait for each other. Homebrew locks single formulae and its own metadata update, not a whole apply, so two updaters can mix their work.
 
-The order of the steps enforces the rule. An Agent without `--allow-apply` refuses every change. While the old updater can still write, the Agent does not have that permission.
+The order of the steps enforces the rule. An Agent without `--allow-apply` [refuses every apply and every task that acts](changes.md#permission-and-scope). While the old updater can still write, the Agent does not have that permission.
 
 ## Before you start
 
 - Hand over one Node at a time, while it is awake and connected. For a Node that is away, wait until it returns.
-- Start its Agent with `--inventory-as <account>` only. Use the account that owns the package manager.
+- Start its Agent without `--allow-apply`. Set `--inventory-as` to the account that owns the package manager. If the Agent runs as another user, it also needs [`--inventory-sudo`](inventory.md#operator-contract).
 - List everything that writes to the package manager on that Node: scheduled jobs, deployment tools, and scripts that other tools call.
+- Save the definition of the old job. You need it to give the Node back.
 - Save the installed names and versions, the taps, and the pins. You compare them at the end.
 - Try the steps on a disposable Node first.
 
@@ -19,7 +20,7 @@ The order of the steps enforces the rule. An Agent without `--allow-apply` refus
 1. Take the package manager out of the old updater on that Node. If the same job updates other tools, keep those steps. Check that they do not depend on a step you remove.
 2. Make sure that no other tool restores the old job, for example at its next deployment.
 3. Check that the old job is not running and that the scheduler holds the new version of it.
-4. Restart the Agent with `--inventory-as <account> --allow-apply --allow-scheduled`.
+4. Restart the Agent with the same options, and add `--allow-apply --allow-scheduled`.
 5. In `fleet.json`, select the recipe for the Node, for example with a tag. List the packages that you want Handspike to manage. If the recipe already has a schedule, it covers this Node from now on.
 6. Run `handspike plan --state ./hub --recipe homebrew --node node-a`. A package that is already installed shows `adopt`, which changes nothing on the Node. An `install` means that a listed package is missing. Read every step.
 7. Apply the plan by its ID, and plan again. The new plan has no actions.
@@ -43,7 +44,7 @@ A request can reach a Node that still has its old updater, for example because i
 
 Do this while the Node is connected, and finish every step before the next one. The old updater returns last.
 
-1. Run `handspike history --state ./hub --recipe homebrew --node node-a --owed`. Wait for that work to end, or [cancel](owed.md#cancel) it. **Do not skip this step.** Owed work follows `fleet.json` as it stands when the work runs, so an owed apply uninstalls the packages that you deselect in the next step.
+1. Run `handspike history --state ./hub --recipe homebrew --node node-a --owed`. Wait for that work to end, or [cancel](owed.md#cancel) it. Until step 4 is `verified`, nobody may request another normal apply of this recipe for the Node. **Do not skip this step.** Owed work follows `fleet.json` as it stands when the work runs, so an owed apply uninstalls the packages that you deselect in the next step.
 2. In `fleet.json`, change the selection so that this recipe no longer selects the Node. Keep the recipe and the Node's definition.
    - If only this recipe selects by a tag, remove that tag from the Node.
    - If another recipe selects by the same tag, keep the tag and change this recipe's own `on`. Removing a shared tag also withdraws the Node from the other recipe. An apply that the other recipe still owes then uninstalls its packages.
