@@ -13,6 +13,6 @@ Build the programs with `mise install`, `bun install` and `bun run --filter '*' 
 4. Run `handspike-agent serve --pairing ./hub/pairings/node-a.json`.
 5. Repeat the status command. Check for `connected` and a UTC last-seen time. Stop the Agent to see `disconnected`. Start it again with the same file to reconnect.
 
-For two machines, start the Hub with `--listen` set to a specific address the Node can reach, such as `hub.example.com:7420`. Transfer only that Node’s pairing file over a trusted private channel. Keep it readable only by the Agent account. Anyone with a copy can impersonate that Node. Use a new Hub directory for a fresh start.
+For two machines, use a new Hub directory. Before pairing, start the Hub with `--listen` set to a specific address the Node can reach, such as `hub.example.com:7420`. Pair the Node in that directory. Transfer only that Node’s pairing file over a trusted private channel. Keep it readable only by the Agent account. Anyone with a copy can impersonate that Node. Use a new Hub directory for a fresh start.
 
 See the [principles](docs/principles.md), [architecture](docs/architecture.md), [glossary](docs/glossary.md) and [test rig](packages/test-rig/README.md).
