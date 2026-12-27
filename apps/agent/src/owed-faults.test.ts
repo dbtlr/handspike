@@ -376,9 +376,10 @@ test('two waiting schedules that cannot be saved leave the Hub free until the ne
 
 test('a run that had to wait still starts before one that came due later', async () => {
   const w = await taskSetup();
+  // The file lists the later time first.
   w.schedule({
-    early: { daily: '12:30', run: act('early') },
-    late: { daily: '13:00', run: act('late') },
+    afternoon: { daily: '13:00', run: act('late') },
+    noon: { daily: '12:30', run: act('early') },
   });
   await w.checkAt('2027-01-10T12:05:00Z');
   await w.connect(true, true, true);
