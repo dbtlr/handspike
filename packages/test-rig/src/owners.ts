@@ -19,9 +19,12 @@ async function checkouts(host: Host): Promise<string[]> {
     if (result.code !== 0) {
       return [];
     }
+    // An empty line ends each checkout. Git marks one whose folder is gone as prunable.
     return result.stdout
-      .split('\0')
-      .filter((line) => line.startsWith('worktree '))
+      .split('\0\0')
+      .map((entry) => entry.split('\0'))
+      .filter((lines) => !lines.some((line) => /^prunable(?: |$)/u.test(line)))
+      .flatMap((lines) => lines.filter((line) => line.startsWith('worktree ')))
       .map((line) => line.slice('worktree '.length));
   } catch {
     // The owner is only advice in a message, so a Mac without git still gets the message.

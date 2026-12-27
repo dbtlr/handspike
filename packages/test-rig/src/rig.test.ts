@@ -24,6 +24,10 @@ class FakeMac implements Host {
   vms = new Map<string, FakeVm>();
   /** The checkouts `git worktree list` reports; undefined makes git fail. */
   worktrees: string[] | undefined = [];
+  /** Checkouts whose folder is gone, which git still lists until they are pruned. */
+  prunable: string[] = [];
+  /** When true, `tart delete` fails and the VM stays. */
+  deleteFails = false;
   calls: { argv: string[]; options: RunOptions }[] = [];
   nextAddress = 10;
   /** When set, `tart run` exits at once with this code after writing `runLog` to its log. */
@@ -59,7 +63,14 @@ class FakeMac implements Host {
     if (argv[0] === 'git') {
       return this.worktrees === undefined
         ? fail('not a git repository')
-        : ok(this.worktrees.map((path) => `worktree ${path}\0HEAD 0000\0\0`).join(''));
+        : ok(
+            [
+              ...this.worktrees.map((path) => `worktree ${path}\0HEAD 0000\0\0`),
+              ...this.prunable.map(
+                (path) => `worktree ${path}\0HEAD 0000\0prunable gitdir file is gone\0\0`,
+              ),
+            ].join(''),
+          );
     }
 
     const [, command, ...rest] = argv;
@@ -123,6 +134,9 @@ class FakeMac implements Host {
         return ok();
       }
       case 'delete': {
+        if (this.deleteFails) {
+          return fail('the disk is busy');
+        }
         return this.vms.delete(rest[0] ?? '') ? ok() : fail('no such VM');
       }
       default: {
@@ -264,6 +278,17 @@ describe('up', () => {
     expect(message).not.toMatch(/rig:down|--guest/);
     expect([...mac.vms.keys()]).toEqual([otherLinux]);
     expect(mac.commandLines().some((line) => line.startsWith('tart clone'))).toBe(false);
+  });
+
+  test('says that the owner is unknown when its checkout was deleted without telling git', async () => {
+    addVm(otherLinux);
+    mac.worktrees = ['/repo'];
+    mac.prunable = [otherCheckout];
+
+    const message = await failureOf(up({ stateDir }, deps));
+
+    expect(message).toContain(`${otherLinux} (owner unknown)`);
+    expect(message).not.toContain(otherCheckout);
   });
 
   test('says that the owner is unknown when no checkout matches or git fails', async () => {
@@ -477,7 +502,7 @@ describe('status', () => {
   });
 });
 
-test('status throws when another checkout replaced a test machine at the same address', async () => {
+test('status throws when a later start replaced a test machine at the same address', async () => {
   await up({ only: ['linux'], stateDir }, deps);
   const replaced = mac.vms.get(linuxName);
   if (replaced) {
@@ -574,6 +599,43 @@ describe('down', () => {
     expect(await down({ stateDir }, deps)).toEqual({ removed: [] });
     expect(existsSync(stateDir)).toBe(false);
     expect([...mac.vms.keys()]).toEqual([otherLinux]);
+  });
+
+  // A rig from before names had an owner, and one whose checkout was moved or copied. Other
+  // checkouts can have a test machine of the recorded name, so the record proves nothing.
+  test.each(['handspike-rig-linux', otherLinux])(
+    'keeps the state and fails when rig.json names %s, which is not its own by name',
+    async (recorded) => {
+      await up({ only: ['linux'], stateDir }, deps);
+      const record = join(stateDir, 'rig.json');
+      writeFileSync(record, readFileSync(record, 'utf8').replaceAll(linuxName, recorded));
+      mac.vms.clear();
+      addVm(recorded);
+      const files = readdirSync(stateDir);
+
+      const message = await failureOf(down({ stateDir }, deps));
+
+      expect(message).toContain(recorded);
+      expect(message).toContain('Remove an abandoned test machine');
+      expect(message).not.toContain('--guest');
+      expect([...mac.vms.keys()]).toEqual([recorded]);
+      expect(readdirSync(stateDir)).toEqual(files);
+
+      mac.vms.clear();
+      expect(await down({ stateDir }, deps)).toEqual({ removed: [] });
+      expect(existsSync(stateDir)).toBe(false);
+    },
+  );
+
+  test('keeps the state when a test machine cannot be removed, so that down can run again', async () => {
+    await up({ only: ['linux'], stateDir }, deps);
+    mac.deleteFails = true;
+
+    await expect(down({ stateDir }, deps)).rejects.toThrow(/the disk is busy/);
+    expect(existsSync(join(stateDir, 'rig.json'))).toBe(true);
+
+    mac.deleteFails = false;
+    expect(await down({ stateDir }, deps)).toEqual({ removed: [linuxName] });
   });
 
   test('with a guest, removes exactly that test machine and keeps its own rig', async () => {

@@ -444,9 +444,22 @@ async function removeGuest(host: Host, name: string): Promise<void> {
   await removeVm(host, vm.name, vm.running);
 }
 
+/** The names in `rig.json`, or none when it is missing or unreadable. */
+function recordedNames(stateDir: string): string[] {
+  try {
+    return readRig(stateDir)?.machines.map((machine) => machine.name) ?? [];
+  } catch (error) {
+    if (error instanceof RigStateError) {
+      return [];
+    }
+    throw error;
+  }
+}
+
 /**
  * Remove the test machines that the state directory's rig started, recorded or not, and the files
- * it wrote. Throws when there is nothing of its own to remove but another rig exists.
+ * it wrote. Throws when there is nothing of its own to remove but another rig exists, and keeps the
+ * files when they record a test machine that still exists but is not its own by name.
  */
 export async function down(options: DownOptions, deps: RigDeps): Promise<{ removed: string[] }> {
   if (options.guest !== undefined) {
@@ -462,6 +475,15 @@ export async function down(options: DownOptions, deps: RigDeps): Promise<{ remov
   const failure = firstFailure(results);
   if (failure !== undefined) {
     throw failure;
+  }
+  // The rig of a moved checkout, or one from before names had an owner. Another checkout can have a
+  // test machine of that name by now, so the record alone does not make it safe to remove.
+  const recorded = recordedNames(stateDir);
+  const unproven = namesOf(others).filter((name) => recorded.includes(name));
+  if (unproven.length > 0) {
+    throw new RigError(
+      `${stateDir} records ${unproven.join(', ')}, but the name does not show that this rig started it. Nothing of it was removed. See "Remove an abandoned test machine" in packages/test-rig/README.md.`,
+    );
   }
   const hadFiles = removeRigFiles(stateDir);
   if (own.length === 0 && !hadFiles && others.length > 0) {

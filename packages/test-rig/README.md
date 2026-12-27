@@ -7,7 +7,7 @@ The rig has two test machines, both [Tart](https://tart.run) virtual machines cl
 - `handspike-rig-linux-<owner>`: Debian 13, booting systemd.
 - `handspike-rig-macos-<owner>`: macOS 15, with Remote Login on.
 
-`<owner>` is eight hexadecimal digits, a hash of the path of the state directory that the rig was started with. Each checkout has its own state directory, so the name of a test machine tells which checkout started it.
+`<owner>` is eight hexadecimal digits, a hash of the path of the state directory that the rig was started with. The name of a test machine therefore tells which state directory it belongs to, and which checkout when that is the checkout's default state directory.
 
 The rig mounts no Mac folder into a test machine, and starts it with `--no-graphics --no-clipboard`, so a command that goes wrong as root has no mounted path to the Mac's files. A test machine does have network access through the Mac, which is how the Mac reaches it. So the Mac's own listening services, such as Remote Login when it is on, are reachable from a test machine, and a command that acts on the network, such as one that joins a tailnet, can reach beyond it.
 
@@ -32,12 +32,12 @@ Run these from the repository root.
 
 - `bun run rig:up`: start both test machines, then print how to reach each. Add `--only linux` or `--only macos` to start one.
 - `bun run rig:status`: print how to reach this checkout's test machines, or `No test rig runs.` when no test machine exists on the Mac. It exits with status 1 when this checkout's state and its virtual machines disagree, and names `rig:down`. It also exits with status 1 when only another rig exists, and names that rig's owner.
-- `bun run rig:down`: stop and remove this checkout's test machines and the rig's state. It never removes a test machine that another checkout started. When only those exist, it removes nothing, names their owner, and exits with status 1.
+- `bun run rig:down`: stop and remove this checkout's test machines and the rig's state. It never removes a test machine that another checkout started. When only those exist and this checkout has no state to clear, it removes nothing, names their owner, and exits with status 1.
 - `bun run rig:down --guest <name>`: remove one test machine, whoever started it. Read [Remove an abandoned test machine](#remove-an-abandoned-test-machine) first.
 
 There is one rig on the Mac at a time. `up` refuses to start while any test machine exists, or while the state directory holds a `rig.json`. So `up --only macos` after `up --only linux` is refused too. The refusal names `rig:down` only when the rig is this checkout's own. For any other rig it names the owner and says to wait.
 
-`down` succeeds when no test machine exists. It needs no `rig.json`, so it also removes what an interrupted `up` left behind.
+`down` succeeds when no test machine exists, and when it only clears state that an earlier rig of this checkout left behind. It needs no `rig.json`, so it also removes the test machines of an interrupted `up`. It keeps the state and exits with status 1 when `rig.json` names a test machine that still exists but whose `<owner>` is not this checkout's. That happens when the checkout was moved while its rig ran, or when an older version of the rig, which gave names no `<owner>`, started it. [Remove an abandoned test machine](#remove-an-abandoned-test-machine) says what to do.
 
 When `up` fails partway, it removes the virtual machines it cloned and its own state files before it reports the failure. If a virtual machine's `tart run` ends while `up` waits on it, `up` stops waiting on that machine and fails with Tart's log, once the other test machine has finished starting. When a failed `up` leaves a test machine of its own behind, its error names it and `rig:down`; when removing them fails too, the error gives both failures and `rig:down`.
 
@@ -52,13 +52,13 @@ while tart list --source local --quiet | grep -q '^handspike-rig-'; do sleep 15;
 bun run rig:up && echo 'The rig is yours.'
 ```
 
-If `up` refuses, another checkout started first. Wait again, and run nothing that needs the rig. In a script, stop when `up` fails.
+If `up` refuses, run nothing that needs the rig. When the refusal names another rig, another checkout started first, so wait again. When it names `rig:down`, this checkout has a rig or its state, so clear that first. In a script, stop when `up` fails.
 
 The rig takes no lock. Two `up` commands that overlap can both find no test machine and both start. With separate state directories, neither removes the other's test machines, but together they can exceed the limit on macOS virtual machines, and the later one then fails with Tart's error. With the same state directory they interfere: the slower one can remove the state that the other recorded.
 
 ### Remove an abandoned test machine
 
-A refusal says `owner unknown` when no checkout in `git worktree list` has the default state directory that the name stands for. The test machine then belongs to one of these:
+A refusal says `owner unknown` when no checkout in `git worktree list` has the default state directory that the name stands for, or when git cannot list the checkouts. If `git worktree list` fails, any checkout can be the owner. Otherwise the test machine belongs to one of these:
 
 - A rig integration test that runs now. Those tests keep their state in a directory of their own.
 - A checkout that was moved or removed while its rig ran, or a test that was stopped partway. Its test machines are abandoned.
@@ -70,7 +70,7 @@ Remove a test machine only when you know that nobody uses it. First make sure th
 bun run rig:down --guest handspike-rig-linux-1a2b3c4d
 ```
 
-The command removes that virtual machine alone. The state that its rig recorded stays in the state directory of its owner, whose next `rig:down` clears it.
+The command removes that virtual machine alone. The state that its rig recorded stays. When the owner is a checkout, its next `rig:down` clears that state. The state of a rig integration test stays in a folder under `.scratch/tests/` of the checkout that ran it, until someone deletes the folder.
 
 ### Reach the test machines
 
@@ -145,7 +145,7 @@ function down(options?: DownOptions): Promise<{ removed: string[] }>; // names o
 
 `status` returns null when no test machine exists and the state directory holds no `rig.json`. It returns the rig when `rig.json` names exactly the test machines of this state directory, all of them running, at the addresses they have, with the host keys it recorded. Each start makes new host keys, so a test machine from a later start does not pass, even at the same address. When the record and those test machines disagree, it throws an error that names `rig:down`. When the state directory has no rig but another rig exists, it throws an error that names the other rig's owner. The commands use the default state directory; a caller that passed its own `stateDir` clears it with `down` and the same `stateDir`.
 
-`down` removes the test machines whose names carry the `<owner>` of the state directory, whether or not `rig.json` lists them, and the rig's files. When it finds neither and another rig exists, it throws an error that names the other rig's owner.
+`down` removes the test machines whose names carry the `<owner>` of the state directory, whether or not `rig.json` lists them, and the rig's files. When it finds neither and another rig exists, it throws an error that names the other rig's owner. When `rig.json` names a test machine that exists with another `<owner>` or none, `down` keeps the files and throws an error that names the test machine.
 
 With `guest`, `down` removes the test machine with exactly that name and touches no state directory. It throws when the name does not start with `handspike-rig-` or no such test machine exists.
 
