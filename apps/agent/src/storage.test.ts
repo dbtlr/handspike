@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { pairing } from '@handspike/api/connection.js';
 import type { History } from '@handspike/api/tasks.js';
+import { startHub } from '@handspike/hub/src/hub.js';
 import {
   applyPlan,
   planChanges,
@@ -10,6 +11,8 @@ import {
   request,
   runTask,
 } from '@handspike/service/operator.js';
+import { runOpenssl } from '@handspike/testing/openssl.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 
 import { connectAgent } from './connection.js';
@@ -185,6 +188,29 @@ test('a clock that was once ahead neither silences a schedule nor repeats a run'
   expect(runs).toEqual(['12:30 ran verified', '13:00 ran verified']);
 });
 
+test('a time already missed, skipped or waiting is not decided again after a clock correction', async () => {
+  const w = await scheduled();
+  await w.checkAt('2027-01-10T12:40:00Z');
+  await w.checkAt('2027-01-10T12:29:00Z');
+  await w.checkAt('2027-01-10T12:30:01Z');
+  w.script('a wait');
+  const mine = w.run();
+  await expect.poll(() => w.log().length).toBe(2);
+  await w.checkAt('2027-01-10T13:00:01Z');
+  await w.checkAt('2027-01-10T12:59:50Z');
+  await w.checkAt('2027-01-10T13:00:05Z');
+  w.go();
+  await mine;
+  await w.settled(2);
+  expect((await w.history()).toSorted()).toEqual(['12:30 missed', '13:00 ran verified', 'run']);
+  // A restart after a correction must not call a finished run missed.
+  await w.checkAt('2027-01-10T12:59:50Z');
+  await w.stop();
+  w.clock.time = Date.parse('2027-01-10T13:10:00Z');
+  await w.restart();
+  expect((await w.history()).toSorted()).toEqual(['12:30 missed', '13:00 ran verified', 'run']);
+});
+
 test('time missed under an invalid workspace stays missed when the repair edits the schedule', async () => {
   const w = await scheduled();
   writeFileSync(join(w.fleet, 'fleet.json'), '{');
@@ -204,4 +230,14 @@ test('the client sets no idle limit on a run, which can stay silent for an hour'
   onTestFinished(() => spy.mockRestore());
   await w.run();
   expect(spy.mock.calls[0]?.[1]).toMatchObject({ timeout: false });
+});
+
+test('a Hub without a workspace says so for every operation that needs one', async () => {
+  const dir = join(makeScratchDirectory('bare'), 'hub');
+  const hub = await startHub(dir, '127.0.0.1:0', runOpenssl);
+  onTestFinished(async () => hub.stop());
+  const call = { input: {}, preview: false, task: 'act' };
+  await expect(applyPlan(dir, 'sample', crypto.randomUUID())).rejects.toThrow(/--fleet/u);
+  await expect(planChanges(dir, 'sample')).rejects.toThrow(/--fleet/u);
+  await expect(runTask(dir, 'sample', call)).rejects.toThrow(/--fleet/u);
 });

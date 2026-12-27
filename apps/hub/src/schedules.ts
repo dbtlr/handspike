@@ -97,24 +97,36 @@ export function scheduler({
       ],
     ]);
   }
-  const began = ({ name, recipe }: Cursor, due: number) =>
-    runs
-      .entries(recipe)
-      .some(
-        (e) =>
-          e.kind === 'run' &&
-          e.trigger.kind === 'schedule' &&
-          e.trigger.name === name &&
-          Date.parse(e.trigger.due) === due,
-      );
+  /** Tell which times history already accounts for, as run, missed or skipped. */
+  function recorded({ name, recipe }: Cursor) {
+    const ran = new Set<number>();
+    const spans: [first: number, last: number][] = [];
+    for (const e of runs.entries(recipe)) {
+      if (e.kind === 'schedule' && e.schedule === name) {
+        spans.push([Date.parse(e.first), Date.parse(e.last)]);
+      } else if (e.kind === 'run' && e.trigger.kind === 'schedule' && e.trigger.name === name) {
+        ran.add(Date.parse(e.trigger.due));
+      }
+    }
+    return (due: number) =>
+      ran.has(due) || spans.some(([first, last]) => first <= due && due <= last);
+  }
+  function undecided(c: Cursor, times: number[]) {
+    if (!times.length) {
+      return times;
+    }
+    const known = recorded(c);
+    return times.filter((due) => !known(due));
+  }
 
   function recordStoppedTime() {
     const now = clock.now();
     for (const c of cursors.values()) {
       // A run saves its entries before its cursor. A crash between the two is not a miss.
-      const waited = c.waiting !== null && !began(c, c.waiting) ? [c.waiting] : [];
+      const waited = c.waiting === null ? [] : [c.waiting];
+      const times = [...new Set([...waited, ...passed(c, now)])];
       const reason = 'The Hub was stopped or had no valid workspace.';
-      note(c, 'missed', [...waited, ...passed(c, now)], reason);
+      note(c, 'missed', undecided(c, times), reason);
       c.waiting = null;
       c.through = now;
     }
@@ -185,9 +197,12 @@ export function scheduler({
 
   /** Record the times that came too late, and return the ones that can still run. */
   function recordLate(c: Cursor, now: number) {
-    // After a clock correction, a time can come round again. It never runs twice.
+    // After a clock correction, a time can come round again. It is never decided twice.
     c.through = Math.min(c.through, now);
-    const times = passed(c, now).filter((due) => !began(c, due));
+    const times = undecided(
+      c,
+      passed(c, now).filter((due) => due !== c.waiting),
+    );
     const late = times.filter((due) => now - due > lateAfter);
     note(
       c,

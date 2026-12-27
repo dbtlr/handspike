@@ -46,7 +46,7 @@ Removing the last selection of a managed package proposes an uninstall, includin
 
 ## Update on request or on a schedule
 
-A task upgrades packages that a reviewed plan already adopted or installed. It never adds or removes one.
+By default a task upgrades only packages that a reviewed plan already adopted or installed. A schedule can use the input `{"all":true}` to upgrade every installed formula. A task never changes which packages are managed.
 
 1. Preview with `handspike run --state ./hub --recipe homebrew --task update --input '{"formulae":["gh"]}' --preview`. Leave out `--input` to cover every managed formula.
 2. Run the same command without `--preview`. The Agent needs `--allow-apply`. The result lists each upgrade, anything held back and other packages that moved with it.

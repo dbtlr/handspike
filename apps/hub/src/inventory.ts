@@ -157,6 +157,9 @@ export function recipeEndpoint(
     if (request.method === 'POST' && slot.busy) {
       return new Response(null, { status: 429 });
     }
+    if (!workspace && !/^\/(?:findings|history)\//u.test(request.url.pathname)) {
+      return new Response(null, { status: 400 });
+    }
     try {
       const work = async () => answer(request, links);
       return Response.json(await (request.method === 'POST' ? slot.take(work) : work()));

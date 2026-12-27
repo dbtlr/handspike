@@ -15,10 +15,12 @@ import { run, unstarted } from '@handspike/api/tasks.js';
 import type { Run, Unstarted } from '@handspike/api/tasks.js';
 import { z } from 'zod';
 
-const line = z.strictObject({
+const saved = z.strictObject({
   entry: z.discriminatedUnion('kind', [run, unstarted]),
   key: z.string(),
 });
+/** One line holds everything one save changed, so a crash keeps all of it or none. */
+const line = z.array(saved);
 type Entry = Run | Unstarted;
 
 /** The Hub's life, distinct from one listener's. Nothing may write once another Hub can start. */
@@ -48,14 +50,15 @@ function load(path: string) {
   // Only a crash during the last append can leave text after the final newline.
   lines.pop();
   for (const text of lines) {
-    const { entry, key } = line.parse(JSON.parse(text));
-    entries.set(key, entry);
+    for (const { entry, key } of line.parse(JSON.parse(text))) {
+      entries.set(key, entry);
+    }
   }
   const tmp = `${path}.${crypto.randomUUID()}`;
   const length = write(
     tmp,
     'wx',
-    [...entries].map(([key, entry]) => `${JSON.stringify({ entry, key })}\n`).join(''),
+    [...entries].map(([key, entry]) => `${JSON.stringify([{ entry, key }])}\n`).join(''),
   );
   renameSync(tmp, path);
   return { entries, length };
@@ -81,8 +84,8 @@ export function runStore(dir: string, lifetime: Lifetime) {
         throw new Error('Hub stopped');
       }
       const loaded = open(recipe);
-      const lines = changed.map(([key, entry]) => `${JSON.stringify({ entry, key })}\n`);
-      loaded.length = write(file(recipe), 'a', lines.join(''), loaded.length);
+      const batch = JSON.stringify(changed.map(([key, entry]) => ({ entry, key })));
+      loaded.length = write(file(recipe), 'a', `${batch}\n`, loaded.length);
       for (const [key, entry] of changed) {
         loaded.entries.set(key, structuredClone(entry));
       }

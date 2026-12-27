@@ -1,7 +1,11 @@
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import type { Run } from '@handspike/api/tasks.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
+
+import { runStore } from './run-store.js';
 
 test('a part-written entry is removed, so later entries and the next start stay readable', () => {
   const dir = makeScratchDirectory('store');
@@ -22,4 +26,40 @@ console.log(JSON.stringify([saved,open().entries('sample').map(e=>e.input)]))`;
     ['one', 'EFBIG', 'three'],
     ['a', 'b'],
   ]);
+});
+
+test('a crash inside an append loses that whole save, never part of it', () => {
+  const dir = makeScratchDirectory('batch');
+  const at = '2027-01-10T12:00:00.000Z';
+  const entry = (task: string): Run => ({
+    account: 'user',
+    at,
+    finishedAt: at,
+    id: '00000000-0000-4000-8000-000000000000',
+    input: {},
+    kind: 'run',
+    node: 'node-a',
+    outcome: 'skipped',
+    quiet: 0,
+    revision: 'r',
+    steps: [],
+    task,
+    trigger: { kind: 'operator' },
+  });
+  const open = () => runStore(dir, { closed: false });
+  const tasks = () =>
+    open()
+      .entries('sample')
+      .map((e) => (e.kind === 'run' ? e.task : ''));
+  const store = open();
+  store.save('sample', [['0', entry('before')]]);
+  store.save('sample', [
+    ['1', entry('update')],
+    ['2', entry('inspect')],
+  ]);
+  const file = join(dir, 'runs-sample.jsonl');
+  const text = readFileSync(file, 'utf8');
+  expect(tasks()).toEqual(['before', 'update', 'inspect']);
+  writeFileSync(file, text.slice(0, -40));
+  expect(tasks()).toEqual(['before']);
 });
