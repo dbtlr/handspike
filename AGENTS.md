@@ -2,7 +2,7 @@
 
 ## Commands
 
-mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`vp`), which runs the other tools.
+mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`vp`), which runs the other tools. Run `bun install` first in a new checkout or worktree; the checks and the tests fail without it.
 
 - `mise install`: install the pinned Bun and Node.js.
 - `bun install`: install dependencies and the git hooks.
@@ -13,11 +13,15 @@ mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`v
 - `bun run skills:loom`: install Loom's `loom-typescript` and `loom-changelog` skills for agents. Run it after every Loom update.
 - `bun run rig:up`, `bun run rig:status`, `bun run rig:down`: start, show, and remove the test rig, throwaway Linux and macOS virtual machines to try Hub and Agent work on before it touches a real Node. They need a Mac with Tart. `packages/test-rig/README.md` describes the rig.
 
+Commit `bun.lock` with every `package.json` change that alters it, because CI installs with `--frozen-lockfile`. `bun run verify` does not notice a stale lockfile.
+
+Two tests run only on the rig, never in CI. Before a pull request is ready, run each one whose subject it touches, and name it in the pull request: the device access test for code in `apps/handspike/src/access` or its commands, `access.ts` and `ssh.ts` in `apps/handspike/src/commands`, and the integration test for code in `packages/test-rig`. The rig README gives both commands.
+
 `skills:loom` runs `loom init` in `apps/handspike`, whose `loom.config.json` names the repository root as the skill root, so Loom writes the skills to `.agents/skills/` there and links each from `.claude/skills/`. The `loom-changelog` skill applies to `apps/handspike`, the one package with a `.changes/` folder.
 
 Loom's lint rules, such as `host-bypass`, come from `@loomcli/eslint-plugin`, a development dependency of the root package because the root `vite.config.ts` loads it. `vite.config.ts` turns on the plugin's `configs.oxlint` rule set for every package in `apps/` and `packages/`. `packages/test-rig` turns `host-bypass` off, because the rig is a plain Bun script, not a Loom application. The plugin requires the exact `@loomcli/core` version it was released with, so a Loom update moves it to the same version as the `@loomcli/*` packages, which every package that uses Loom pins at one version.
 
-The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does.
+The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does. Commit through the hook. Use `--no-verify` only for a commit that cannot pass alone, and say so in its message.
 
 CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node.js from `mise.toml`, so a version bump there reaches CI too. A GitHub ruleset on `main` refuses a merge or a direct push of a commit whose `verify` check has not passed, for administrators too. The ruleset names the check, so rename the job in `ci.yml` only together with the ruleset; otherwise no pull request can merge.
 
@@ -45,6 +49,10 @@ A TypeScript file that no `tsconfig.json` covers is still type-checked, but with
 Tests sit beside their module as `<module>.test.ts` and import from `vite-plus/test`, not from `bun:test`. Vitest runs them on the Bun runtime, so a test can load a `bun:` module or use the `Bun` global. Without `bun --bun`, `vp test` runs them on Node.js, where those fail. Bun's own matchers, such as `toStartWith`, do not exist in Vitest.
 
 A test keeps its files in a folder from `makeScratchDirectory(prefix)` of `@handspike/testing/scratch.js`, called in the test or a `beforeEach`, and not in a concurrent test. The folder sits under `.scratch/tests/` at the root of the checkout, which git ignores, and is removed when the test finishes, after its `afterEach` hooks run. A run stopped part way leaves its folders there, and `rm -r .scratch/tests` removes them all. A lint rule refuses `tmpdir` from `node:os` in a test, because nothing removes a folder left in the system temporary folder and no one can tell whose it is. A scratch folder is inside the handspike repository, so a test whose fixture must not find a git repository above it sets `GIT_CEILING_DIRECTORIES` to the `scratchRoot` that the module exports.
+
+A test never reaches the machine's own `sudo`; use a stand-in. CI's runner allows every `sudo` command without a password, so such a test would pass or fail by the machine.
+
+Run a changed test that drives `openssl` twice before pushing: with macOS's `/usr/bin/openssl`, which is LibreSSL, and with OpenSSL 3 or later first on `PATH`. CI has only OpenSSL.
 
 Use real scratch directories for state. Exercise the connection on loopback with disposable credentials. Keep all machine changes inside the disposable rig.
 
