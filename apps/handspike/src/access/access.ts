@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import type { Host } from '@loomcli/core';
 
@@ -6,10 +7,11 @@ import { applySteps } from './apply.js';
 import { AccessError, declare, readFleet } from './declaration.js';
 import type { Declaration } from './declaration.js';
 import { parsePublicKey } from './keys.js';
+import { afterReset, differencesOf, ownerOf, questionFor } from './owner.js';
 import { accountsOf, own, planAccounts } from './plan.js';
 import type { Facts, Observed } from './plan.js';
 import { openRecord } from './record.js';
-import type { AccountPlan, Attempt, Held, Plan } from './record.js';
+import type { AccountPlan, Attempt, Forgotten, Held, Plan } from './record.js';
 import { probeScript, readObserved, readProbe, readScript } from './remote.js';
 import type { AccountFact } from './remote.js';
 import { connect, HostKeyChangedError } from './ssh.js';
@@ -51,18 +53,21 @@ async function observe(
   return 'blocked' in seen ? seen : { ...seen, remoteLogin: fact.remoteLogin };
 }
 
-/** Works out the plan from the Node as it is now, with a digest of everything it depends on. */
+/** Reads the Node and each account as they are now. */
 async function survey(
   connection: Connection,
   {
+    accounts,
     declared,
-    held,
     node,
     signal,
-  }: Pick<Facts, 'declared' | 'held'> & Pick<Request, 'signal'> & { node: string },
+  }: Pick<Request, 'signal'> & {
+    accounts: readonly string[];
+    declared: Declaration;
+    node: string;
+  },
 ) {
   const { connectAs } = declared;
-  const accounts = accountsOf(declared, held);
   const session = await connection.run(connectAs, probeScript(accounts));
   const probe = session.kind === 'done' ? readProbe(session.out) : null;
   if (!probe?.complete) {
@@ -82,55 +87,118 @@ async function survey(
     // eslint-disable-next-line no-await-in-loop
     observed[account] = await observe(connection, account, probe.accounts.get(account));
   }
-  const known = [...connection.testable, ...Object.keys(own(held, connectAs) ?? {})];
-  const inUse = known.find((id) => parsePublicKey(id)?.fingerprint === connection.usedKey) ?? null;
-  const facts: Facts = { declared, held, inUse, observed, testable: connection.testable };
-  const plans = planAccounts(facts);
-  const basis = digest([declared, held, observed, plans]);
-  return { basis, facts, plans };
+  return observed;
 }
 
-export async function planAccess(request: Request, node: string): Promise<Plan> {
+/** Works out the steps from what was read, with a digest of everything they depend on. */
+function assess(
+  connection: Connection,
+  { declared, held, observed: read }: Pick<Facts, 'declared' | 'held' | 'observed'>,
+) {
+  const known = [...connection.testable, ...Object.keys(own(held, declared.connectAs) ?? {})];
+  const inUse = known.find((id) => parsePublicKey(id)?.fingerprint === connection.usedKey) ?? null;
+  const accounts = new Set(accountsOf(declared, held));
+  const observed = Object.fromEntries(Object.entries(read).filter(([name]) => accounts.has(name)));
+  const facts: Facts = { declared, held, inUse, observed, testable: connection.testable };
+  const plans = planAccounts(facts);
+  return { basis: digest([declared, held, observed, plans]), facts, plans };
+}
+
+/** Warns about keys that left the record of an account that could not be read. */
+function clearedWarnings({ account, blocked }: AccountPlan, before: Held, after: Held): string[] {
+  const cleared = own(after, account) ? [] : Object.values(own(before, account) ?? {});
+  if (blocked === null || !cleared.length) {
+    return [];
+  }
+  const names = [...new Set(cleared.map(({ device }) => device))].toSorted().join(', ');
+  return [
+    `The keys of these devices left the record of ${account}, which could not be read: ${names}. They may still be in its key file, and are not offered for removal from there.`,
+  ];
+}
+
+/** What the operator says about a machine or account that is not the one on record. */
+export type Answer = 'keep' | 'reset';
+
+export async function planAccess(
+  request: Request,
+  node: string,
+  answer: Answer | null,
+): Promise<Plan> {
   const record = openRecord(request.state);
   try {
     const declared = declare(readFleet(request.fleet), node);
-    const { held, last } = record.get(node);
+    const saved = record.get(node);
+    const { last } = saved;
     const { host, password, signal } = request;
-    const accounts = accountsOf(declared, held);
+    const accounts = accountsOf(declared, saved.held);
     const connection = await connect({ accounts, declared, expected: null, host, node, password });
+    let observed: Facts['observed'];
     try {
-      const { basis, plans } = await survey(connection, { declared, held, node, signal });
-      const busy = plans.some(({ steps }) => steps.some(({ action }) => action !== null));
-      const plan: Plan = {
-        accounts: plans,
-        address: declared.address,
-        at: now(),
-        connectAs: declared.connectAs,
-        default: declared.default,
-        hostKey: connection.hostKey,
-        kind: 'plan',
-        last,
-        node,
-        planId: busy ? crypto.randomUUID() : null,
-      };
-      // The comment of a key that is not ours can name a person. Show it, and never keep it.
-      const kept = plans.map(({ account, blocked, steps, unmanaged, warnings }) => ({
-        account,
-        blocked,
-        steps,
-        unmanaged: unmanaged.map(({ fingerprint, type }) => ({ comment: '', fingerprint, type })),
-        warnings,
-      }));
-      const pending = {
-        basis,
-        declared: digest(declared),
-        plan: { ...plan, accounts: kept, last: null },
-      };
-      record.set(node, { held, last, pending });
-      return plan;
+      observed = await survey(connection, { accounts, declared, node, signal });
     } finally {
       await connection.close();
     }
+    // Everything slow is over before anything is saved. A cancelled command therefore leaves the
+    // record as it was, and a question is on record only when its message follows at once.
+    signal.throwIfAborted();
+    const found = { hostKey: connection.hostKey, observed };
+    const differences = differencesOf(saved.held, saved.owner, found);
+    if (differences.length) {
+      const same = isDeepStrictEqual(differences, saved.asked);
+      if (answer === null || !same) {
+        record.set(node, { ...saved, asked: differences });
+        throw new AccessError(questionFor(node, differences, answer !== null));
+      }
+    } else if (answer !== null) {
+      if (saved.asked.length) {
+        record.set(node, { ...saved, asked: [] });
+      }
+      throw new AccessError(
+        `Nothing that could be read on ${node} differs from the record, so --record answers nothing. Plan again without it, which also shows any blocked account.`,
+      );
+    }
+    const held = answer === 'reset' ? afterReset(saved.held, differences) : saved.held;
+    const { basis, facts } = assess(connection, { declared, held, observed });
+    // An account whose keys just left the record is shown once more, also when nothing else does.
+    const plans = planAccounts({ ...facts, observed }, accounts);
+    for (const entry of plans) {
+      entry.warnings.push(...clearedWarnings(entry, saved.held, held));
+    }
+    const busy = plans.some(({ steps }) => steps.some(({ action }) => action !== null));
+    const plan: Plan = {
+      accounts: plans,
+      address: declared.address,
+      at: now(),
+      connectAs: declared.connectAs,
+      default: declared.default,
+      hostKey: connection.hostKey,
+      kind: 'plan',
+      last,
+      node,
+      planId: busy ? crypto.randomUUID() : null,
+    };
+    // The comment of a key that is not ours can name a person. Show it, and never keep it.
+    const kept = plans.map(({ account, blocked, steps, unmanaged, warnings }) => ({
+      account,
+      blocked,
+      steps,
+      unmanaged: unmanaged.map(({ fingerprint, type }) => ({ comment: '', fingerprint, type })),
+      warnings,
+    }));
+    const pending = {
+      basis,
+      declared: digest(declared),
+      plan: { ...plan, accounts: kept, last: null },
+    };
+    // The answer takes effect here, together with the plan it led to.
+    record.set(node, {
+      asked: [],
+      held,
+      last,
+      owner: ownerOf(held, found, saved.owner),
+      pending,
+    });
+    return plan;
   } finally {
     record.close();
   }
@@ -146,9 +214,6 @@ export async function applyAccess(request: Request, planId: string): Promise<Att
     }
     const { held, pending } = saved;
     const { basis, plan } = pending;
-    const save = (keys: Held, last: Attempt) => {
-      record.set(node, { held: keys, last, pending: null });
-    };
     const stale = (reason: string): Attempt => {
       const attempt: Attempt = {
         at: now(),
@@ -162,7 +227,7 @@ export async function applyAccess(request: Request, planId: string): Promise<Att
           steps.map((step) => ({ ...step, login: null, outcome: 'unattempted' as const })),
         ),
       };
-      save(held, attempt);
+      record.set(node, { ...saved, last: attempt, pending: null });
       return attempt;
     };
     const raw = readFleet(request.fleet);
@@ -178,11 +243,11 @@ export async function applyAccess(request: Request, planId: string): Promise<Att
       return stale('The declaration changed since the plan. Plan again.');
     }
     const { host, password, signal } = request;
-    const accounts = accountsOf(declared, held);
     let connection: Connection;
     try {
       connection = await connect({
-        accounts,
+        // As for the plan, because the accounts decide which keys this machine can test.
+        accounts: plan.accounts.map(({ account }) => account),
         declared,
         expected: plan.hostKey,
         host,
@@ -196,7 +261,13 @@ export async function applyAccess(request: Request, planId: string): Promise<Att
       throw error;
     }
     try {
-      const current = await survey(connection, { declared, held, node, signal });
+      const accounts = accountsOf(declared, held);
+      const observed = await survey(connection, { accounts, declared, node, signal });
+      const found = { hostKey: connection.hostKey, observed };
+      if (differencesOf(held, saved.owner, found).length) {
+        return stale('The machine or an account is not the one on record. Plan again.');
+      }
+      const current = assess(connection, { declared, held, observed });
       if (current.basis !== basis) {
         return stale('The record or the Node changed since the plan. Plan again.');
       }
@@ -206,7 +277,10 @@ export async function applyAccess(request: Request, planId: string): Promise<Att
         facts: current.facts,
         node,
         planId,
-        save,
+        save: (keys, last) => {
+          const owner = ownerOf(keys, found, saved.owner);
+          record.set(node, { asked: [], held: keys, last, owner, pending: null });
+        },
         signal,
         wait: async (ms) => {
           await host.wait?.(ms);
@@ -215,6 +289,29 @@ export async function applyAccess(request: Request, planId: string): Promise<Att
     } finally {
       await connection.close();
     }
+  } finally {
+    record.close();
+  }
+}
+
+/** Clears what is on record for a Node, without a connection to it. */
+export function forgetAccess(state: string, node: string): Forgotten {
+  const record = openRecord(state);
+  try {
+    if (!record.has(node)) {
+      throw new AccessError(`Nothing is on record for ${node}. Check --node and --state.`);
+    }
+    const { held } = record.get(node);
+    const keys = Object.entries(held).flatMap(([account, entries]) =>
+      Object.entries(entries).map(([id, { device, state: known }]) => ({
+        account,
+        device,
+        fingerprint: parsePublicKey(id)?.fingerprint ?? '',
+        state: known,
+      })),
+    );
+    record.remove(node);
+    return { at: now(), keys, kind: 'forget', node };
   } finally {
     record.close();
   }

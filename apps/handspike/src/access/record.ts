@@ -62,25 +62,57 @@ export const plan = z.strictObject({
 });
 export type Plan = z.infer<typeof plan>;
 
+// A possible key came from an add that ended without proof either way.
+const keyState = z.enum(['managed', 'possible']);
+const forgottenKey = step.omit({ action: true }).extend({ state: keyState });
+export const forgotten = z.strictObject({
+  at: z.iso.datetime(),
+  keys: z.array(forgottenKey),
+  kind: z.literal('forget'),
+  node: nodeName,
+});
+export type Forgotten = z.infer<typeof forgotten>;
+
 const heldKey = z.strictObject({
   device: text,
   login: login.nullable(),
-  // A possible key came from an add that ended without proof either way.
-  state: z.enum(['managed', 'possible']),
+  state: keyState,
 });
 const held = z.record(text, z.record(text, heldKey));
 /** The keys on record, by account and then by key id. */
 export type Held = z.infer<typeof held>;
 
+const accountOwner = z.strictObject({ home: text, uid: z.int() });
+const owner = z.strictObject({
+  accounts: z.record(text, accountOwner),
+  hostKey: optionalText,
+});
+/** The machine and the accounts that the keys on record belong to. */
+export type Owner = z.infer<typeof owner>;
+
+const difference = z.strictObject({
+  /** Null for the machine itself. */
+  account: optionalText,
+  found: text,
+  /** Null when the record names none. */
+  recorded: optionalText,
+  value: z.enum(['host key', 'user ID', 'home directory']),
+});
+export type Difference = z.infer<typeof difference>;
+
 const nodeRecord = z.strictObject({
+  // What the last stopped plan asked about. A record from before owners were saved has neither.
+  asked: z.array(difference).default([]),
   held,
   last: attempt.nullable(),
+  owner: owner.default({ accounts: {}, hostKey: null }),
   // Digests of the declaration, and of everything the plan was worked out from.
   pending: z.strictObject({ basis: text, declared: text, plan }).nullable(),
 });
 export type NodeRecord = z.infer<typeof nodeRecord>;
 const records = z.record(nodeName, nodeRecord);
 
+const unknown = { held: {}, last: null, pending: null };
 const file = 'access.json';
 
 /** Refuses a directory that is not the private one of an existing Hub. */
@@ -98,7 +130,7 @@ export function requireHub(dir: string) {
   }
 }
 
-/** Opens the access record of a Hub directory for one plan or apply at a time. */
+/** Opens the access record of a Hub directory for one access command at a time. */
 export function openRecord(dir: string) {
   requireHub(dir);
   const lock = takeExclusiveLock(join(dir, 'access.lock'));
@@ -114,14 +146,22 @@ export function openRecord(dir: string) {
       throw new AccessError(`Cannot read ${file} in the Hub directory. Restore it from a backup.`);
     }
     const nodes = new Map(Object.entries(parsed.data));
+    const save = () => {
+      savePrivate(dir, file, JSON.stringify(Object.fromEntries(nodes)));
+    };
     return {
       close: lock.release,
       find: (planId: string) =>
         [...nodes].find(([, value]) => value.pending?.plan.planId === planId)?.[0],
-      get: (node: string): NodeRecord => nodes.get(node) ?? { held: {}, last: null, pending: null },
+      get: (node: string): NodeRecord => nodes.get(node) ?? nodeRecord.parse(unknown),
+      has: (node: string) => nodes.has(node),
+      remove(node: string) {
+        nodes.delete(node);
+        save();
+      },
       set(node: string, value: NodeRecord) {
         nodes.set(node, value);
-        savePrivate(dir, file, JSON.stringify(Object.fromEntries(nodes)));
+        save();
       },
     };
   } catch (error) {

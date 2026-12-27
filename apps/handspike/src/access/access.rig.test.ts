@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { askpassEnv, down, sshArgs, up } from '@handspike/test-rig';
@@ -8,8 +8,9 @@ import { describe, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
 import { attached } from './client.js';
-import { attempt, plan } from './record.js';
+import { attempt, forgotten, plan } from './record.js';
 import type { Attempt, Plan } from './record.js';
+import { proveForget, proveRecord } from './record.rig.js';
 import { proveSessions } from './session.rig.js';
 
 // Starts real virtual machines, so it runs only when asked, on an idle rig: HANDSPIKE_RIG=1.
@@ -160,6 +161,16 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
     doubting: () => access(['plan', '--node', 'node-b'], password, doubting),
     environment,
     folder,
+    async forget() {
+      const command = [process.execPath, main, 'access', 'forget', '--node', 'node-b'];
+      const { code, stderr, stdout } = await run(
+        [...command, '--state', state],
+        '',
+        environment(trusting),
+      );
+      expect(code, stderr).toBe(0);
+      return { forgotten: forgotten.parse(JSON.parse(stdout)), stderr };
+    },
     handspike: [process.execPath, main],
     /** Applies a plan and presses Ctrl-C once its first change has begun. */
     async interrupt(from: Plan) {
@@ -235,6 +246,12 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
       expect(stderr).toBe('');
       return plan.parse(JSON.parse(stdout));
     },
+    async planAs(record: 'keep' | 'reset'): Promise<Plan> {
+      const args = ['plan', '--node', 'node-b', '--record', record];
+      const { code, stderr, stdout } = await access(args, password);
+      expect(code, stderr).toBe(0);
+      return plan.parse(JSON.parse(stdout));
+    },
     /** Acts as root on the Node, for what Handspike leaves to the operator. */
     async root(script: string) {
       const command = `sudo -S -k -p '' /bin/sh -c '${script}'`;
@@ -253,6 +270,24 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
     state,
     stop: () => {
       agent.kill();
+    },
+    /** A plan that must fail. Ask only once when the Node is off, because it never answers. */
+    async stopped(repeat = patiently) {
+      const command = [process.execPath, main, 'access', 'plan', '--node', 'node-b'];
+      command.push('--state', state, '--fleet', folder, '--sudo-password-stdin');
+      const { code, stderr, stdout } = await repeat(() =>
+        run(command, `${password}\n`, environment(trusting)),
+      );
+      outputs.push(stdout, stderr);
+      expect([code, stdout]).toEqual([1, '']);
+      return stderr;
+    },
+    trust(text: string) {
+      const lines = text
+        .split('\n')
+        .filter(Boolean)
+        .map((key) => `${[machine.address, ...key.split(' ').slice(0, 2)].join(' ')}\n`);
+      appendFileSync(rig.knownHostsFile, lines.join(''));
     },
   };
 }
@@ -369,9 +404,10 @@ async function proveWith(node: Awaited<ReturnType<typeof operatorOf>>, machine: 
 
   // A write after which a working login breaks is undone over the connection that is still open.
   const before = await node.root(`cat ${homes}/dev/.ssh/authorized_keys`);
+  // Polls fast, because the change must come before the write is read back.
   const during = (account: string, then: string) =>
     node.root(
-      `file=${homes}/${account}/.ssh/authorized_keys; (n=0; while [ $n -lt 600 ]; do n=$((n+1)); if grep -q handspike:laptop $file; then ${then}; break; fi; sleep 0.05; done) >/dev/null 2>&1 </dev/null &`,
+      `file=${homes}/${account}/.ssh/authorized_keys; (n=0; while [ $n -lt 3000 ]; do n=$((n+1)); if grep -q handspike:laptop $file; then ${then}; break; fi; sleep 0.01; done) >/dev/null 2>&1 </dev/null &`,
     );
   await during('dev', `chmod 777 ${homes}/dev/.ssh`);
   node.declare({ db: ['laptop'], dev: ['hub', 'laptop'], [user]: ['hub'], web: ['hub'] });
@@ -450,13 +486,20 @@ async function proveWith(node: Awaited<ReturnType<typeof operatorOf>>, machine: 
   expect(doubted.code).not.toBe(0);
   expect(doubted.stderr).toContain('known_hosts');
   expect(doubted.stderr).toContain('SSH said: Host key verification failed.');
+
+  const recreate = (name: string, uid: number) =>
+    mac
+      ? `sysadminctl -deleteUser ${name} >/dev/null 2>&1; sysadminctl -addUser ${name} -UID ${String(uid)} -password "$(uuidgen)" >/dev/null 2>&1; dseditgroup -o edit -a ${name} -t user com.apple.access_ssh`
+      : `userdel -f -r ${name} 2>/dev/null; useradd --uid ${String(uid)} --create-home --shell /bin/sh ${name}`;
+  await proveRecord(node, { homes, recreate, user });
   expect(node.leaks()).toBe(false);
 
   await proveSessions(node, user, machine.address);
+  await proveForget(node, user);
 }
 
 describe.skipIf(!enabled)('device access on the disposable machines', () => {
-  test('installs, tests, withdraws, undoes, recovers and opens sessions on Debian and macOS', async () => {
+  test('installs, tests, withdraws, undoes, recovers, asks about what was replaced and opens sessions on Debian and macOS', async () => {
     // Kept when `down` fails, because it holds what an operator needs to remove the machines.
     mkdirSync(scratchRoot, { recursive: true });
     const stateDir = mkdtempSync(join(scratchRoot, 'access-rig-'));
