@@ -91,6 +91,7 @@ function readLog(path: string) {
   return {
     accepted,
     hostKey: /Server host key: \S+ (SHA256:\S+)/u.exec(text)?.[1] ?? null,
+    hostKeyAlgorithm: /^debug1: kex: host key algorithm: (\S+)/mu.exec(text)?.[1] ?? null,
     offered: new Set(keys(/Offering public key: .*?(\S+) (SHA256:\S+)/gu)),
     text,
     usedKey: /Authenticated to .* using "publickey"/u.test(text) ? accepted : null,
@@ -338,7 +339,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
       ],
       { stderr: 'ignore', stdout: 'ignore' },
     ).exited;
-    const { hostKey, text, usedKey } = readLog(log);
+    const { hostKey, hostKeyAlgorithm, text, usedKey } = readLog(log);
     if (opened.kind !== 'exited' || opened.code !== 0 || hostKey === null) {
       // An ssh that was stopped gave no reason. Its last line can be what the Node asked for.
       const stopped = opened.kind === 'exited' && opened.signal;
@@ -347,7 +348,11 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     if (expected !== null && hostKey !== expected) {
       throw new HostKeyChangedError();
     }
-    const identities = await findIdentities(host, folder, address, [connectAs, ...accounts]);
+    const identities = await findIdentities(host, folder, {
+      accounts: [connectAs, ...accounts],
+      address,
+      hostKeyAlgorithm,
+    });
 
     async function tryLogin(account: string, id: string): Promise<Login | 'dropped'> {
       const identity = identities.keys.get(id);

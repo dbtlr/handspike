@@ -38,6 +38,11 @@ type Call = Parameters<Program>[0];
 const uids: Record<string, number> = { constructor: 1003, dev: 1001, ops: 1000, web: 1002 };
 type KeyName = 'desktop' | 'hub' | 'laptop';
 
+/** The host key algorithms that ssh knows, in the order it prefers them. */
+const algorithms = ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'rsa-sha2-512', 'rsa-sha2-256'];
+/** An RSA key has several algorithms, and none of them has the name of its type. */
+const keyTypeOf = (algorithm: string) => (algorithm.startsWith('rsa-') ? 'ssh-rsa' : algorithm);
+
 // Stand-ins for the commands that name accounts and systems. Every other command is the real one.
 const commands: Record<string, string> = {
   dscl: '[ -n "$NODE_ADMITTED" ] || [ "$2" = -list ]',
@@ -123,6 +128,10 @@ export function makeNode() {
     /** Accounts that now have the home directory of another one. */
     homes: {} as Record<string, string>,
     hostKey: `SHA256:${'a'.repeat(43)}`,
+    /** The host key algorithms of the server that an account's settings lead to. */
+    hostKeyAlgorithms: (_account: string) => algorithms,
+    /** The type of the only host key of the Node that known_hosts trusts. */
+    hostKeyType: 'ssh-ed25519',
     keys: { desktop, hub: hubKey, laptop },
     /** Drops the connection once a write has been carried out. */
     loseAfterWrite: false,
@@ -245,6 +254,36 @@ export function makeNode() {
     return [...new Set([...agent.filter((key) => listed.includes(key)), ...listed])];
   }
 
+  /** The algorithms that ssh asks for, in order. */
+  function wanted(args: readonly string[]) {
+    const settings =
+      args.includes('-F') && valueAfter(args, '-F') !== 'none'
+        ? readFileSync(valueAfter(args, '-F'), 'utf8')
+        : '';
+    // Only without a list of its own does ssh prefer the type that known_hosts trusts.
+    const trusted = algorithms.filter((name) => keyTypeOf(name) === node.hostKeyType);
+    const [, list] = /^hostkeyalgorithms (.+)/mu.exec(settings) ?? [];
+    return list?.split(',') ?? [...trusted, ...algorithms];
+  }
+
+  /** What ssh logs about the host key, and whether it then trusts the Node. */
+  function greet(args: readonly string[]) {
+    const offered = node.hostKeyAlgorithms(valueAfter(args, '-l'));
+    const algorithm = wanted(args).find((name) => offered.includes(name));
+    if (algorithm === undefined) {
+      return { log: ['debug1: kex: host key algorithm: (no match)'], trusted: false };
+    }
+    const type = keyTypeOf(algorithm);
+    const trusted = node.trusted && type === node.hostKeyType;
+    const fingerprint = type === node.hostKeyType ? node.hostKey : `SHA256:${'z'.repeat(43)}`;
+    const log = [
+      `debug1: kex: host key algorithm: ${algorithm}`,
+      `debug1: Server host key: ${type} ${fingerprint}`,
+      ...(trusted ? [] : ['Host key verification failed.']),
+    ];
+    return { log, trusted };
+  }
+
   function login(args: readonly string[]) {
     if (node.silent > 0) {
       node.silent -= 1;
@@ -255,7 +294,11 @@ export function makeNode() {
     const file = existsSync(path) ? readFileSync(path, 'latin1') : '';
     const trusted = file && !(statSync(path).mode & 0o022) ? loginKeys(file) : new Set();
     node.tested.push(`${account} ${String(file.split('\n').filter(Boolean).length)}`);
-    const log = [`debug1: Server host key: ssh-ed25519 ${node.hostKey}`];
+    const { log, trusted: known } = greet(args);
+    if (!known) {
+      appendFileSync(valueAfter(args, '-E'), print(args, `${log.join('\n')}\n`));
+      return { code: 255 };
+    }
     // Without the agent that holds it, ssh can offer a key by its public half and never sign for it.
     const given = valueAfter(args, '-i');
     const settings = args.includes('-F') ? readFileSync(valueAfter(args, '-F'), 'utf8') : '';
@@ -332,6 +375,7 @@ export function makeNode() {
       const lines = [
         'hostname node-b.example.com',
         'port 22',
+        `hostkeyalgorithms ${algorithms.join(',')}`,
         `identityagent ${node.agentOf?.(valueAfter(args, '-l')) ?? (node.agent.length ? '/agent' : 'none')}`,
         ...node.configured(valueAfter(args, '-l')).map((path) => `identityfile ${path}`),
       ];
@@ -347,10 +391,8 @@ export function makeNode() {
       return node.failure.killed ? { signal: 'SIGINT' as const } : { code: 255 };
     }
     if (args.includes('-M') || args.includes('PreferredAuthentications=none')) {
-      const opens = node.trusted && args.includes('-M');
-      const log = node.trusted
-        ? [`debug1: Server host key: ssh-ed25519 ${node.hostKey}`]
-        : ['Host key verification failed.'];
+      const { log, trusted } = greet(args);
+      const opens = trusted && args.includes('-M');
       if (opens) {
         node.opened += 1;
         node.open.add(valueAfter(args, '-S'));
