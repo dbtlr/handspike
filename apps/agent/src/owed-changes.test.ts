@@ -249,6 +249,28 @@ test('a reviewed plan keeps its exact steps while an earlier entry holds up its 
   expect((await w.attempts()).at(-1)?.outcome).toBe('stale');
 });
 
+test('a reviewed plan waits for an invalid workspace, then runs only if the repair changed nothing', async () => {
+  const w = await packages('jq');
+  await w.connect(true, true);
+  const applyBroken = async () => {
+    const { planId } = await w.plan();
+    writeFileSync(join(w.fleet, 'fleet.json'), '{');
+    const attempt = await applyPlan(w.state, 'sample', planId!);
+    expect(attempt).toMatchObject({ outcome: 'owed', reason: expect.stringContaining('invalid') });
+  };
+  await applyBroken();
+  expect(w.actions()).toEqual([]);
+  w.want('jq');
+  await w.sweep();
+  expect((await w.attempts()).at(-1)?.outcome).toBe('verified');
+  w.want('fd', 'jq');
+  await applyBroken();
+  w.want('jq', 'ripgrep');
+  await w.sweep();
+  expect((await w.attempts()).at(-1)?.outcome).toBe('stale');
+  expect(w.actions()).toEqual(['install jq']);
+});
+
 test('a plan collects a pending result but starts no owed work', async () => {
   const w = await packages('jq');
   await w.connect(true, true);

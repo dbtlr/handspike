@@ -406,13 +406,13 @@ export async function advanceApply(
       return 'away';
     }
     const { handBack, revision, steps, withdrawal } = findPlan(journals.read(recipe), key)!;
-    const target = fleet?.targets.find((t) => t.node === node);
+    if (!fleet) {
+      return blocked(reasons.broken);
+    }
+    const target = fleet.targets.find((t) => t.node === node);
     const exact = reviewedOn === connection;
     if (exact && (!target || target.withdrawal !== withdrawal)) {
       return end('stale', 'Workspace or target changed. Plan again.');
-    }
-    if (!fleet) {
-      return blocked(reasons.broken);
     }
     if (!fleet.nodes.has(node)) {
       return blocked(reasons.undefined);

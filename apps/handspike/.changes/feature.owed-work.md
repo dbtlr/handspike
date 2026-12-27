@@ -1,3 +1,3 @@
-- Finish work asked of a Node that is away or was interrupted. `handspike apply` and `handspike run` leave it `owed`, and it runs when the Node returns, following `fleet.json` as it stands then. An action already done is not repeated.
+- Finish work asked of a Node that is away or was interrupted. `handspike apply` and `handspike run` leave it `owed`, and it runs when the Node returns, following `fleet.json` as it stands then. An action whose result is known is not repeated. If a result is lost, the Hub plans again on the Node first.
 - List owed work with `handspike history --owed` and withdraw it with `handspike cancel`, through the CLI or MCP.
 - Wait for the Hub to be free in `handspike apply` and `handspike run`, which no longer fail while other work runs.

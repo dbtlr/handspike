@@ -188,13 +188,13 @@ test('missing recipe or invalid configuration cannot dispatch a reviewed action'
   await w.connect(true, true);
   const before = await w.preview();
   writeFileSync(w.source, 'export const =');
-  expect((await w.apply(before.planId)).outcome).toBe('stale');
+  expect((await w.apply(before.planId)).outcome).toBe('owed');
   writeFileSync(w.source, w.sourceText);
   const fresh = await w.preview();
   writeFileSync(join(w.fleet, 'fleet.json'), '{');
-  expect((await w.apply(fresh.planId)).outcome).toBe('stale');
+  expect((await w.apply(fresh.planId)).outcome).toBe('owed');
   expect(await Bun.file(w.marker).exists()).toBe(false);
-  expect((await w.history()).entries.at(-1)).toMatchObject({ outcome: 'stale' });
+  expect((await w.history()).entries.at(-1)).toMatchObject({ outcome: 'owed' });
 }, 30000);
 
 test('withdrawal still validates all recipe inputs and binds them to a reviewed ID', async () => {
