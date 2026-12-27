@@ -16,7 +16,7 @@ export const options = (values: Record<string, string>) =>
 
 // The operator's configuration chooses the route and the keys. It cannot relax the trust in the
 // host key, lend this machine's agent or ports to the Node, or replace the command that runs there.
-export const strict = options({
+const strict = options({
   ClearAllForwardings: 'yes',
   FingerprintHash: 'sha256',
   ForwardAgent: 'no',
@@ -30,6 +30,29 @@ export const strict = options({
   UpdateHostKeys: 'no',
   VerifyHostKeyDNS: 'no',
 });
+// Lets a connection through a ProxyCommand skip the host key check. Only some builds of ssh know it,
+// and any other refuses to start when it is given. IgnoreUnknown would replace the operator's own.
+const exemption = 'NoHostAuthenticationForProxyCommand';
+
+/** The settings that every connection gets, for the ssh on this machine. */
+export async function strictFor(host: Pick<Host, 'spawn'>): Promise<string[]> {
+  const settings = [...strict, ...options({ [exemption]: 'no' })];
+  // Reads no settings file and opens no connection.
+  const asked = await host.spawn('ssh', ['-F', 'none', '-G', ...settings, '--', 'localhost'], {
+    signal: AbortSignal.timeout(20_000),
+  }).exited;
+  if (asked.kind === 'exited' && asked.code === 0) {
+    return settings;
+  }
+  const said = asked.kind === 'exited' ? asked.stderr.text : '';
+  if (new RegExp(`Bad configuration option: ${exemption}`, 'iu').test(said)) {
+    return strict;
+  }
+  throw new AccessError(
+    'Cannot check how ssh on this machine handles host keys. It must be OpenSSH 8.5 or later.',
+  );
+}
+
 const alive = options({ ConnectTimeout: '10', ServerAliveCountMax: '3', ServerAliveInterval: '5' });
 
 const sessionTimeout = 30_000;
@@ -108,6 +131,7 @@ export class HostKeyChangedError extends Error {
 /** Opens the one connection that every read and write of a command goes over. */
 export async function connect({ accounts, declared, expected, host, node, password }: Request) {
   const { address, connectAs } = declared;
+  const trust = await strictFor(host);
   // A short name, because the path of the socket in it has a small limit.
   const folder = mkdtempSync(join(host.tmpdir, 'hs-'));
   const socket = join(folder, 's');
@@ -179,7 +203,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     const child = host.spawn(
       'ssh',
       [
-        ...strict,
+        ...trust,
         // A lost connection must end the session. Without this ssh would quietly open a new one.
         ...options({ BatchMode: 'yes', ControlMaster: 'no', ProxyCommand: 'false' }),
         '-S',
@@ -230,7 +254,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     await host.spawn(
       'ssh',
       [
-        ...strict,
+        ...trust,
         ...alive,
         ...options({ BatchMode: 'yes', ControlMaster: 'no', PreferredAuthentications: 'none' }),
         '-v',
@@ -269,7 +293,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     const opened = await host.spawn(
       'ssh',
       [
-        ...strict,
+        ...trust,
         ...alive,
         ...options({ ControlPersist: '600' }),
         '-v',
@@ -309,7 +333,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
       const result = await host.spawn(
         'ssh',
         [
-          ...strict,
+          ...trust,
           ...alive,
           ...options({
             BatchMode: 'yes',

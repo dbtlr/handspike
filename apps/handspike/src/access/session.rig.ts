@@ -50,6 +50,7 @@ export async function proveSessions(operator: Operator, user: string, address: s
       'RequestTTY force',
       'RemoteCommand echo replaced',
       'ControlMaster auto',
+      'LogVerbose *:*:*',
       'LocalForward 47022 localhost:22',
       text.replace('ControlPath none', `ControlPath "${join(folder, 'control')}"`),
     ].join('\n'),
@@ -60,6 +61,13 @@ export async function proveSessions(operator: Operator, user: string, address: s
     'settings-changed',
     (text) =>
       `HostKeyAlgorithms ssh-ed25519\n${text.replace(/^UserKnownHostsFile .*$/mu, `UserKnownHostsFile "${wrongHosts}"`)}`,
+  );
+
+  // This ssh would log in to any machine that answers behind the ProxyCommand.
+  const exempt = join(folder, 'settings-exempt');
+  writeFileSync(
+    exempt,
+    `NoHostAuthenticationForProxyCommand yes\nProxyCommand /usr/bin/nc ${address} 22\n${readFileSync(changed, 'utf8')}`,
   );
 
   const argv = (args: string[]) => {
@@ -120,7 +128,7 @@ export async function proveSessions(operator: Operator, user: string, address: s
   expect([unknown.code, unknown.stderr]).toEqual([1, expect.stringContaining('node-d')]);
   const nowhere = await ssh(['node-c', '--', 'true']);
   expect([nowhere.code, nowhere.stderr]).toEqual([255, expect.stringContaining('resolve')]);
-  for (const config of [settings.doubting, changed]) {
+  for (const config of [settings.doubting, changed, exempt]) {
     // eslint-disable-next-line no-await-in-loop
     const untrusted = await ssh(['node-a', '--', 'true'], undefined, config);
     expect([untrusted.code, untrusted.stderr]).toEqual([
@@ -128,6 +136,11 @@ export async function proveSessions(operator: Operator, user: string, address: s
       expect.stringContaining('known_hosts'),
     ]);
   }
+  const survey = Bun.spawn(
+    [...handspike, 'access', 'plan', '--node', 'node-b', '--state', state, '--fleet', folder],
+    { env: environment(exempt), stderr: 'pipe', stdin: 'ignore', stdout: 'pipe' },
+  );
+  expect(await new Response(survey.stderr).text()).toContain('known_hosts');
   const refused = await ssh(['node-a', '--user', 'db', '--', 'true']);
   expect([refused.code, refused.stderr]).toEqual([255, expect.stringContaining('login to db')]);
   expect(readFileSync(join(state, 'sessions.jsonl'), 'utf8')).toBe(kept);

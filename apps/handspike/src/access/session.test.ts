@@ -37,8 +37,10 @@ let contents: Record<string, unknown> = {};
 let calls: string[][] = [];
 let log = authenticated;
 let answer: Program = () => ({});
+/** What ssh says when it is asked whether it knows an option. */
+let known: Program = () => ({});
 /** Sends a signal to the running command. */
-let interrupt: ((signal: 'SIGHUP' | 'SIGINT' | 'SIGQUIT' | 'SIGTERM') => void) | undefined;
+let interrupt: ((signal: 'SIGHUP' | 'SIGINT' | 'SIGTERM') => void) | undefined;
 
 beforeEach(() => {
   const root = makeScratchDirectory('session');
@@ -52,6 +54,7 @@ beforeEach(() => {
   calls = [];
   log = authenticated;
   answer = () => ({});
+  known = () => ({});
 });
 
 const valueAfter = (args: readonly string[], option: string) =>
@@ -66,6 +69,9 @@ async function run(args: string[], stdin = '') {
     argv: ['ssh', ...args.slice(0, 1), '--state', hub, '--fleet', fleet, ...args.slice(1)],
     programs: {
       ssh: async (call) => {
+        if (call.args.includes('-G')) {
+          return await known(call);
+        }
         calls.push([...call.args]);
         // Real ssh keeps its log out of the streams when it is told to.
         appendFileSync(valueAfter(call.args, '-E'), log);
@@ -209,6 +215,9 @@ test("the operator's SSH settings cannot weaken trust, lend this machine or repl
       ForwardAgent: 'no',
       ForwardX11: 'no',
       KnownHostsCommand: 'none',
+      LogVerbose: 'none',
+      NoHostAuthenticationForLocalhost: 'no',
+      NoHostAuthenticationForProxyCommand: 'no',
       PermitLocalCommand: 'no',
       RemoteCommand: 'none',
       SessionType: 'default',
@@ -263,6 +272,60 @@ test('an ssh that cannot start says so and exits 255', async () => {
   expect(result.stderr).toContain('ssh');
 });
 
+test('an ssh that does not know every option about trust is used without that one', async () => {
+  known = () => ({
+    code: 255,
+    stderr: 'command-line: line 0: Bad configuration option: nohostauthenticationforproxycommand\n',
+  });
+  expect(await run(['node-b'])).toEqual({ code: 0, stderr: '', stdout: '' });
+  expect(calls[0]?.join(' ')).not.toContain('NoHostAuthenticationForProxyCommand');
+});
+
+test('no connection is opened when it is unclear what ssh knows about trust', async () => {
+  known = () => ({ code: 1 });
+  const result = await run(['node-b']);
+  refusedBeforeSsh(result);
+  expect(result.stderr).toContain('ssh');
+});
+
+test('a jump host that is down is not taken for a Node that drops connections', async () => {
+  log = 'Connection closed by UNKNOWN port 65535\n';
+  answer = () => ({ code: 255 });
+  const { stderr } = await run(['node-b']);
+  expect(stderr).toContain('Check the address');
+  expect(stderr).not.toContain('dropped');
+});
+
+test('a machine that has proved nothing cannot pass for a login', async () => {
+  log =
+    'Received disconnect from 192.0.2.10 port 22:11: bye\nAuthenticated to node-b.example.com\nTransferred: x\nDisconnected from 192.0.2.10 port 22\n';
+  answer = () => ({ code: 255 });
+  const result = await run(['node-b', '--', 'true']);
+  expect(result.code).toBe(255);
+  expect(result.stderr).toContain('did not log in');
+  expect(sessions()).toEqual([]);
+});
+
+test.each([
+  ['channel 0: open failed: connect failed: open failed', 'open failed'],
+  ['Received disconnect from 192.0.2.10 port 22:2: idle\nDisconnected from 192.0.2.10', 'idle'],
+])('ssh failing after the login with %j gives its reason', async (text, named) => {
+  log = authenticated.replace('Transferred', `${text}\nTransferred`);
+  answer = () => ({ code: 255 });
+  const result = await run(['node-b', '--', 'true']);
+  expect(result.stderr).toContain('after the login');
+  expect(result.stderr).toContain(named);
+  expect(sessions()).toMatchObject([{ exitStatus: 255 }]);
+});
+
+test('a temporary folder that cannot be used is refused before any connection', async () => {
+  rmSync(tmpdir, { recursive: true });
+  const result = await run(['node-b', '--', 'true']);
+  refusedBeforeSsh(result);
+  expect(result.stderr).toContain('Refused, and nothing was sent to node-b');
+  expect(result.stderr).toContain('temporary');
+});
+
 test('text from the Node cannot act on the terminal through a message', async () => {
   log = 'Connection closed: \u001b]0;title\u0007\u009b2J\n';
   answer = () => ({ code: 255 });
@@ -280,12 +343,12 @@ test('a connection lost after the login gives the reason and is recorded', async
   expect(sessions()).toMatchObject([{ exitStatus: 255, kind: 'command' }]);
 });
 
-test('an ssh that is stopped on this machine counts as a lost connection', async () => {
+test('an ssh that is stopped on this machine counts as a failure after the login', async () => {
   log = loggedIn;
   answer = () => ({ signal: 'SIGKILL' });
   const result = await run(['node-b', '--', 'true']);
   expect(result.code).toBe(255);
-  expect(result.stderr).toContain('was lost');
+  expect(result.stderr).toContain('after the login');
   expect(result.stderr).not.toContain('SSH said');
 });
 
@@ -323,7 +386,6 @@ test('a line that cannot be written is a warning and changes nothing else', asyn
 test.each([
   ['SIGHUP', 129],
   ['SIGINT', 130],
-  ['SIGQUIT', 131],
   ['SIGTERM', 143],
 ] as const)('a command interrupted by %s exits with %i, as its line says', async (name, code) => {
   log = `${loggedIn}Killed by signal 2.\n`;

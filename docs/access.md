@@ -44,7 +44,7 @@ Run both on the Hub machine. They open an SSH connection from the CLI, so they w
 
 ## Reach the machine
 
-Use the operator's own `ssh` program, OpenSSH 8.5 or later, with their configuration, agent and `known_hosts`. SSH may ask the operator for a password or passphrase on the terminal when it opens the first connection. Require a host key that `known_hosts` already trusts, whatever the SSH configuration says. An unknown or changed key ends the command before any login, password or change is sent. The message says how to check the key and never offers to accept it.
+Use the operator's own `ssh` program, OpenSSH 8.5 or later, with their configuration, agent and `known_hosts`. SSH may ask the operator for a password or passphrase on the terminal when it opens the first connection. Require a host key that `known_hosts` already trusts, whatever the SSH configuration says. An unknown or changed key ends the command before any login, password or change is sent. The message says how to check the key and never offers to accept it. A jump host has its own connection, which follows your SSH settings and may ask about the jump host's key.
 
 Before going further, confirm that the login is the starting login and that the system matches `os`.
 
@@ -168,15 +168,15 @@ Open an interactive session on a Node, or run one command there. Run it on the H
 
 The login is the Node's `default`, or the account that `--user` names. That account must be in `accounts`, whatever devices are listed for it. `connectAs` alone does not admit an account: list it in `accounts` to open sessions as it. A refusal names the accounts that are allowed. Only the Node's own `ssh` part is read, so a mistake in `recipes`, in `devices` or in another Node does not stop a session.
 
-Host keys follow the same rule as [the access commands](#reach-the-machine): `known_hosts` must already trust the key, and nothing offers to accept one. Every session is a new connection. Agent, X11 and port forwarding are off. No setting in the SSH configuration can replace, skip or detach the shell or command, add a local one, or cut off its input. SSH may ask for a password or passphrase on the terminal. Handspike never reads it.
+Host keys follow the same rule as [the access commands](#reach-the-machine): `known_hosts` must already trust the key, and nothing offers to accept the Node's key. Every session is a new connection. Agent, X11 and port forwarding are off. No setting in the SSH configuration can replace, skip or detach the shell or command, add a local one, or cut off its input. SSH may ask for a password or passphrase on the terminal. Handspike never reads it.
 
-Everything after `--` is the command. As with `ssh`, its words are joined with spaces and the account's shell on the Node reads the result, so quote a command that needs its spacing or special characters kept. An empty command, such as `-- ''`, is refused, because SSH would open a login shell instead. Input, output and errors pass through as they do with `ssh`, whose escape characters work in an interactive session. An interactive session has a terminal when this command has one. A command never has one, so a program that needs a terminal, such as `sudo` asking for a password, belongs in a session. Nothing is run a second time.
+Everything after `--` is the command. As with `ssh`, its words are joined with spaces and the account's shell on the Node reads the result, so quote a command that needs its spacing or special characters kept. An empty command, such as `-- ''`, is refused, because SSH would open a login shell instead. Input, output and errors pass through as they do with `ssh`, whose escape characters work in an interactive session. The exception is `~^Z`, which stops only `ssh` and leaves the terminal without a prompt. Press Ctrl-Z, then run `fg` to go on. An interactive session has a terminal when this command has one. A command never has one, so a program that needs a terminal, such as `sudo` asking for a password, belongs in a session. Nothing is run a second time.
 
 | Exit status | Meaning |
 | --- | --- |
 | The remote status | The command, or the shell of a session, ended with it. |
 | 255, with a message that SSH did not log in | Nothing ran. The message says what to check. |
-| 255, otherwise | The login worked. If the connection was lost, a message gives SSH's reason. Without one, the remote status was 255 or a signal ended it, and SSH does not tell those two apart. What ran may have finished or not. |
+| 255, otherwise | The login worked. If SSH itself failed, a message gives its reason when it logged one. Without one, the remote status was 255 or a signal ended it, and SSH does not tell those two apart. What ran may have finished or not. |
 | 129, 130, 131 or 143, after a signal here | `handspike` was interrupted, for example by Ctrl-C during a command. A command that had started may still be running on the Node. |
 | 1 or 2, with a message that the request was refused | Nothing was sent, for example for an unknown Node or account. |
 
@@ -193,7 +193,7 @@ type Session = {
 }
 ```
 
-Times are UTC, and `startedAt` is when SSH was started. `exitStatus` is the status that `handspike` exits with. The line never holds the command, its output or a key, and does not say who opened the session. If it cannot be written, a warning says so. The warning changes neither the exit status nor what it means. A session whose `handspike` process is killed leaves no line, and one opened with plain `ssh` never does. Nothing trims the file.
+Times are UTC, and `startedAt` is when SSH was started. `exitStatus` is the status that `handspike` exits with. The line never holds the command, its output or a key, and does not say who opened the session. If it cannot be written, a warning says so. The warning changes neither the exit status nor what it means. A session whose `handspike` process is killed, or ended at once by Ctrl-\ or a second Ctrl-C, leaves no line, and one opened with plain `ssh` never does. Nothing trims the file.
 
 ## Limits
 
