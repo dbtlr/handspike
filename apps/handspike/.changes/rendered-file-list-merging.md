@@ -1,1 +1,0 @@
-- Fix lists in JSON and TOML files rendered from YAML. Handspike now removes duplicates, merges entries by name and applies `!name` removals even in settings that only one scope declares.

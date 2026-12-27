@@ -1,8 +1,0 @@
-backup:
-  command: /bin/sh
-  args:
-    - -ec
-    - cd "$HOME/pilot" && tar -cf backup.next sample && mv backup.next backup.tar
-  log: ~/backup.log
-  schedule:
-    everyMinutes: 1

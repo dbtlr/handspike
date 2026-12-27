@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import { EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 
 // The Hub's TLS identity: a trust anchor, which is a certificate authority of the Hub's
-// own, and the serving certificates its key signs. The private keys are made here, in memory.
+// own, and the serving certificates its key signs. Keys are generated here in memory.
 // `openssl` makes the certificates, and a private key reaches it only on standard input, so none is
-// ever in an argument, where a process list shows it, or in a file.
+// ever in an argument, where a process list shows it. The Hub persists its own trust anchor.
 
-/** How long a trust anchor is valid. Nothing replaces an anchor but a reset of the Hub's store. */
+/** How long a trust anchor is valid. */
 export const anchorDays = 7300;
 
 /** How long a serving certificate is valid. */

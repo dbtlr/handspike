@@ -12,11 +12,9 @@
   },
   "dependencies": {
     "@handspike/api": "workspace:*",
-    "@handspike/engine": "workspace:*",
     "@handspike/service": "workspace:*",
     "@loomcli/core": "0.22.0",
     "@loomcli/plugins": "0.22.0",
-    "hono": "^4.13.23",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -24,6 +22,7 @@
     "@handspike/testing": "workspace:*",
     "@loomcli/loom": "0.22.0",
     "@loomcli/testing": "0.22.0",
+    "handspike": "workspace:*",
     "vite-plus": "catalog:"
   }
 }

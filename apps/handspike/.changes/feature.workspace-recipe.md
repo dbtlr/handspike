@@ -1,1 +1,0 @@
-- Add a worked example to `handspike-recipes` that places workspaces with one repeat. It clones missing repositories with the managed account's Git setup and reuses an existing checkout only when a local remote URL matches the declaration exactly. It then trusts the workspace's mise configuration and installs its missing tools.

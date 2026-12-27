@@ -1,0 +1,120 @@
+import { timingSafeEqual } from 'node:crypto';
+import { isIPv6 } from 'node:net';
+
+import { nodeName } from '@handspike/api/connection.js';
+import { isServingName, issueServingCertificate } from '@handspike/service/hub-identity.js';
+import type { RunOpenssl } from '@handspike/service/hub-identity.js';
+import { serveFreshCertificate } from '@handspike/service/hub-listener.js';
+import { parseListen } from '@handspike/service/listen.js';
+import { ConnectionError } from '@handspike/service/operator.js';
+
+import { connections } from './connections.js';
+import { lockState, openState } from './state.js';
+
+function authorized(req: Request, token: string) {
+  const actual = Buffer.from(req.headers.get('authorization') ?? '');
+  const expected = Buffer.from(`Bearer ${token}`);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+export async function startHub(
+  dir: string,
+  listen: string,
+  run: RunOpenssl,
+  warn: (message: string) => void = () => {},
+) {
+  const { hostname, port } = parseListen(listen);
+  if (!isServingName(hostname)) {
+    throw new ConnectionError('Choose a concrete DNS name or IP address.');
+  }
+  const host = isIPv6(hostname) ? `[${hostname}]` : hostname;
+  const url = new URL(`https://${host}:${String(port)}`);
+  if (['0.0.0.0', '[::]'].includes(url.hostname)) {
+    throw new ConnectionError('Choose a concrete listen address.');
+  }
+  const { identity, lock } = await lockState(dir, run);
+  try {
+    const state = openState(dir, identity);
+    if (state.previous && url.origin !== state.previous.origin) {
+      throw new ConnectionError(`Restart with the original Hub endpoint ${state.previous.origin}`);
+    }
+    const listener = await serveFreshCertificate({
+      issue: () =>
+        issueServingCertificate({
+          anchor: state.identity,
+          names: [hostname],
+          run,
+          workFolder: dir,
+        }),
+      listen(tls, replaced) {
+        const links = connections(state, warn);
+        const server = Bun.serve({
+          fetch(req, serverRequest) {
+            const path = new URL(req.url).pathname;
+            if (path.startsWith('/agent/') && req.method === 'GET') {
+              const node = path.slice(7);
+              const member = state.members.get(node);
+              if (!member || !authorized(req, member.token)) {
+                return new Response(null, { status: 401 });
+              }
+              if (serverRequest.upgrade(req, { data: { node, reported: false } })) {
+                return undefined;
+              }
+              return new Response(null, { status: 400 });
+            }
+            if (!authorized(req, state.identity.operator)) {
+              return new Response(null, { status: 401 });
+            }
+            if (path === '/status' && req.method === 'GET') {
+              return Response.json(links.status());
+            }
+            if (path.startsWith('/pair/') && req.method === 'POST') {
+              const name = nodeName.safeParse(path.slice(6));
+              if (!name.success) {
+                return new Response(null, { status: 400 });
+              }
+              if (state.members.has(name.data)) {
+                return new Response(null, { status: 409 });
+              }
+              state.pair(name.data, url.origin);
+              return new Response(null, { status: 201 });
+            }
+            return new Response(null, { status: 404 });
+          },
+          hostname,
+          port: replaced ?? port,
+          tls,
+          websocket: links.websocket,
+        });
+        url.port = String(server.port);
+        return {
+          port: server.port!,
+          stop: async () => {
+            links.stop();
+            await server.stop(true);
+          },
+        };
+      },
+      warn,
+    });
+    try {
+      state.publish(url.origin);
+    } catch (error) {
+      await listener.stop();
+      throw error;
+    }
+    return {
+      origin: url.origin,
+      stop: async () => {
+        try {
+          await listener.stop();
+        } finally {
+          lock.release();
+        }
+      },
+    };
+  } catch (error) {
+    lock.release();
+    throw error;
+  }
+}

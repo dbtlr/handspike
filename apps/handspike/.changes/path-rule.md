@@ -1,2 +1,0 @@
-- Change a path with a trailing slash to name the same entry as the path without it, so a symbolic link written as `link/` is replaced, removed, or backed up as the link, and the folder it points at is left alone.
-- Fix a file that a check program created after handspike read it: it is backed up before handspike replaces it.
