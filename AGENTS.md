@@ -8,7 +8,7 @@ mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`v
 - `bun install`: install dependencies and the git hooks.
 - `bun run verify`: run the format check, lint, type check, and tests. Run it before every push.
 - `bun run check`: run the format check, lint, and type check.
-- `bun run fix`: format, and apply the safe lint fixes.
+- `bun run fix`: format, and apply the safe lint fixes. When it fails, run it again before you fix anything by hand: a failed run leaves the files it changed unformatted, and a second run can pass.
 - `bun run test`: run the `test` script of every package.
 - `bun run skills:loom`: install Loom's `loom-typescript` and `loom-changelog` skills for agents. Run it after every Loom update.
 - `bun run rig:up`, `bun run rig:status`, `bun run rig:down`: start, show, and remove the test rig, throwaway Linux and macOS virtual machines to try Hub and Agent work on before it touches a real Node. They need a Mac with Tart. `packages/test-rig/README.md` describes the rig.
