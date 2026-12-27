@@ -1,0 +1,1 @@
+- Add `handspike ssh <node>`, which opens an SSH session on a Node by its name, or runs one command there and exits with its status. It logs in to the Node's default login, or to a listed account that `--user` names, and records each session without its command or output.

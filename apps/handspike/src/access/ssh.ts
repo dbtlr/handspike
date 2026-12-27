@@ -11,12 +11,12 @@ import { findIdentities } from './identities.js';
 import { parsePublicKey } from './keys.js';
 import type { Login } from './record.js';
 
-const options = (values: Record<string, string>) =>
+export const options = (values: Record<string, string>) =>
   Object.entries(values).flatMap(([name, value]) => ['-o', `${name}=${value}`]);
 
 // The operator's configuration chooses the route and the keys. It cannot relax the trust in the
 // host key, lend this machine's agent or ports to the Node, or replace the command that runs there.
-const strict = options({
+export const strict = options({
   ClearAllForwardings: 'yes',
   FingerprintHash: 'sha256',
   ForwardAgent: 'no',
@@ -71,9 +71,17 @@ function readLog(path: string) {
   };
 }
 
+/** What to do about a host key that known_hosts does not trust, or null when that is not why. */
+export function trustProblem(node: string, address: string, log: string): string | null {
+  return /Host key verification failed|IDENTIFICATION HAS CHANGED|host key is known/u.test(log)
+    ? `SSH on this machine does not trust the host key of ${node}, so nothing was sent. Compare that key with the one on the machine itself, then add or correct it in known_hosts. To see what is trusted now, run ssh-keygen -F ${address}.`
+    : null;
+}
+
 function connectionProblem(node: string, address: string, log: string): string {
-  if (/Host key verification failed|IDENTIFICATION HAS CHANGED|host key is known/u.test(log)) {
-    return `SSH on this machine does not trust the host key of ${node}, so nothing was sent. Compare that key with the one on the machine itself, then add or correct it in known_hosts. To see what is trusted now, run ssh-keygen -F ${address}.`;
+  const untrusted = trustProblem(node, address, log);
+  if (untrusted !== null) {
+    return untrusted;
   }
   if (/Permission denied|Too many authentication failures/u.test(log)) {
     return `${node} refused the starting login. Check that ssh from this machine works for that account.`;

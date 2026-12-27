@@ -9,13 +9,14 @@ import { z } from 'zod';
 
 import { attempt, plan } from './record.js';
 import type { Attempt, Plan } from './record.js';
+import { proveSessions } from './session.rig.js';
 
 // Starts real virtual machines, so it runs only when asked, on an idle rig: HANDSPIKE_RIG=1.
 const enabled = process.env.HANDSPIKE_RIG === '1';
 const main = resolve(import.meta.dirname, '../main.ts');
 const stranger = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH';
 
-async function run(command: string[], input = '', env: Record<string, string> = {}) {
+async function run(command: string[], input = '', env: Record<string, string | undefined> = {}) {
   const child = Bun.spawn(command, {
     env: { ...process.env, ...env },
     stderr: 'pipe',
@@ -101,6 +102,7 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
 
   const outputs: string[] = [];
   const environment = (config: string) => ({
+    ...process.env,
     PATH: `${bin}:${process.env.PATH ?? ''}`,
     RIG_SETTINGS: config,
   });
@@ -133,6 +135,9 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
     },
     devices,
     doubting: () => access(['plan', '--node', 'node-b'], password, doubting),
+    environment,
+    folder,
+    handspike: [process.execPath, main],
     /** Applies a plan and presses Ctrl-C once its first change has begun. */
     async interrupt(from: Plan) {
       const child = Bun.spawn(
@@ -150,7 +155,7 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
           '--sudo-password-stdin',
         ],
         {
-          env: { ...process.env, ...environment(trusting) },
+          env: environment(trusting),
           stderr: 'pipe',
           stdin: Buffer.from(`${password}\n`),
           stdout: 'pipe',
@@ -218,6 +223,8 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
       expect(result.code, result.stderr).toBe(0);
       return result.stdout;
     },
+    settings: { doubting, trusting },
+    state,
     stop: () => {
       agent.kill();
     },
@@ -417,10 +424,12 @@ async function proveWith(node: Awaited<ReturnType<typeof operatorOf>>, machine: 
   expect(doubted.code).not.toBe(0);
   expect(doubted.stderr).toContain('known_hosts');
   expect(node.leaks()).toBe(false);
+
+  await proveSessions(node, user, machine.address);
 }
 
 describe.skipIf(!enabled)('device access on the disposable machines', () => {
-  test('installs, tests, withdraws, undoes and recovers on Debian and macOS', async () => {
+  test('installs, tests, withdraws, undoes, recovers and opens sessions on Debian and macOS', async () => {
     // Kept when `down` fails, because it holds what an operator needs to remove the machines.
     mkdirSync(scratchRoot, { recursive: true });
     const stateDir = mkdtempSync(join(scratchRoot, 'access-rig-'));
