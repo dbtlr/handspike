@@ -44,7 +44,7 @@ Run both on the Hub machine. They open an SSH connection from the CLI, so they w
 
 ## Reach the machine
 
-Use the operator's own `ssh` program, configuration, agent and `known_hosts`. SSH may ask the operator for a password or passphrase on the terminal when it opens the first connection. Require a host key that `known_hosts` already trusts, whatever the SSH configuration says. An unknown or changed key ends the command before any login, password or change is sent. The message says how to check the key and never offers to accept it.
+Use the operator's own `ssh` program, OpenSSH 8.5 or later, with their configuration, agent and `known_hosts`. SSH may ask the operator for a password or passphrase on the terminal when it opens the first connection. Require a host key that `known_hosts` already trusts, whatever the SSH configuration says. An unknown or changed key ends the command before any login, password or change is sent. The message says how to check the key and never offers to accept it.
 
 Before going further, confirm that the login is the starting login and that the system matches `os`.
 
@@ -151,7 +151,7 @@ type Attempt = {
 
 A step is `verified` when the file, read back, holds the intended keys. For `manage` and `forget` the file read at the start of the apply decides. A step is `failed` when it verifiably did not happen. A null action is always `unattempted` and does not count towards the outcome of the attempt.
 
-`login` is separate evidence. It is `works` only after a fresh login, over a new connection, that used this device's key. It is `refused` when the machine rejected the key and `no-answer` when the test ended without a decision, such as a timeout. It is `not-tested` when this machine cannot use the key, which is the normal answer for another device. The key is installed and nothing more is claimed. It is null for a removal, a `forget` and a step that did not run.
+`login` is separate evidence. It is `works` only after a fresh login, over a new connection, that used this device's key. It is `refused` when the machine rejected the key and `no-answer` when the test ended without a decision, such as a timeout. It is `not-tested` when this machine cannot use the key, which is the normal answer for another device. The key is installed and nothing more is claimed. It is null for a removal, a `forget` and a step that is not `verified`.
 
 An attempt is `verified` when every action is verified, every login test passed and no account was blocked. It is `partial` when some actions were verified but any of that is untrue, and `failed` when none was verified and the state is known. Any uncertain step makes the attempt `uncertain`. `blocked` names each account that was left out and why. A plan shows the last attempt for its Node.
 

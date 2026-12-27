@@ -4,6 +4,7 @@ import { mcp } from '@loomcli/plugins/mcp';
 import { version } from '@loomcli/plugins/version';
 
 import Package from '../package.json' with { type: 'json' };
+import { accessCommand } from './commands/access.js';
 import { planCommand, applyCommand, historyCommand } from './commands/changes.js';
 import { inventoryCommand } from './commands/inventory.js';
 import { statusCommand } from './commands/status.js';
@@ -17,4 +18,5 @@ export const handspike = new Application('handspike', {
   .command(inventoryCommand)
   .command(planCommand)
   .command(applyCommand)
-  .command(historyCommand);
+  .command(historyCommand)
+  .command(accessCommand);

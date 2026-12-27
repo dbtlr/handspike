@@ -24,6 +24,13 @@ test('the recipe selects installations and supplies only the groups selected on 
   }
 });
 
+test('the access parts of the fleet file change nothing for recipes, even when they are wrong', () => {
+  const recipes = { sample: { groups: { common: { input: 1 } } } };
+  const plain = select({ nodes, recipes }, 'sample');
+  const access = { ...nodes, 'node-a': { ...nodes['node-a'], ssh: 'broken' } };
+  expect(select({ devices: 'broken', nodes: access, recipes }, 'sample')).toEqual(plain);
+});
+
 const data: Record<string, string> = {
   'list --cask --full-name': '',
   'list --cask --pinned --versions': '',

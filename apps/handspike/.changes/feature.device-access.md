@@ -1,0 +1,1 @@
+- Add `handspike access plan` and `handspike access apply`, which preview and apply the devices whose public keys can log in to the existing accounts of a Node over SSH. Declare them with `devices` and a Node's `ssh` in `fleet.json`.
