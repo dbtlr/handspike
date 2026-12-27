@@ -19,7 +19,7 @@ Loom's lint rules, such as `host-bypass`, come from `@loomcli/eslint-plugin`, a 
 
 The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does.
 
-CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node.js from `mise.toml`, so a version bump there reaches CI too. Merge a pull request only when `verify` passes.
+CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node.js from `mise.toml`, so a version bump there reaches CI too. A GitHub ruleset on `main` refuses a merge or a direct push of a commit whose `verify` check has not passed, for administrators too. The ruleset names the check, so rename the job in `ci.yml` only together with the ruleset; otherwise no pull request can merge.
 
 ## Layout
 
