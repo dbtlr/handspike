@@ -1,11 +1,9 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 
 import type { Host } from '@loomcli/core';
 
 import { applySteps } from './apply.js';
-import { AccessError, declare } from './declaration.js';
+import { AccessError, declare, readFleet } from './declaration.js';
 import type { Declaration } from './declaration.js';
 import { parsePublicKey } from './keys.js';
 import { accountsOf, own, planAccounts } from './plan.js';
@@ -30,14 +28,6 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 const systems = { darwin: 'Darwin', linux: 'Linux' };
 const blockedOf = (plans: readonly AccountPlan[]) =>
   plans.flatMap(({ account, blocked }) => (blocked === null ? [] : [{ account, reason: blocked }]));
-
-function readFleet(fleet: string): unknown {
-  try {
-    return JSON.parse(readFileSync(join(fleet, 'fleet.json'), 'utf8'));
-  } catch {
-    throw new AccessError('Cannot read fleet.json. Check --fleet and the syntax of the file.');
-  }
-}
 
 async function observe(
   connection: Connection,

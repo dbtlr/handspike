@@ -510,6 +510,17 @@ test('comments of unmanaged keys are shown and never kept', async () => {
   expect(node.leftBehind().record).not.toContain('someone');
 });
 
+test('no connection may skip the host key check, whatever way it goes', async () => {
+  await node.apply(await node.plan());
+  const connecting = node.calls.filter((args) => !args.includes('-G') && !args.includes('-O'));
+  expect(connecting.length).toBeGreaterThan(3);
+  for (const args of connecting) {
+    expect(args).toContain('StrictHostKeyChecking=yes');
+    expect(args).toContain('NoHostAuthenticationForLocalhost=no');
+    expect(args).toContain('NoHostAuthenticationForProxyCommand=no');
+  }
+});
+
 test('a directory that is not a private Hub directory is refused and left empty', async () => {
   rmSync(join(node.hub, 'identity.json'));
   const { code, stderr } = await node.run(['plan', '--node', 'node-b']);

@@ -83,8 +83,8 @@ const records = z.record(nodeName, nodeRecord);
 
 const file = 'access.json';
 
-/** Opens the access record of a Hub directory for one plan or apply at a time. */
-export function openRecord(dir: string) {
+/** Refuses a directory that is not the private one of an existing Hub. */
+export function requireHub(dir: string) {
   let usable = false;
   try {
     const info = lstatSync(dir);
@@ -96,6 +96,11 @@ export function openRecord(dir: string) {
   if (!usable) {
     throw new AccessError('Use the private directory (mode 0700) of an existing Hub for --state.');
   }
+}
+
+/** Opens the access record of a Hub directory for one plan or apply at a time. */
+export function openRecord(dir: string) {
+  requireHub(dir);
   const lock = takeExclusiveLock(join(dir, 'access.lock'));
   if (!lock) {
     throw new AccessError('Another access command is running. Try again after it finishes.');
