@@ -9,10 +9,12 @@ import type {
   InventoryCommand,
   Observation,
 } from '@handspike/api/inventory.js';
+import { taskTimeout } from '@handspike/api/tasks.js';
+import type { TaskReply } from '@handspike/api/tasks.js';
 
 import type { openState } from './state.js';
 
-type Answer = Observation | ChangeReply | 'failed' | 'refused';
+type Answer = Observation | ChangeReply | TaskReply | 'failed' | 'refused';
 type Pending = { id: string; revision: string; finish: (result: Answer) => void };
 type Session = {
   permit?: Permission;
@@ -22,6 +24,13 @@ type Session = {
   timeout?: ReturnType<typeof setTimeout>;
 };
 type Socket = Bun.ServerWebSocket<Session>;
+
+function timeLimit({ change, task }: InventoryCommand) {
+  if (task) {
+    return taskTimeout;
+  }
+  return change?.reviewed ? changeTimeout : readTimeout;
+}
 
 export function connections(
   state: Awaited<ReturnType<typeof openState>>,
@@ -109,19 +118,30 @@ export function connections(
       };
     });
   }
-  function canApply(node: string, owner: Authority) {
+  function granted(node: string, owner: Authority) {
     const session = sockets.get(node)?.data;
+    const permit = session?.reported ? session.permit : undefined;
+    return permit?.account === owner.account && permit.os === owner.os ? permit : undefined;
+  }
+  function canApply(node: string, owner: Authority) {
+    return granted(node, owner)?.allowApply === true;
+  }
+  function allows(node: string, { authority, change, task }: InventoryCommand) {
+    const needsApply = change?.reviewed || task?.item || task?.schedule;
     return (
-      session?.reported === true &&
-      session.permit?.account === owner.account &&
-      session.permit.os === owner.os &&
-      session.permit.allowApply === true
+      (!needsApply || canApply(node, authority)) &&
+      (!task?.schedule || granted(node, authority)?.allowScheduled === true)
     );
   }
   return {
     canApply,
     get closed() {
       return closed;
+    },
+    /** Identifies the live connection, so a run can tell that a Node reconnected. */
+    connection(node: string): object | undefined {
+      const socket = sockets.get(node);
+      return socket?.data.reported ? socket : undefined;
     },
     async read(node: string, task: InventoryCommand): Promise<Answer> {
       const socket = sockets.get(node);
@@ -132,7 +152,7 @@ export function connections(
       if (!permit || task.authority.os !== permit.os || task.authority.account !== permit.account) {
         return 'refused';
       }
-      if (task.change?.reviewed && !canApply(node, task.authority)) {
+      if (!allows(node, task)) {
         return 'refused';
       }
       const frame = JSON.stringify(task);
@@ -147,10 +167,7 @@ export function connections(
         }
         answer.resolve(result);
       }
-      const timeout = setTimeout(
-        () => finish('failed'),
-        task.change?.reviewed ? changeTimeout : readTimeout,
-      );
+      const timeout = setTimeout(() => finish('failed'), timeLimit(task));
       socket.data.pending = { finish, id: task.id, revision: task.revision };
       if (socket.send(frame) === 0) {
         finish('failed');

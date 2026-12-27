@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-import { history, managed } from '@handspike/api/changes.js';
+import { attempt, managed, preview as previewEntry } from '@handspike/api/changes.js';
 import type { Attempt, Preview, StepResult } from '@handspike/api/changes.js';
 import { nodeName } from '@handspike/api/connection.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
@@ -25,20 +25,20 @@ type Links = ReturnType<typeof connections>;
 type Target = Awaited<ReturnType<typeof resolveFleet>>['targets'][number];
 const owner = z.strictObject({ authority, items: managed });
 const journal = z.strictObject({
-  entries: history.shape.entries,
+  entries: z.array(z.discriminatedUnion('kind', [previewEntry, attempt])),
   owners: z.record(nodeName, owner),
 });
 type Journal = z.infer<typeof journal>;
 const now = () => new Date().toISOString();
 
-function open(dir: string, name: string) {
+export function openJournal(dir: string, name: string) {
   const path = join(dir, `changes-${name}.json`);
   const data: Journal = existsSync(path)
     ? journal.parse(JSON.parse(readFileSync(path, 'utf8')))
     : { entries: [], owners: {} };
   const owners = new Map(Object.entries(data.owners));
-  function save(links: Links) {
-    if (links.closed) {
+  function save(lifetime: { closed: boolean }) {
+    if (lifetime.closed) {
       throw new Error('Hub stopped');
     }
     const tmp = `${path}.${crypto.randomUUID()}`;
@@ -61,11 +61,11 @@ function open(dir: string, name: string) {
   }
   return { entries: data.entries, owners, save };
 }
-type Store = ReturnType<typeof open>;
+type Store = ReturnType<typeof openJournal>;
 
 export function readJournal(dir: string, recipe: string, node?: string) {
-  const { entries } = open(dir, recipe);
-  return { entries: node ? entries.filter((e) => e.node === node) : entries, recipe };
+  const { entries } = openJournal(dir, recipe);
+  return node ? entries.filter((e) => e.node === node) : entries;
 }
 
 function baseline(store: Store, target: Target) {
@@ -146,7 +146,7 @@ export async function plan(
   if (handBack && !node) {
     throw new Error('Handback requires one Node');
   }
-  const store = open(dir, recipe);
+  const store = openJournal(dir, recipe);
   const { code, targets } = await resolveFleet(workspace, recipe, new Set(store.owners.keys()));
   const selected = targets.filter((t) => !node || node === t.node);
   const entries = await Promise.all(selected.map((t) => preview(store, links, code, t, handBack)));
@@ -238,7 +238,7 @@ export async function apply(
   recipe: string,
   id: string,
 ) {
-  const store = open(dir, recipe);
+  const store = openJournal(dir, recipe);
   const entry = store.entries.find((e) => e.kind === 'plan' && e.planId === id);
   if (
     !entry ||
@@ -293,8 +293,10 @@ export async function apply(
     }
   } else if (reply.kind === 'stale') {
     result = attemptFor(entry, 'stale', 'Observed state changed. Plan again.');
-  } else {
+  } else if (reply.kind === 'blocked') {
     result = attemptFor(entry, 'refused', reply.reason);
+  } else {
+    return interrupted;
   }
   store.entries.pop();
   return finish(result);

@@ -4,12 +4,18 @@ import { join } from 'node:path';
 import { nodeName } from '@handspike/api/connection.js';
 import { record } from '@handspike/api/inventory.js';
 import type { InventoryAnswer, InventoryRecord } from '@handspike/api/inventory.js';
+import { runRequest } from '@handspike/api/tasks.js';
+import type { History } from '@handspike/api/tasks.js';
 import { z } from 'zod';
 
 import { apply, plan, readJournal } from './changes.js';
 import type { connections } from './connections.js';
-import { resolveFleet } from './fleet.js';
+import { listFindings } from './findings.js';
+import { resolveFleet, targetNodes } from './fleet.js';
 import type { Workspace } from './fleet.js';
+import { runTasks } from './runs.js';
+import type { RunContext } from './runs.js';
+import type { WorkSlot } from './slot.js';
 
 type Links = ReturnType<typeof connections>;
 // Keep the last target list distinct so workspace fallback never reveals excluded Nodes.
@@ -94,53 +100,71 @@ async function query(
   return describe(name, rows, links);
 }
 
-// Agents can run one task at a time. Reject overlap before recording attempts.
-export function recipeEndpoint(dir: string, workspace: Workspace | undefined) {
-  let active = false;
-  return async (url: URL, method: string, links: Links) => {
+function readHistory({ dir, runs }: RunContext, recipe: string, node?: string): History {
+  const started = runs
+    .entries(recipe)
+    .filter((e) => !node || e.kind === 'schedule' || e.node === node);
+  const entries = [...readJournal(dir, recipe, node), ...started];
+  return { entries: entries.toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at)), recipe };
+}
+
+export type RecipeRequest = { body: string; method: string; url: URL };
+/** Serve recipe operations. Agents can run one task at a time, so refuse an overlap. */
+export function recipeEndpoint(
+  context: RunContext,
+  slot: WorkSlot,
+  workspace: Workspace | undefined,
+) {
+  const { dir } = context;
+  async function answer({ body, method, url }: RecipeRequest, links: Links) {
     const [, operation, raw, ...rest] = url.pathname.split('/');
-    const parsed = nodeName.safeParse(raw);
-    if (!parsed.success || rest.length) {
-      return new Response(null, { status: 400 });
-    }
+    const name = nodeName.parse(rest.length ? undefined : raw);
     const write = method === 'POST';
-    if (write && active) {
+    const node = nodeName.optional().parse(url.searchParams.get('node') ?? undefined);
+    if (operation === 'history' && !write) {
+      return readHistory(context, name, node);
+    }
+    if (operation === 'findings' && !write) {
+      const nodes = workspace ? await targetNodes(workspace, name).catch(() => null) : null;
+      return listFindings(dir, name, nodes);
+    }
+    if (!workspace) {
+      throw new Error('No workspace');
+    }
+    if (operation === 'inventory') {
+      return query(dir, workspace, links, name, write);
+    }
+    if (operation === 'plan' && write) {
+      return plan(dir, workspace, links, name, node, url.searchParams.has('handBack'));
+    }
+    if (operation === 'apply' && write) {
+      return apply(dir, workspace, links, name, z.uuid().parse(url.searchParams.get('plan')));
+    }
+    if (operation === 'run' && write) {
+      const { input, node: only, preview, task } = runRequest.parse(JSON.parse(body));
+      return runTasks(context, {
+        calls: [{ input, task }],
+        fleet: await resolveFleet(workspace, name),
+        node: only,
+        preview,
+        recipe: name,
+        trigger: { kind: 'operator' },
+      });
+    }
+    throw new Error('Unknown operation');
+  }
+  return async (request: RecipeRequest, links: Links) => {
+    if (request.method === 'POST' && slot.busy) {
       return new Response(null, { status: 429 });
     }
-    if (write) {
-      active = true;
+    if (!workspace && !/^\/(?:findings|history)\//u.test(request.url.pathname)) {
+      return new Response(null, { status: 400 });
     }
     try {
-      const name = parsed.data;
-      const node = url.searchParams.get('node') ?? undefined;
-      if (node !== undefined) {
-        nodeName.parse(node);
-      }
-      if (operation === 'history' && !write) {
-        return Response.json(readJournal(dir, name, node));
-      }
-      if (!workspace) {
-        return new Response(null, { status: 400 });
-      }
-      if (operation === 'inventory') {
-        return Response.json(await query(dir, workspace, links, name, write));
-      }
-      if (operation === 'plan' && write) {
-        return Response.json(
-          await plan(dir, workspace, links, name, node, url.searchParams.has('handBack')),
-        );
-      }
-      if (operation === 'apply' && write) {
-        const id = z.uuid().parse(url.searchParams.get('plan'));
-        return Response.json(await apply(dir, workspace, links, name, id));
-      }
-      return new Response(null, { status: 400 });
+      const work = async () => answer(request, links);
+      return Response.json(await (request.method === 'POST' ? slot.take(work) : work()));
     } catch {
       return new Response(null, { status: 422 });
-    } finally {
-      if (write) {
-        active = false;
-      }
     }
   };
 }

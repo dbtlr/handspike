@@ -35,7 +35,7 @@ Run `handspike inventory --state ./hub --recipe homebrew --refresh` to read inst
 
 ## Review a Homebrew change
 
-On a disposable Node with Homebrew, use the workspace above and replace the example groups with one group naming a real test formula. Use the canonical name from the formula or cask definition, including the tap for third-party packages. For installed packages, check `brew list --formula --full-name` or `brew list --cask --full-name`. An alias can install under another name and leave the outcome uncertain. Keep the same recipe entry and target selector.
+On a disposable Node with Homebrew, use the workspace above and replace the example groups with one group naming a real test formula. Remove the `quick` schedule, which names a group you replaced. Use the canonical name from the formula or cask definition, including the tap for third-party packages. For installed packages, check `brew list --formula --full-name` or `brew list --cask --full-name`. An alias can install under another name and leave the outcome uncertain. Keep the same recipe entry and target selector.
 
 1. Run `handspike plan --state ./hub --recipe homebrew`. With inventory access alone, the preview explains what would happen without issuing an apply ID.
 2. To allow changes, restart the Agent with the same arguments plus `--allow-apply`. Plan again. Check the Node, account, actions, observed versions and selection reasons. Adoption accepts an existing installation without reinstalling it.
@@ -43,5 +43,15 @@ On a disposable Node with Homebrew, use the workspace above and replace the exam
 4. Run `handspike history --state ./hub --recipe homebrew` to see the dated attempts. Plan again to check for remaining changes.
 
 Removing the last selection of a managed package proposes an uninstall, including for an adopted package. To leave it installed, generate a separate plan with `--node node-a --hand-back` instead. Review that plan before applying. An inventory refresh never approves changes. See [reviewed changes](docs/changes.md) for withdrawal, verification and failure handling. The same three commands are available over operator MCP.
+
+## Update on request or on a schedule
+
+By default a task upgrades only packages that a reviewed plan already adopted or installed. A schedule can use the input `{"all":true}` to upgrade every installed formula. A task never changes which packages are managed.
+
+1. Preview with `handspike run --state ./hub --recipe homebrew --task update --input '{"formulae":["gh"]}' --preview`. Leave out `--input` to cover every managed formula.
+2. Run the same command without `--preview`. The Agent needs `--allow-apply`. The result lists each upgrade, anything held back and other packages that moved with it.
+3. Run `handspike run --state ./hub --recipe homebrew --task inspect`, then `handspike findings --state ./hub --recipe homebrew` to read lasting warnings about deprecated packages.
+
+The example `fleet.json` also has two schedules. They start nothing on a Node until its Agent has both `--allow-apply` and `--allow-scheduled`. The Hub must be running at the scheduled time. A missed time is recorded in history and does not run later. Setting `"settings": { "vulnerabilityLookup": true }` on the recipe adds a vulnerability check, which sends the names, source addresses and versions of installed formulae to OSV.dev. See [recipe tasks](docs/tasks.md) for schedules, permissions and outcomes.
 
 See the [principles](docs/principles.md), [architecture](docs/architecture.md), [glossary](docs/glossary.md) and [test rig](packages/test-rig/README.md).

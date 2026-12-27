@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { publicReason, steps } from './changes.js';
 import type { ChangeRequest, ChangeReply, Step, StepResult } from './changes.js';
 import { observation } from './inventory.js';
+import { checks, itemResult, items } from './tasks.js';
+import type { Check, Item, TaskReply, TaskRequest } from './tasks.js';
 
 type Field<R> = keyof R & string;
 type Text<R> = { [K in keyof R]-?: R[K] extends string ? K : never }[keyof R] & string;
@@ -132,5 +134,141 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
       }
     }
     return { kind: 'applied', results };
+  };
+}
+
+export type TaskContext<G, S, C> = {
+  groups: Record<string, G>;
+  managed: Record<string, S>;
+  otherGroups: string[];
+  preview: boolean;
+  schedule: string | null;
+  settings: C;
+};
+type Moved<S> = { key: string; before: Item['before']; after: Item['before']; state?: S };
+export type ItemResult<S> =
+  | { outcome: 'verified'; after: Item['before']; state?: S; also?: Moved<S>[] }
+  | { outcome: 'failed' | 'uncertain'; reason: string; also?: Moved<S>[] };
+type Action<I extends z.ZodType, X, S> = {
+  input: I;
+  plan: (context: X, input: z.output<I>) => Promise<Item[] | { blocked: string }>;
+  apply: (item: Item, context: X, input: z.output<I>) => Promise<ItemResult<S>>;
+};
+type Inspection<I extends z.ZodType, X> = {
+  input: I;
+  inspect: (
+    context: X & { known: Record<string, string[]> },
+    input: z.output<I>,
+  ) => Promise<Record<string, Check>>;
+};
+export type { Check, Finding, Item } from './tasks.js';
+
+function publicResult(
+  raw: unknown,
+  state: z.ZodType,
+  managed: Record<string, unknown>,
+  key: string,
+) {
+  // Unset optional fields disappear, as they would on the way to the Hub.
+  const encoded = JSON.stringify(raw);
+  const result = itemResult.parse(JSON.parse(encoded));
+  const own = result.outcome === 'verified' ? [{ key, state: result.state }] : [];
+  for (const change of [...own, ...(result.also ?? [])]) {
+    if (change.state === undefined) {
+      continue;
+    }
+    if (change.state === null || !Object.hasOwn(managed, change.key)) {
+      throw new Error('A task cannot change which items are managed');
+    }
+    state.parse(change.state);
+  }
+  return result;
+}
+
+function blocked(reason: string): TaskReply {
+  return { kind: 'blocked', reason };
+}
+function attempt<T>(parse: () => T) {
+  try {
+    return parse();
+  } catch {
+    // Validation errors quote private inputs.
+    return null;
+  }
+}
+
+/** Publish named tasks. Each action and inspection receives inputs validated on the Node. */
+export function defineTasks<
+  G extends z.ZodType,
+  S extends z.ZodType,
+  C extends z.ZodType,
+  T extends Record<string, z.ZodType>,
+>(recipe: {
+  input: G;
+  settings: C;
+  state: S;
+  tasks: {
+    [K in keyof T]:
+      | Action<T[K], TaskContext<z.output<G>, z.output<S>, z.output<C>>, z.input<S>>
+      | Inspection<T[K], TaskContext<z.output<G>, z.output<S>, z.output<C>>>;
+  };
+}) {
+  const inputs = z.record(z.string(), recipe.input);
+  const prior = z.record(z.string(), recipe.state);
+  return async (raw: unknown, request: TaskRequest): Promise<TaskReply> => {
+    const task = Object.hasOwn(recipe.tasks, request.name) ? recipe.tasks[request.name] : undefined;
+    if (!task) {
+      return blocked('This recipe has no task with that name.');
+    }
+    const parsed = attempt(() => ({
+      context: {
+        groups: inputs.parse(raw),
+        managed: prior.parse(request.managed),
+        otherGroups: Object.keys(inputs.parse(request.otherGroups)),
+        preview: request.preview,
+        schedule: request.schedule,
+        settings: recipe.settings.parse(request.settings),
+      },
+      input: task.input.parse(request.input),
+    }));
+    if (!parsed) {
+      return blocked('Invalid task input, settings, group input or managed state.');
+    }
+    const { context, input } = parsed;
+    if ('inspect' in task) {
+      if (request.preview) {
+        return blocked('An inspection has no preview.');
+      }
+      const results = checks.parse(await task.inspect({ ...context, known: request.known }, input));
+      for (const [name, check] of Object.entries(results)) {
+        const subjects =
+          check.outcome === 'complete' ? new Set([...check.covered, ...check.uncovered]) : null;
+        if (subjects && request.known[name]?.some((subject) => !subjects.has(subject))) {
+          throw new Error('A completed check must account for every known subject');
+        }
+      }
+      return { checks: results, kind: 'checks' };
+    }
+    if (!request.preview && !request.allowApply) {
+      return blocked('Start the Agent with --allow-apply to run this task.');
+    }
+    if (!request.item) {
+      const proposed = await task.plan(context, input);
+      return Array.isArray(proposed)
+        ? { items: items.parse(proposed), kind: 'items' }
+        : blocked(publicReason.parse(proposed.blocked));
+    }
+    try {
+      const result = await task.apply(request.item, context, input);
+      return {
+        kind: 'acted',
+        result: publicResult(result, recipe.state, context.managed, request.item.key),
+      };
+    } catch {
+      return {
+        kind: 'acted',
+        result: { outcome: 'uncertain', reason: 'The recipe did not return a valid result.' },
+      };
+    }
   };
 }

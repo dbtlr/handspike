@@ -67,9 +67,4 @@ export const attempt = z.strictObject({
 });
 export type Attempt = z.infer<typeof attempt>;
 export const plans = z.strictObject({ entries: z.array(preview), recipe: nodeName });
-export const history = z.strictObject({
-  entries: z.array(z.discriminatedUnion('kind', [preview, attempt])),
-  recipe: nodeName,
-});
 export type Plans = z.infer<typeof plans>;
-export type History = z.infer<typeof history>;
