@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { pairing } from '@handspike/api/connection.js';
@@ -17,6 +17,14 @@ import { inventoryRunner } from './inventory.js';
 import { example, setup, taskSetup } from './loopback.fixture.js';
 
 const often = { often: { every: '30m', run: { task: 'act' } } };
+// A failed test must still leave a folder that cleanup can remove.
+function lock(path: string) {
+  const { mode } = statSync(path);
+  const unlock = () => chmodSync(path, mode);
+  chmodSync(path, mode & 0o500);
+  onTestFinished(unlock);
+  return unlock;
+}
 const outcomes = (entries: History['entries']) =>
   entries.map((e) => {
     if (e.kind === 'schedule') {
@@ -36,9 +44,9 @@ async function scheduled(schedules: object = often) {
 
 test('a failed save of schedule state delays that run instead of stopping the schedule', async () => {
   const w = await scheduled();
-  chmodSync(w.state, 0o500);
+  const unlock = lock(w.state);
   await expect(w.checkAt('2027-01-10T12:30:01Z')).rejects.toThrow();
-  chmodSync(w.state, 0o700);
+  unlock();
   await w.checkAt('2027-01-10T12:30:06Z');
   await w.settled(1);
   await w.checkAt('2027-01-10T13:00:01Z');
@@ -49,11 +57,10 @@ test('a failed save of schedule state delays that run instead of stopping the sc
 test('a run that cannot be saved is recorded as missed, and the schedule goes on', async () => {
   const w = await scheduled();
   await w.run();
-  const file = join(w.state, 'runs-sample.jsonl');
-  chmodSync(file, 0o400);
+  const unlock = lock(join(w.state, 'runs-sample.jsonl'));
   await w.checkAt('2027-01-10T12:30:01Z');
   await expect.poll(() => w.warnings.at(-1)).toContain('Cannot save');
-  chmodSync(file, 0o600);
+  unlock();
   await w.checkAt('2027-01-10T13:00:01Z');
   await w.settled(2);
   expect(await w.history()).toEqual(['run', '12:30 missed', '13:00 ran verified']);
@@ -64,18 +71,19 @@ test('a run stopped before its first task is uncertain, never skipped by a task 
     often: { every: '30m', run: [{ task: 'act' }, { task: 'look' }] },
   });
   await w.run();
+  const locked = Promise.withResolvers<() => void>();
   const { spawn } = w.host;
   w.host.spawn = (name, args, options) => {
     const child = spawn(name, args, options);
     if (args[0] === 'build') {
-      chmodSync(w.state, 0o500);
+      locked.resolve(lock(w.state));
     }
     return child;
   };
   await w.checkAt('2027-01-10T12:30:01Z');
   await expect.poll(async () => w.history()).toHaveLength(3);
   await expect.poll(() => w.warnings.at(-1)).toContain('Cannot save');
-  chmodSync(w.state, 0o700);
+  (await locked.promise)();
   expect(await w.history()).toEqual(['run', '12:30 ran uncertain', '12:30 ran skipped']);
 });
 
@@ -126,10 +134,10 @@ export const tasks=defineTasks({input:group,state:z.string(),settings:z.strictOb
   await expect
     .poll(() => existsSync(file) && readFileSync(file, 'utf8').split('No verified reply').length)
     .toBe(3);
-  chmodSync(w.state, 0o500);
+  const unlock = lock(w.state);
   writeFileSync(gate('b'), '');
   await Bun.sleep(300);
-  chmodSync(w.state, 0o700);
+  unlock();
   await expect(planChanges(w.state, 'sample', 'node-b')).rejects.toThrow(/Another refresh/u);
   writeFileSync(gate('a'), '');
   await failed;
