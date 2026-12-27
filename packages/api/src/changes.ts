@@ -8,7 +8,7 @@ export const step = z.strictObject({
   action: text.nullable(),
   before: z.json(),
   key: text,
-  reason: publicReason,
+  reason: text,
 });
 export type Step = z.infer<typeof step>;
 export const steps = z
@@ -18,6 +18,7 @@ export const managed = z.record(text, z.json());
 export const changeRequest = z.strictObject({
   handBack: z.boolean(),
   managed,
+  otherGroups: z.record(text, z.json()).optional(),
   reviewed: steps.optional(),
 });
 export type ChangeRequest = z.infer<typeof changeRequest>;

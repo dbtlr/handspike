@@ -8,11 +8,15 @@ function fixture() {
     ['local', '2.0'],
   ]);
   const writes: string[] = [];
+  let deps: string | undefined;
   let refuse = false;
   let incomplete = false;
   const run = brewChanges(() => ({
     async read(args) {
       const [cmd, kind, mode] = args;
+      if (cmd === 'deps') {
+        return deps;
+      }
       if (cmd === 'tap') {
         return '';
       }
@@ -34,7 +38,11 @@ function fixture() {
         return undefined;
       }
       if (cmd === 'install') {
-        formulae.set(mode!, '1.0');
+        if (mode === 'app') {
+          formulae.set('lib', '1.0');
+        }
+        const name = mode === 'alias' || mode === 'homebrew/core/real' ? 'real' : mode!;
+        formulae.set(name, '1.0');
       }
       if (cmd === 'uninstall') {
         formulae.delete(mode!);
@@ -45,6 +53,9 @@ function fixture() {
   return {
     breakRead: () => {
       incomplete = true;
+    },
+    dependencies: (value: string) => {
+      deps = value;
     },
     fail: () => {
       refuse = true;
@@ -149,4 +160,109 @@ test('install missing selections, then leave a quiet plan with local items untou
   ).toMatchObject({ steps: [{ action: null }] });
   expect(writes).toEqual(['install --formula example/local/new']);
   expect(formulae.get('local')).toBe('2.0');
+});
+
+test('long selection lists survive adoption, uninstall and handback', async () => {
+  const { run } = fixture();
+  const groups = Object.fromEntries(
+    Array.from({ length: 30 }, (_, i) => [`engineering-profile-${i}`, { formulae: ['tool'] }]),
+  );
+  const empty = { handBack: false, managed: {} };
+  const p = await run(groups, empty);
+  if (p.kind !== 'planned') {
+    throw new Error('Expected preview');
+  }
+  expect(p.steps[0]?.reason).toContain('engineering-profile-29');
+  const result = await run(groups, { ...empty, reviewed: p.steps });
+  const first = result.kind === 'applied' ? result.results[0] : null;
+  if (first?.outcome !== 'verified') {
+    throw new Error('Expected adoption');
+  }
+  const managed = { [first.key]: first.state };
+  expect(await run({}, { handBack: false, managed })).toMatchObject({
+    steps: [{ action: 'uninstall' }],
+  });
+  expect(await run({}, { handBack: true, managed })).toMatchObject({
+    steps: [{ action: 'hand-back' }],
+  });
+});
+
+test('another tap cannot block releasing a missing key or be overwritten by install', async () => {
+  const { run, writes } = fixture();
+  const managed = { 'formula:other/local/tool': owned };
+  const gone = { handBack: false, managed };
+  const plan = await run({}, gone);
+  if (plan.kind !== 'planned') {
+    throw new Error('Expected release');
+  }
+  expect(plan.steps[0]?.action).toBe('release');
+  expect(await run({}, { ...gone, reviewed: plan.steps })).toMatchObject({
+    results: [{ outcome: 'verified', state: null }],
+  });
+  expect(await run({}, { handBack: true, managed })).toMatchObject({
+    steps: [{ action: 'hand-back' }],
+  });
+  expect(await run({ common: { formulae: ['other/local/tool'] } }, gone)).toMatchObject({
+    kind: 'blocked',
+  });
+  expect(writes).toEqual([]);
+});
+
+test('an earlier install can satisfy a later dependency, never an unreviewed local change', async () => {
+  const { run, formulae, writes } = fixture();
+  const groups = { dev: { formulae: ['app', 'lib'] } };
+  const empty = { handBack: false, managed: {} };
+  const plan = await run(groups, empty);
+  if (plan.kind !== 'planned') {
+    throw new Error('Expected two installs');
+  }
+  formulae.set('lib', '1.0');
+  expect(await run(groups, { ...empty, reviewed: plan.steps })).toMatchObject({ kind: 'stale' });
+  formulae.delete('lib');
+  const result = await run(groups, { ...empty, reviewed: plan.steps });
+  expect(result).toMatchObject({
+    results: [
+      { outcome: 'verified' },
+      { after: { installCommandRan: false }, outcome: 'verified', state: { adopted: true } },
+    ],
+  });
+  expect(writes).toEqual(['install --formula app']);
+});
+
+test.each(['alias', 'homebrew/core/real'])(
+  'a successful install under another name is uncertain for %s',
+  async (name) => {
+    const { run } = fixture();
+    const groups = { dev: { formulae: [name] } };
+    const empty = { handBack: false, managed: {} };
+    const plan = await run(groups, empty);
+    if (plan.kind !== 'planned') {
+      throw new Error('Expected an install');
+    }
+    expect(await run(groups, { ...empty, reviewed: plan.steps })).toMatchObject({
+      results: [{ outcome: 'uncertain', reason: expect.stringContaining('alias') }],
+    });
+  },
+);
+
+test('withdrawal orders a chain by dependents and blocks on incomplete dependency evidence', async () => {
+  const { run, formulae, writes, dependencies } = fixture();
+  for (const name of ['leaf', 'middle', 'top']) {
+    formulae.set(name, '1.0');
+  }
+  const managed = { 'formula:leaf': owned, 'formula:middle': owned, 'formula:top': owned };
+  const gone = { handBack: false, managed };
+  expect(await run({}, gone)).toMatchObject({ kind: 'blocked' });
+  dependencies('leaf: \nmiddle: leaf\ntop: middle');
+  const plan = await run({}, gone);
+  if (plan.kind !== 'planned') {
+    throw new Error('Expected removal plan');
+  }
+  expect(plan.steps.map((s) => s.key)).toEqual(['formula:top', 'formula:middle', 'formula:leaf']);
+  await run({}, { ...gone, reviewed: plan.steps });
+  expect(writes).toEqual([
+    'uninstall --formula top',
+    'uninstall --formula middle',
+    'uninstall --formula leaf',
+  ]);
 });

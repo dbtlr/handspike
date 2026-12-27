@@ -582,3 +582,44 @@ test('missing recipe or invalid configuration cannot dispatch a reviewed action'
   expect(await Bun.file(w.marker).exists()).toBe(false);
   expect((await w.history()).entries.at(-1)).toMatchObject({ outcome: 'stale' });
 }, 30000);
+
+test('withdrawal still validates all recipe inputs and binds them to a reviewed ID', async () => {
+  const w = await changeSetup();
+  await w.connect(true, true);
+  await w.apply((await w.preview()).planId);
+  const file = join(w.fleet, 'fleet.json');
+  const write = (label: unknown, withdrawal: boolean) => {
+    const group = { input: { label }, on: { tagsAny: ['other'] } };
+    const sample = { groups: { common: group }, on: { tagsAny: [withdrawal ? 'other' : 'dev'] } };
+    writeFileSync(file, JSON.stringify({ nodes: w.config.nodes, recipes: { sample } }));
+  };
+  write('ok', true);
+  const removal = await w.preview();
+  expect(removal.steps[0]?.action).toBe('remove');
+  write(17, true);
+  expect((await w.apply(removal.planId)).outcome).toBe('stale');
+  expect((await w.preview()).planId).toBeNull();
+  write(17, false);
+  expect((await w.preview()).planId).toBeNull();
+  write('ok', false);
+  expect((await w.preview()).steps[0]?.action).toBe('remove');
+  expect(readFileSync(w.marker, 'utf8')).toBe('claim');
+}, 30000);
+
+test('oversized combined requests show the steps but cannot spend a plan ID', async () => {
+  const w = await changeSetup();
+  await w.connect(true, true);
+  w.config.recipes.sample.groups.common.input.label = 'a'.repeat(1100000);
+  w.save();
+  writeFileSync(
+    w.source,
+    w.sourceText
+      .replace("reason:groups.common?.label??'withdrawn'", "reason:'test'")
+      .replace('action:action||null,before,', 'action:action||null,before:"b".repeat(1100000),'),
+  );
+  const entry = await w.preview();
+  expect(entry.steps).toHaveLength(1);
+  expect(entry.planId).toBeNull();
+  expect(entry.reason).toMatch(/limit/);
+  expect((await w.history()).entries).toHaveLength(1);
+});

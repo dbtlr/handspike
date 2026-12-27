@@ -75,9 +75,11 @@ function propose(
       : ` Version drift from ${prior.versions.join(', ')}.`;
     return { action: null, before, key, reason: reason + drift };
   }
-  const reason = `Last selection lost. Previously ${
-    prior?.adopted ? 'adopted' : 'installed'
-  } for ${prior?.sources.join(', ')}.`;
+  if (!prior) {
+    throw new Error('Expected a managed item');
+  }
+  const origin = prior.adopted ? 'adopted' : 'installed';
+  const reason = `Last selection lost. Originally ${origin}. Last verified for ${prior.sources.join(', ')}.`;
   if (handBack) {
     return { action: 'hand-back', before, key, reason };
   }
@@ -95,6 +97,57 @@ function order(step: Step) {
   }
   return step.key.startsWith('tap:') ? 0 : 1;
 }
+// Read the installed dependency graph once. Only reorder formulae in the reviewed removal set.
+async function orderedSteps(steps: Step[], probe: Probe) {
+  const sorted = steps.toSorted((a, b) => order(a) - order(b) || a.key.localeCompare(b.key));
+  const removing = sorted.filter((s) => s.action === 'uninstall' && s.key.startsWith('formula:'));
+  if (removing.length < 2) {
+    return sorted;
+  }
+  const pending = new Map(removing.map((s) => [item(s.key).name, s]));
+  const report = await probe.read([
+    'deps',
+    '--installed',
+    '--formula',
+    '--full-name',
+    '--for-each',
+    ...pending.keys(),
+  ]);
+  const blocked = { blocked: 'Cannot establish the installed formula dependency order.' };
+  if (!report) {
+    return blocked;
+  }
+  const deps = new Map<string, string[]>();
+  for (const line of report.split(/\r?\n/u)) {
+    const [name, values, ...extra] = line.split(':');
+    if (!name || !pending.has(name) || deps.has(name) || values === undefined || extra.length) {
+      return blocked;
+    }
+    deps.set(name, values.trim().split(/\s+/u).filter(Boolean));
+  }
+  if (deps.size !== pending.size) {
+    return blocked;
+  }
+  const ordered: Step[] = [];
+  while (pending.size) {
+    const needed = new Set([...pending.keys()].flatMap((name) => deps.get(name)!));
+    const previous = pending.size;
+    for (const [name, step] of pending) {
+      if (!needed.has(name)) {
+        ordered.push(step);
+        pending.delete(name);
+      }
+    }
+    if (previous === pending.size) {
+      return blocked;
+    }
+  }
+  let index = 0;
+  return sorted.map((s) =>
+    s.action === 'uninstall' && s.key.startsWith('formula:') ? ordered[index++]! : s,
+  );
+}
+
 function command(kind: Kind, name: string, add: boolean) {
   if (kind === 'tap') {
     return [add ? 'tap' : 'untap', name];
@@ -109,21 +162,33 @@ export function brewChanges(discover: () => Probe | null = findBrew) {
       const { kind, name } = item(key);
       const probe = discover();
       const current = probe ? await installed(probe, kind) : undefined;
-      if (!probe || !current || !Bun.deepEquals(snapshot(current.get(name)), step.before)) {
+      const add = action === 'install';
+      const alreadyPresent = add && current?.has(name) === true;
+      if (
+        !probe ||
+        !current ||
+        (!alreadyPresent && !Bun.deepEquals(snapshot(current.get(name)), step.before))
+      ) {
         return {
           outcome: 'failed',
           reason: 'Installation changed or could not be checked. Plan again.',
         };
       }
       let versions = current.get(name);
-      const add = action === 'install';
-      if (add || action === 'uninstall') {
+      if ((add && !alreadyPresent) || action === 'uninstall') {
         const ok = (await probe.read(command(kind, name, add))) !== undefined;
         const fresh = await installed(probe, kind);
         if (!fresh) {
           return { outcome: 'uncertain', reason: 'Cannot verify the Homebrew result.' };
         }
         versions = fresh.get(name);
+        if (ok && add && !versions) {
+          return {
+            outcome: 'uncertain',
+            reason:
+              'Check for an alias and use the canonical name from brew list --full-name or brew tap.',
+          };
+        }
         if (Boolean(versions) !== add) {
           return {
             outcome: 'failed',
@@ -137,12 +202,14 @@ export function brewChanges(discover: () => Probe | null = findBrew) {
           };
         }
       }
-      const after = snapshot(versions);
+      const after = add
+        ? { ...snapshot(versions), installCommandRan: !alreadyPresent }
+        : snapshot(versions);
       if (!versions || action === 'hand-back') {
         return { after, outcome: 'verified', state: null };
       }
       const sources = selections(groups).get(key)!;
-      const adopted = managed[key]?.adopted ?? action === 'adopt';
+      const adopted = managed[key]?.adopted ?? (alreadyPresent || action === 'adopt');
       return { after, outcome: 'verified', state: { adopted, sources, versions } };
     },
     input,
@@ -164,16 +231,17 @@ export function brewChanges(discover: () => Probe | null = findBrew) {
       for (const key of keys) {
         const { kind, name } = item(key);
         const list = byKind.get(kind)!;
+        const step = propose(key, list.get(name), wanted.get(key), managed[key], handBack);
         if (
           kind !== 'tap' &&
-          !list.has(name) &&
+          step.action === 'install' &&
           [...list.keys()].some((n) => n.split('/').at(-1) === name.split('/').at(-1))
         ) {
           return { blocked: 'A package token has a different tap. Check full names.' };
         }
-        steps.push(propose(key, list.get(name), wanted.get(key), managed[key], handBack));
+        steps.push(step);
       }
-      return steps.toSorted((a, b) => order(a) - order(b) || a.key.localeCompare(b.key));
+      return orderedSteps(steps, probe);
     },
     state,
   });

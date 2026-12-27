@@ -70,3 +70,44 @@ test('a thrown step preserves prior verified changes and stops before subsequent
   });
   expect(JSON.stringify(result)).not.toContain('private diagnostic');
 });
+
+test('verified state round trips as JSON input, including transforms and omitted fields', async () => {
+  const schema = z.strictObject({
+    pin: z.string().optional(),
+    version: z.string().transform(Number),
+  });
+  const run = defineChanges({
+    async apply() {
+      return { after: true, outcome: 'verified', state: { pin: undefined, version: '1' } };
+    },
+    input: z.any(),
+    async plan({ managed }) {
+      return [{ ...install, action: managed.new?.version === 1 ? null : 'add' }];
+    },
+    state: schema,
+  });
+  const result = await run({}, { handBack: false, managed: {}, reviewed: [install] });
+  if (result.kind !== 'applied' || result.results[0]?.outcome !== 'verified') {
+    throw new Error('Expected verified state');
+  }
+  const { state } = result.results[0];
+  expect(state).toStrictEqual({ version: '1' });
+  expect(await run({}, { handBack: false, managed: { new: state } })).toMatchObject({
+    steps: [{ action: null }],
+  });
+});
+test('state that fails validation after JSON conversion is uncertain', async () => {
+  const run = defineChanges({
+    async apply() {
+      return { after: true, outcome: 'verified', state: [undefined] };
+    },
+    input: z.any(),
+    async plan() {
+      return [install];
+    },
+    state: z.array(z.string().optional()),
+  });
+  expect(await run({}, { handBack: false, managed: {}, reviewed: [install] })).toMatchObject({
+    results: [{ outcome: 'uncertain' }],
+  });
+});

@@ -69,6 +69,8 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
   const inputs = z.record(z.string(), recipe.input);
   const prior = z.record(z.string(), recipe.state);
   return async (raw: unknown, request: ChangeRequest): Promise<ChangeReply> => {
+    // A bad input must block withdrawal even when no group still matches.
+    inputs.parse(request.otherGroups ?? {});
     const context = {
       groups: inputs.parse(raw),
       handBack: request.handBack,
@@ -96,12 +98,21 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
         // eslint-disable-next-line no-await-in-loop
         const result = await recipe.apply(item, context);
         if (result.outcome === 'verified') {
-          const state = result.state === null ? null : recipe.state.parse(result.state);
+          // Validate the exact JSON input the next planner will parse. A transform
+          // may produce a value that is not itself a valid input to the schema.
+          const encoded = JSON.stringify(result.state);
+          const state = z.json().parse(JSON.parse(encoded));
+          if (result.state !== null) {
+            if (state === null) {
+              throw new Error('Only an explicit null releases state');
+            }
+            recipe.state.parse(state);
+          }
           results.push({
             after: z.json().parse(result.after),
             key,
             outcome: 'verified',
-            state: z.json().parse(state),
+            state,
           });
         } else {
           results.push({

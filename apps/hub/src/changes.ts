@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { history, managed } from '@handspike/api/changes.js';
 import type { Attempt, Preview, StepResult } from '@handspike/api/changes.js';
 import { nodeName } from '@handspike/api/connection.js';
-import { authority } from '@handspike/api/inventory.js';
+import type { InventoryCommand } from '@handspike/api/inventory.js';
+import { authority, inventoryLimit } from '@handspike/api/inventory.js';
 import { z } from 'zod';
 
 import type { connections } from './connections.js';
@@ -57,7 +58,7 @@ function baseline(store: Store, target: Target) {
       previous.authority.account !== target.authority.account);
   const items = previous?.items ?? {};
   const revision = createHash('sha256')
-    .update(JSON.stringify([target.revision, items]))
+    .update(JSON.stringify([target.revision, items, target.otherGroups, target.withdrawal]))
     .digest('hex');
   return { changed, items, revision };
 }
@@ -85,14 +86,15 @@ async function preview(
   if (changed) {
     return { ...entry, reason: 'Restore the verified account and platform before planning.' };
   }
-  const reply = await links.read(node, {
+  const task: InventoryCommand = {
     authority: local,
-    change: { handBack, managed: items },
+    change: { handBack, managed: items, otherGroups: target.otherGroups },
     code,
     groups,
     id: crypto.randomUUID(),
     revision,
-  });
+  };
+  const reply = await links.read(node, task);
   if (typeof reply === 'string' || !('kind' in reply) || reply.kind !== 'planned') {
     const reason =
       typeof reply === 'object' && 'kind' in reply && reply.kind === 'blocked'
@@ -104,7 +106,13 @@ async function preview(
   if (!links.canApply(node, local)) {
     entry.reason = 'Preview only. Connect with --allow-apply to authorize changes.';
   } else if (entry.steps.some((s) => s.action !== null)) {
-    entry.planId = crypto.randomUUID();
+    // The two preview frames can fit individually while their combined apply cannot.
+    const applyTask = { ...task, change: { ...task.change, reviewed: entry.steps } };
+    if (Buffer.byteLength(JSON.stringify(applyTask)) > inventoryLimit) {
+      entry.reason = 'This apply exceeds the message limit. Reduce the plan size.';
+    } else {
+      entry.planId = crypto.randomUUID();
+    }
   }
   return entry;
 }
@@ -249,7 +257,7 @@ export async function apply(
   );
   const reply = await links.read(node, {
     authority: target.authority,
-    change: { handBack, managed: items, reviewed },
+    change: { handBack, managed: items, otherGroups: target.otherGroups, reviewed },
     code: fleet.code,
     groups: target.groups,
     id: crypto.randomUUID(),
