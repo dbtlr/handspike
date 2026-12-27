@@ -6,7 +6,7 @@ import { beforeEach, expect, test } from 'vite-plus/test';
 
 import { handspike } from '../application.js';
 import type { Attempt, Plan } from './record.js';
-import { makeNode } from './testing.js';
+import { device as publicKey, makeNode, tunnels } from './testing.js';
 
 let node: ReturnType<typeof makeNode>;
 beforeEach(() => {
@@ -145,6 +145,116 @@ test('an untrusted host key ends the command before anything is sent', async () 
   expect(stdout).toBe('');
   expect(stderr).toContain('known_hosts');
   expect([node.scripts, node.received]).toEqual([0, []]);
+});
+
+test.each(Object.keys(tunnels) as (keyof typeof tunnels)[])(
+  'an operator who keeps %s for a tunnel gets the same plan and apply, and nothing stays open',
+  async (tunnel) => {
+    node.tunnel = tunnel;
+    const plan = await node.plan();
+    expect(actions(plan)).toEqual({ 'dev/hub': 'add', 'dev/laptop': 'add', 'ops/hub': 'manage' });
+    const attempt = await node.apply(plan);
+    expect([attempt.outcome, results(attempt)]).toEqual([
+      'verified',
+      {
+        'dev/hub': ['verified', 'works'],
+        'dev/laptop': ['verified', 'not-tested'],
+        'ops/hub': ['verified', 'works'],
+      },
+    ]);
+    expect([node.opened, node.open.size]).toEqual([2, 0]);
+  },
+);
+
+test('a command that fails partway leaves no connection open, whatever the settings', async () => {
+  node.tunnel = 'ForkAfterAuthentication';
+  node.declaredOs = 'darwin';
+  await expect(node.plan()).rejects.toThrow(/not the os/u);
+  expect([node.opened, node.open.size]).toEqual([1, 0]);
+});
+
+test.each(Object.keys(tunnels))(
+  'an ssh too old to know %s is refused before any connection',
+  async (option) => {
+    node.missing = option;
+    const { code, stderr } = await node.run(['plan', '--node', 'node-b']);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain('OpenSSH 8.7 or later');
+    expect(node.calls.filter((args) => !args.includes('-G'))).toEqual([]);
+  },
+);
+
+// What ssh logs before it says why, some of it only in some versions.
+const preamble = ['OpenSSH_9.9p2, LibreSSL 3.3.6', 'debug1: Reading configuration data /x/config'];
+const failed = async (log: string[], killed = false) => {
+  node.failure = { killed, log: [...preamble, ...log] };
+  const { code, stderr } = await node.run(['plan', '--node', 'node-b']);
+  expect(code).not.toBe(0);
+  expect(node.leftBehind().temporary).toEqual([]);
+  return stderr;
+};
+
+test.each([
+  [
+    ['ssh: connect to host node-b.example.com port 22: Connection refused'],
+    'Check its address',
+    'ssh: connect to host node-b.example.com port 22: Connection refused',
+  ],
+  [
+    [
+      'Load key "/x/keys/hub": invalid format',
+      'debug1: No more authentication methods to try.',
+      'ops@node-b.example.com: Permission denied (publickey).',
+    ],
+    'refused the starting login',
+    'ops@node-b.example.com: Permission denied (publickey).',
+  ],
+  [
+    ['No ED25519 host key is known for node-b.example.com', 'Host key verification failed.'],
+    'known_hosts',
+    'Host key verification failed.',
+  ],
+  [
+    ['Connection closed by UNKNOWN port 65535', 'debug1: the last line can be one for debugging'],
+    'Check its address',
+    'Connection closed by UNKNOWN port 65535',
+  ],
+])('a connection that fails with %j says what to check and why', async (log, check, reason) => {
+  const stderr = await failed(log);
+  expect(stderr).toContain(check);
+  expect(stderr).toMatch(new RegExp(`SSH said: ${RegExp.escape(reason)}\\s*$`, 'u'));
+});
+
+test.each([
+  ['nothing but its version', [], false],
+  ['only lines for debugging', ['debug1: Executing proxy command: exec x --token violet'], false],
+  ['a prompt from the Node when it was stopped', ['Old password was violet'], true],
+  ['a command from its settings', ["command 'check --token violet' exited abnormally"], false],
+  ['the data of a key', [`violet ${publicKey(9)}`], false],
+])('an ssh that logged %s is given no reason', async (_, log, killed) => {
+  const stderr = await failed(log, killed);
+  expect(stderr).toContain('Cannot open an SSH connection to node-b');
+  expect(stderr).not.toMatch(/SSH said|violet/u);
+});
+
+test.each([
+  [
+    'the Node sends when it disconnects',
+    [
+      'Received disconnect from 192.0.2.10 port 22:2: no entry for violet\nviolet',
+      'Disconnected from 192.0.2.10 port 22',
+    ],
+    'Received disconnect from 192.0.2.10 port 22:2',
+  ],
+  [
+    'ssh quotes from its settings',
+    ["/x/config line 7: Bad port 'violet'.", '/x/config: terminating, 1 bad configuration options'],
+    '/x/config line 7',
+  ],
+])('text that %s is left out of the reason', async (_, log, reason) => {
+  const stderr = await failed(log);
+  expect(stderr).toMatch(new RegExp(`SSH said: ${RegExp.escape(reason)}\\s*$`, 'u'));
+  expect(stderr).not.toContain('violet');
 });
 
 test('another trusted machine at the address makes a plan stale before a password is sent', async () => {

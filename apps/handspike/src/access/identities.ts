@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import type { Host } from '@loomcli/core';
 
+import { attached } from './client.js';
 import { parsePublicKey } from './keys.js';
 
 /** The file that names a key, and the socket of the agent when only an agent can use the key. */
@@ -120,7 +121,7 @@ export async function findIdentities(
 ): Promise<Identities> {
   const resolved = await Promise.all(
     [...new Set(accounts)].map(async (account): Promise<Settings> => {
-      const lines = await answer(host, 'ssh', ['-G', '-l', account, '--', address]);
+      const lines = await answer(host, 'ssh', ['-G', ...attached, '-l', account, '--', address]);
       return { account, address, lines };
     }),
   );

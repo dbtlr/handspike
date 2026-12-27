@@ -43,12 +43,9 @@ export async function proveSessions(operator: Operator, user: string, address: s
     writeFileSync(path, change(readFileSync(settings.trusting, 'utf8')));
     return path;
   };
-  // Settings that an operator may keep for a tunnel, each of which would leave the work undone.
+  // More settings that an operator may keep for a tunnel, on top of the ones that every run gets.
   const tunnel = variant('settings-tunnel', (text) =>
     [
-      'SessionType none',
-      'ForkAfterAuthentication yes',
-      'StdinNull yes',
       'RequestTTY force',
       'RemoteCommand echo replaced',
       'ControlMaster auto',

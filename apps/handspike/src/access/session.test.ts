@@ -244,6 +244,10 @@ test.each([
   ['dev@node-b.example.com: Permission denied (publickey).', 'dev'],
   ['ssh: connect to host node-b.example.com port 22: Connection refused', 'Connection refused'],
   ['kex_exchange_identification: read: Connection reset by peer', 'failed logins'],
+  [
+    "/x/config line 7: Bad port 'violet'.\r\n/x/config: terminating, 1 bad configuration options\r",
+    'SSH said: /x/config line 7\n',
+  ],
 ])('a login that fails with %j says why and exits 255', async (text, named) => {
   log = `${text}\n`;
   answer = () => ({ code: 255 });

@@ -12,9 +12,10 @@ import { join } from 'node:path';
 import type { ExitCode, Host, Out } from '@loomcli/core';
 import { z } from 'zod';
 
+import { attached, lastWords, options } from './client.js';
 import { AccessError, declareLogin, readFleet } from './declaration.js';
 import { requireHub } from './record.js';
-import { options, strictFor, trustProblem } from './ssh.js';
+import { strictFor, trustProblem } from './ssh.js';
 
 type Request = {
   /** The words to run on the Node, or none for an interactive session. */
@@ -44,16 +45,10 @@ const now = () => new Date().toISOString();
 // The operator's own settings choose the route and the keys. These come on top of the rules that
 // every connection follows, and keep a setting made for a tunnel from ending with status 0 although
 // nothing ran. The log then says whether a login happened, and never holds the command.
-const foreground = options({
-  ConnectTimeout: '10',
-  ControlMaster: 'no',
-  ForkAfterAuthentication: 'no',
-  LogLevel: 'VERBOSE',
-  LogVerbose: 'none',
-  SessionType: 'default',
-  StdinNull: 'no',
-  Tunnel: 'no',
-});
+const foreground = [
+  ...attached,
+  ...options({ ConnectTimeout: '10', ControlMaster: 'no', LogLevel: 'VERBOSE' }),
+];
 
 // Loom ends a cancelled run with these, whatever a middleware states.
 const interruptions = { SIGHUP: 129, SIGTERM: 143 } as const;
@@ -75,16 +70,6 @@ function afterLogin(log: string): string | null {
   return login ? log.slice(login.index + login[0].length) : null;
 }
 
-/** The last reason ssh gave, without anything in it that could act on a terminal. */
-function lastWords(log: string): string {
-  const lines = log
-    .split('\n')
-    .filter((line) => line.trim() && !line.startsWith('Disconnected from '));
-  const said = lines.at(-1) ?? '';
-  const text = said.replaceAll(/\p{Cc}/gu, '').trim();
-  return text && ` SSH said: ${text}`;
-}
-
 /** Why ssh failed after the login, or null when the session ended in order. */
 function sessionProblem(node: string, after: string): string | null {
   // ssh ends its log with totals, and says nothing before them when all went well.
@@ -101,8 +86,8 @@ function loginProblem(node: string, address: string, account: string, log: strin
   }
   const reason = lastWords(log);
   if (!reason) {
-    // ssh reports a mistake on its command line, such as an option it does not know, before it
-    // opens its log.
+    // ssh ended without logging a reason, and may have printed one. An ssh that lacks an option was
+    // refused before this.
     return 'Read what ssh printed above. It must be OpenSSH 8.7 or later.';
   }
   if (/Permission denied|Too many authentication failures/u.test(log)) {
