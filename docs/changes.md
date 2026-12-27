@@ -8,17 +8,25 @@ handspike apply --state ./hub --recipe homebrew --plan <id>
 handspike history --state ./hub --recipe homebrew
 ```
 
-Use the same commands and structured results over operator MCP. A plan ID identifies one installation and one ordered list of steps. Supplying it to apply authorizes exactly those steps. The caller cannot submit a replacement list, account or program. A fresh plan replaces the previous pending plan for that installation. A task run does not. A consumed or superseded ID cannot run again. After convergence, another preview has no actions to apply, issues no ID and creates no apply attempt.
+Use the same commands and structured results over operator MCP. A plan ID identifies one installation and one ordered list of steps. Supplying it to apply authorizes exactly those steps while the Node stays connected. If the Node is away, applying its ID asks for the Node to match the workspace [when it returns](#nodes-that-are-away). The caller cannot submit a replacement list, account or program. A fresh plan replaces the previous pending plan for that installation. A task run does not. A consumed or superseded ID cannot run again. After convergence, another preview has no actions to apply, issues no ID and creates no apply attempt.
 
 ## Permission and scope
 
 Start the Agent with `--inventory-as user --allow-apply` to opt in to changes as the selected local account. The existing explicit account switch works the same way. Without the additional flag no apply is sent or accepted. Planning requires the ordinary inventory opt-in. These are permissions for trusted tasks. The runtime cannot keep arbitrary TypeScript from writing during a read. Trust the Hub and workspace authors with the account's privileges. The example keeps inventory and planning read-only.
 
-Plan and history accept an optional `--node` filter. A fleet preview covers configured targets plus previously managed installations of this recipe whose Nodes still exist but no longer match. For withdrawn installations the callbacks receive an empty `groups` map and the preview identifies withdrawal. The Hub stores the verified account and platform while any managed item remains. Block all planning and application for that installation if the Node definition disappears or either value changes, even if the Node still matches. Preserve the records until the original configuration and authority are restored. Missing or invalid workspace, recipe or inputs cannot authorize removal. Keep prior state. A disconnected Node, missing permission, incomplete installation listing or failed read yields no applicable plan for that Node. An inventory-only Node can show preview steps and a reason why apply is disabled, without a plan ID. No queued execution or automatic retry.
+Plan and history accept an optional `--node` filter. A fleet preview covers configured targets plus previously managed installations of this recipe whose Nodes still exist but no longer match. For withdrawn installations the callbacks receive an empty `groups` map and the preview identifies withdrawal. The Hub stores the verified account and platform while any managed item remains. Block all planning and application for that installation if the Node definition disappears or either value changes, even if the Node still matches. Preserve the records until the original configuration and authority are restored. Missing or invalid workspace, recipe or inputs cannot authorize removal. Keep prior state. Missing permission, an incomplete installation listing or a failed read yields no applicable plan for that Node. An inventory-only Node can show preview steps and a reason why apply is disabled, without a plan ID. A failed or refused apply is not retried.
 
 For a Node losing selections, `plan --recipe homebrew --node node-a --hand-back --state ./hub` explicitly asks to relinquish the items that would otherwise be removed on that Node. Review and apply that plan in the usual way. This changes the management record only for those items and leaves them installed. It cannot override a remaining selection. Handback requires `--node`.
 
 To withdraw, keep the recipe entry and module. For example, with `"on": {"tagsAny": ["dev"]}`, remove the last matching tag from the Node. When no Node carries that tag the recipe has no current targets. Omitting `on` selects every Node. Deleting the module or breaking its configuration never means uninstall.
+
+## Nodes that are away
+
+The Hub cannot run a recipe, so it cannot list the steps of a disconnected Node. `plan` gives such a Node an entry with a plan ID, no steps and a reason that says so. The checks that the Hub can make still apply. A changed account or platform or a missing Node definition gives no ID.
+
+Applying that ID, or a reviewed ID whose Node has since disconnected, saves an attempt that is [owed](owed.md). When the Node returns, the Hub plans there with the current workspace and carries out that plan, including removals that were not in an earlier preview. With `--hand-back` it only releases items. If the Node is back before the apply, an ID without steps does the same at once. The attempt records the steps of the plan it carried out.
+
+The Hub plans and applies in two exchanges, and saves the steps between them. If the Node changed in that moment, the Hub plans once more. A second change ends the attempt as `stale`.
 
 ## Recipe interface
 
@@ -53,7 +61,7 @@ The task helper runs the same planner again on the Node before applying. The hel
 
 ## Hub record
 
-Serialize planning, application, [task runs](tasks.md) and inventory refresh on one Hub. Read-only history and cached inventory remain available. Before dispatching apply, re-resolve the recipe, selection, withdrawal status, local authority and revision for the saved Node. Reject a changed target, code, inputs or managed baseline. Bind the task and reply to the current authenticated connection, request ID and revision. Bound each invocation and message. Never substitute cached evidence for a fresh check.
+Serialize planning, application, [task runs](tasks.md) and inventory refresh on one Hub. An apply waits for its turn. Its checks use the state at that moment. Read-only history and cached inventory remain available. Before dispatching apply, re-resolve the recipe, selection, withdrawal status, local authority and revision for the saved Node. Reject a changed target, code, inputs or managed baseline. Bind the task and reply to the current authenticated connection, request ID and revision. Bound each invocation and message. Never substitute cached evidence for a fresh check.
 
 Keep a private durable journal per recipe in Hub state. Plan returns `{ recipe: string, entries: Preview[] }`. Apply returns the same `Attempt` that history records. History returns `{ recipe: string, entries: (Preview | Attempt | Run | Unstarted)[] }` in the order they were recorded or started. [Tasks](tasks.md#runs-and-history) define the last two. A malformed, unknown or already spent ID is a request error.
 
@@ -75,7 +83,9 @@ type Attempt = {
   node: string
   planId: string
   at: string
-  outcome: 'verified' | 'partial' | 'failed' | 'uncertain' | 'stale' | 'refused'
+  finishedAt: string | null
+  outcome: 'owed' | 'verified' | 'unchanged' | 'partial' | 'failed' | 'uncertain'
+    | 'stale' | 'refused' | 'cancelled'
   reason?: string
   steps: (Step & {
     outcome: 'verified' | 'failed' | 'uncertain' | 'unattempted'
@@ -85,9 +95,9 @@ type Attempt = {
 }
 ```
 
-An absent Node uses its saved account and a null revision. Each attempt repeats the reviewed actions and before values. Only verified steps have after values. Mark null actions and steps skipped after a stop as unattempted. A known failure following verified steps gives a partial attempt. An uncertain step or lost reply makes the attempt uncertain. A stale plan or permission refusal runs no steps. The plan ID links the attempt to its preview.
+A Node without a definition uses its saved account and a null revision. `finishedAt` is null while the attempt is owed. Each attempt repeats the actions and before values of the plan it carried out. Only verified steps have after values. Mark null actions and steps skipped after a stop as unattempted. A known failure following verified steps gives a partial attempt. An uncertain step makes the attempt uncertain. A lost reply leaves it [owed](owed.md#interrupted-work). A stale plan or permission refusal runs no steps. An attempt whose new plan has no action is unchanged. The plan ID links the attempt to its preview.
 
-A preview returns an entry per Node with its name, account, revision, withdrawal and handback flags, UTC time, steps and a plan ID when actionable, or a reason it could not be planned. History returns dated previews and apply attempts with the same step identities, reported outcomes and verified after values. Use history to distinguish adoption, actual changes, handback and local drift. Record the pending attempt and consume the plan before dispatch. Loss of a reply or interruption leaves an uncertain attempt, even across restart. Never claim an action occurred on the strength of a later observation alone. Commit validated results and the corresponding management state together. Preserve any earlier verified steps reported in a partial batch. Unconfirmed work requires a fresh plan. No automatic replay.
+A preview returns an entry per Node with its name, account, revision, withdrawal and handback flags, UTC time, steps and a plan ID when actionable, or a reason it could not be planned. History returns dated previews and apply attempts with the same step identities, reported outcomes and verified after values. Use history to distinguish adoption, actual changes, handback and local drift. Record the owed attempt and consume the plan before dispatch. A step already sent keeps running if the connection drops. Never claim an action occurred on the strength of a later observation alone. Commit validated results and the corresponding management state together. Preserve any earlier verified steps reported in a partial batch. After a lost result only a new plan on the Node decides what is left, never the old list of steps.
 
 ## Homebrew policy in the example
 

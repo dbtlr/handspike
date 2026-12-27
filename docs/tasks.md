@@ -9,7 +9,7 @@ handspike findings --state ./hub --recipe homebrew
 handspike history --state ./hub --recipe homebrew
 ```
 
-Operator MCP offers the same commands, arguments and structured results. `--node` limits a run to one Node. An omitted `--input` is `{}`. The command waits for every Node. Stopping the command does not stop the run, and history holds its result.
+Operator MCP offers the same commands, arguments and structured results. `--node` limits a run to one Node. An omitted `--input` is `{}`. The command waits for every connected Node. A Node that is away is [owed](owed.md) the run and gets it when it returns. Stopping the command does not stop the run, and history holds its result.
 
 ## Configure schedules
 
@@ -57,7 +57,7 @@ A schedule in a valid workspace is standing approval for the tasks it names. A t
 A module may export `tasks` using `defineTasks` from `@handspike/api/recipe.js`. The Hub never evaluates it. The Node validates the inputs, settings and state against the recipe’s schemas.
 
 ```ts
-type Item = { key: string, action: string | null, held?: true, before: Json, reason: string }
+type Item = { key: string, action: string | null, held?: true, before: Json, reason: string, state?: Json }
 type Context<G, S, C> = {
   groups: Record<string, G>
   otherGroups: string[]
@@ -87,19 +87,20 @@ type Inspection<I, X> = {
 
 `defineTasks` takes `input` (the group schema), `state`, `settings` and a `tasks` map of actions and inspections. `otherGroups` names the configured groups that do not match this Node, so a recipe can tell a misspelled group from one selected elsewhere. All configured group inputs are validated, as they are for a plan.
 
-An action’s planner returns every item it considered. An item with an action will run. A held item explains why it will not. Any other item needs nothing. Keys are unique. With `preview` the planner changes nothing on the machine, including the manager’s metadata. Otherwise it may refresh that metadata first.
+An action’s planner returns every item it considered. An item with an action will run. A held item explains why it will not. Any other item needs nothing. Such an item may carry `state`, the record that matches what the planner found. The Hub uses it only to settle an action whose result was [lost](owed.md#interrupted-work), under the same rules as the `state` of a result, and never saves it in history. Keys are unique. With `preview` the planner changes nothing on the machine, including the manager’s metadata. Otherwise it may refresh that metadata first.
 
 The Hub saves the planned actions as `unattempted`. It then sends each one separately, in order. It saves an action as `uncertain` before sending it, and saves its result before sending the next. The recipe rechecks the item’s precondition and verifies the outcome. `also` lists other items observed to change during that action. An omitted `state` keeps the previous record. A null `state`, or a `state` for a key that is not already managed, makes the whole result invalid. A thrown error or invalid result is uncertain and changes no managed record.
 
 - After a failed action the remaining items on that Node still run.
-- After an uncertain action, or when the Node’s connection is lost between actions, the rest of that Node’s items are unattempted.
-- Each start, inspection and action has 30 minutes. An action already sent keeps running if the connection drops, so a brief loss never kills an upgrade halfway. Its result is then uncertain.
+- After an uncertain action the rest of that Node’s items are unattempted.
+- When the connection is lost, the rest of the entry is [owed](owed.md#interrupted-work). An action already sent keeps running, so a brief loss never kills an upgrade halfway, and its result is collected when the Node returns.
+- Each start, inspection and action has 30 minutes. One that runs out of time is not repeated.
 
 An inspection reports one or more named checks. `covered` lists every subject the check examined, including subjects it established are absent. `uncovered` lists subjects it could not examine. `known` gives the subjects of the stored findings of each check. A completed check lists every one of its known subjects as covered or uncovered, so a warning about a package that is gone can clear. A finding’s subject must be covered, and its ID is unique within the check. Finding messages and the reasons of blocked, failed and uncertain results are limited to 512 characters. Keep raw output, credentials and private state out of all of these values.
 
 ## Runs and history
 
-One request or due time is one run with one ID on every Node and task. Nodes run at the same time. Each Node works through the ordered list on its own. When a task there ends in anything other than `verified` or `unchanged`, the later tasks are recorded as `skipped` on that Node. The Hub saves the later tasks as `skipped` when the run starts and replaces each one as it begins, so an interruption leaves the same record. A run uses the workspace as resolved when it starts.
+One request or due time is one run with one ID on every Node and task. Nodes run at the same time. Each Node works through the ordered list on its own. When a task there ends in anything other than `verified` or `unchanged`, the later tasks are recorded as `skipped` on that Node. Until then the later tasks are `owed`. A run uses the workspace as it stands when it starts on a Node.
 
 The history of a recipe gains two entry kinds.
 
@@ -115,8 +116,8 @@ type Run = {
   input: Json
   at: string
   finishedAt: string | null
-  outcome: 'verified' | 'unchanged' | 'partial' | 'failed' | 'uncertain'
-    | 'refused' | 'missed' | 'skipped' | 'planned'
+  outcome: 'owed' | 'verified' | 'unchanged' | 'partial' | 'failed' | 'uncertain'
+    | 'refused' | 'missed' | 'skipped' | 'cancelled' | 'planned'
   reason?: string
   quiet: number
   steps: (Item & {
@@ -140,36 +141,34 @@ type Unstarted = {
 }
 ```
 
-`steps` holds actions and held items. `quiet` counts the items that needed nothing. The step outcome of an item without an action is `unattempted`.
+`at` is when the request was accepted or the schedule’s run was saved. `finishedAt` is null while the entry is owed. `account` and `revision` are those of the latest attempt. `steps` holds actions and held items. `quiet` counts the items that needed nothing. The step outcome of an item without an action is `unattempted`.
 
 The outcome of an entry is the first of these that applies:
 
-1. `skipped` or `missed`: the task did not start, as described above and under [due, waiting and missed](#due-waiting-and-missed).
-2. `refused`: the Node declined to start, for example because the planner was blocked or a permission is missing.
-3. `uncertain`: the result of an action could not be established, or the Hub stopped before the task ended.
-4. `planned`: a preview found at least one action.
-5. `unchanged`: the planner finished and there was no action to take.
-6. `verified`: every action was verified or every check completed.
-7. `partial`: at least one action was verified or one check completed.
-8. `failed`: none was. This includes a task that threw, ran out of time or lost its connection before its first action.
+1. `owed`: the task has not ended. [Work owed to a Node](owed.md) says when it continues.
+2. `cancelled`: an operator withdrew it.
+3. `skipped` or `missed`: the task did not start, as described above, under [due and missed times](#due-and-missed-times) and in [work owed to a Node](owed.md).
+4. `refused`: the Node declined to start, for example because the planner was blocked or a permission is missing.
+5. `uncertain`: the result of an action could not be established.
+6. `planned`: a preview found at least one action.
+7. `unchanged`: the planner finished and there was no action to take.
+8. `verified`: every action was verified or every check completed.
+9. `partial`: at least one action was verified or one check completed.
+10. `failed`: none was. This includes a task that threw or ran out of time before its first action.
 
-An operator run on a disconnected Node is `refused`. A scheduled one is `missed`.
-
-Before a task starts the Hub saves its entry as `uncertain` with no finish time, then replaces it as results arrive. An interrupted run stays uncertain, with the results already verified. Nothing resumes or repeats it. A preview returns the same entries and is not saved. Its `steps` list every planner item, including those that `quiet` counts, all `unattempted`. An inspection has no preview, so that request is refused and changes no findings. A run does not spend a pending plan. The plan becomes stale if the run changed what it was reviewed against.
+The Hub saves each result as it arrives, so an interruption loses at most the result of one action. While an action is in flight its step reads `uncertain`. A preview returns the same entries and is not saved. Its `steps` list every planner item, including those that `quiet` counts, all `unattempted`. An inspection has no preview, so that request is refused and changes no findings. A run does not spend a pending plan. The plan becomes stale if the run changed what it was reviewed against.
 
 `handspike run` returns `{ recipe, entries: Run[] }`. History returns previews, attempts, runs and unstarted schedules in the order they were recorded or started. A `--node` filter keeps schedule entries, because they concern every Node.
 
-## Due, waiting and missed
+## Due and missed times
 
-The Hub does one refresh, plan, apply or run at a time. It refuses an operator request while another is active. A due schedule waits instead and starts, in due order, as soon as the Hub is free. A schedule has at most one run waiting or active. When it is due again in that time, the new time is recorded as `skipped`.
+The Hub does one refresh, plan, apply or run at a time. A due schedule waits and starts, in due order, as soon as the Hub is free. A schedule has at most one run waiting or active. When it is due again in that time, the new time is recorded as `skipped`. Nodes that are owed a run do not keep it active.
 
-Missed work never starts late. These due times are recorded as `missed` with the reason and do not run:
+A schedule that could not run runs once when it can. When several of its times passed since the Hub last checked, for example because the Hub was stopped, its machine slept or the workspace was invalid, the latest one runs and the earlier ones are recorded as `missed`. A waiting run stays waiting through a restart and while its workspace is invalid or its record cannot be saved.
 
-- Times that passed while the Hub was stopped, including a run that was still waiting.
-- Times the Hub noticed more than two minutes late, such as after its machine slept or while the workspace was invalid.
-- A waiting run whose workspace is invalid when its turn comes.
+One entry covers consecutive missed times of a schedule. The Hub looks back at most 31 days. A schedule starts counting when the Hub first reads it. Changing its time, zone or tasks starts it again from that moment and drops a waiting run, which is recorded as `skipped`. Removing it does the same. This includes a change made while the Hub was stopped. The same change ends the runs of that schedule still [owed](owed.md#requests-that-replace-each-other) to Nodes.
 
-One entry covers consecutive missed times of a schedule. The Hub looks back at most 31 days. A schedule starts counting when the Hub first reads it. Changing its time, zone or tasks starts it again from that moment and drops a waiting run, which is recorded as `skipped`. Removing it does the same. When the Hub starts, it first records the times missed under the schedules it last read, and then applies any change made while it was stopped.
+A time is never decided twice. If the Hub’s clock was ahead and is corrected, the times it already ran or recorded as missed do not run when they come round.
 
 ## Findings
 
