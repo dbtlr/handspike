@@ -329,8 +329,9 @@ export function scheduler({
 
   /** The periodic check. It gives a waiting time that could not start another turn. */
   async function retry() {
-    await tick();
+    // Clear first, so that one check queues the older times together with the new ones, in order.
     resting.clear();
+    await tick();
     if (!invalid && !lifetime.closed) {
       queueWaiting();
     }

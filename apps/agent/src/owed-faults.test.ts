@@ -373,3 +373,25 @@ test('two waiting schedules that cannot be saved leave the Hub free until the ne
   await w.checkAt('2027-01-10T12:30:20Z');
   await expect.poll(w.scheduled).toEqual(['verified', 'verified']);
 });
+
+test('a run that had to wait still starts before one that came due later', async () => {
+  const w = await taskSetup();
+  w.schedule({
+    early: { daily: '12:30', run: act('early') },
+    late: { daily: '13:00', run: act('late') },
+  });
+  await w.checkAt('2027-01-10T12:05:00Z');
+  await w.connect(true, true, true);
+  await w.run('look');
+  const unlock = readOnly(join(w.state, 'runs-sample.jsonl'));
+  await w.checkAt('2027-01-10T12:30:01Z');
+  await expect.poll(() => w.warnings.at(-1)).toContain('Cannot save');
+  await w.idle();
+  unlock();
+  await w.checkAt('2027-01-10T13:00:01Z');
+  await w.settled(3);
+  expect(w.log().filter((line) => line.startsWith('plan'))).toEqual([
+    'plan earlyfalse',
+    'plan latefalse',
+  ]);
+});
