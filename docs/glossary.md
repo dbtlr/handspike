@@ -7,3 +7,7 @@
 - **CLI** — the operator’s command-line client, `handspike`.
 - **Pairing** — the operator’s association of a Node name with a credential for that Hub.
 - **Last seen** — the Hub’s UTC time of the latest authenticated Agent heartbeat it recorded.
+- **Recipe** — a fleet-authored module that exposes a capability.
+- **Inventory task** — a named read that turns selected group inputs into typed public observations.
+- **Installation** — one configured use of a recipe on a Node, even when that Node is offline.
+- **Revision** — the identity of the recipe bundle and the inputs for one installation.
