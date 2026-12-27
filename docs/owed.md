@@ -31,9 +31,9 @@ Owed work follows the workspace as it stands when it runs, never a saved copy:
 
 ### When work ends early
 
-A refused permission, a changed account, a blocked planner, a second stale plan, a plan too large to send and a recipe that no longer targets the Node all end an entry early. They are reported and not retried. The reason says which one it was. The outcome depends on the actions of the entry:
+A refused permission, a changed account, a request input that the task’s schema rejects, a blocked planner, a second stale plan, a plan too large to send and a recipe that no longer targets the Node all end an entry early. They are reported and not retried. The reason says which one it was. The outcome depends on the actions of the entry:
 
-- If no action was sent, the outcome names the cause: `refused` for a permission, an account or a planner, `stale` or `failed` for the plan, and for the recipe `skipped` for a run and `unchanged` for an apply.
+- If no action was sent, the outcome names the cause: `refused` for a permission, an account, an input or a planner, `stale` or `failed` for the plan, and for the recipe `skipped` for a run and `unchanged` for an apply.
 - If actions have results, the outcome is the one that all actions of the entry add up to, including those left `unattempted`. One verified and one unattempted action give `partial`.
 - If an action’s result is lost, that step and the entry end as `uncertain`.
 
@@ -59,9 +59,9 @@ An action ends with its Agent, whether the Agent is stopped or killed. A new pla
 
 ## Withdraw owed work
 
-Four things withdraw an entry that has not ended: an operator cancels it, a newer request replaces it, a handback before it did not finish, or its schedule loses its authority. The Hub sends nothing more for a withdrawn entry. What happens to it depends on what was sent before:
+Four things withdraw an entry that has not ended: an operator cancels it, a newer request replaces it, a handback before it ended without releasing everything it should, or its schedule loses its authority. The Hub sends nothing more for a withdrawn entry. What happens to it depends on what was sent before:
 
-- If no action was sent, it ends at once. A cancelled or replaced request, or one behind an unfinished handback, ends as `cancelled`, a schedule’s older time as `missed`, and a schedule that changed as `skipped`.
+- If no action was sent, it ends at once. A cancelled or replaced request, or one behind such a handback, ends as `cancelled`, a schedule’s older time as `missed`, and a schedule that changed as `skipped`.
 - If every action sent has a result, it ends at once as `cancelled` and keeps those results.
 - If an action has no result yet, the entry stays `owed`, with a reason that says it was withdrawn. The Hub collects that result from the Node and the entry ends as `cancelled`. If the result is lost, the step and the entry end as `uncertain`. The Hub does not plan again.
 
@@ -75,7 +75,7 @@ An apply that was already sent finishes all its steps, because they are sent tog
 
 ### Replace
 
-A newer apply replaces an older owed apply of the same recipe on the same Node. A normal apply never replaces a handback, so what you asked to keep is released first and then left alone. If a handback ends without releasing everything it should, the normal applies of that recipe already owed behind it on that Node are withdrawn, because they would remove those items. Cancelling a handback withdraws nothing else. A new plan alone replaces nothing that was already applied.
+A newer apply replaces an older owed apply of the same recipe on the same Node. A normal apply never replaces a handback, so what you asked to keep is released first and then left alone. If a handback ends without releasing everything it should, the normal applies of that recipe already owed behind it on that Node are withdrawn, because they would remove those items. A handback that was itself withdrawn, by a cancel or by a newer handback, withdraws nothing else. A new plan alone replaces nothing that was already applied.
 
 A newer time of a schedule replaces what an older time of it still owes to that Node. A Node that was away for a week therefore runs each schedule once.
 
