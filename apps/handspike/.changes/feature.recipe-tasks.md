@@ -1,3 +1,3 @@
 - Run a recipe task on request with `handspike run`, preview it with `--preview`, and read its lasting warnings with `handspike findings`, through the CLI or MCP.
-- Run the same tasks on daily or interval schedules from `fleet.json`, on Nodes whose Agent starts with `--allow-scheduled`. History records scheduled, skipped and missed work beside requests.
+- Run the same tasks on daily or interval schedules from `fleet.json`, on Nodes whose Agent starts with `--allow-scheduled`. A schedule that was missed runs once when it can. History records scheduled, skipped and missed work beside requests.
 - Upgrade managed Homebrew packages and check them for deprecation and, when enabled, known vulnerabilities with the example recipe's `update` and `inspect` tasks.

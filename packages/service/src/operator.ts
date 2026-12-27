@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { plans, attempt, changeTimeout } from '@handspike/api/changes.js';
+import { plans, attempt } from '@handspike/api/changes.js';
 import { credential, endpoint, statusRows } from '@handspike/api/connection.js';
 import { inventoryAnswer } from '@handspike/api/inventory.js';
-import { findings, history, runs } from '@handspike/api/tasks.js';
+import { findings, history, runs, withdrawn } from '@handspike/api/tasks.js';
 import type { RunRequest } from '@handspike/api/tasks.js';
 import { EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 
@@ -71,6 +71,11 @@ async function operatorRequest(
         'Check history for this plan. Use a fresh plan if it was consumed or replaced.',
       );
     }
+    if (response.status === 422 && route.startsWith('/cancel/')) {
+      throw new ConnectionError(
+        'Could not cancel, so the work may still be owed. Read history --owed for the ID, recipe and Node, and check Hub storage.',
+      );
+    }
     if (response.status === 422 && route.startsWith('/run/')) {
       throw new ConnectionError(
         'Check the recipe name, --node, and the Hub --fleet directory. History shows a run that started.',
@@ -129,6 +134,7 @@ export async function planChanges(
   );
   return plans.parse(await response.json());
 }
+/** Waits for its turn and for the Node. The attempt can still be owed. */
 export async function applyPlan(
   state: string,
   recipe: string,
@@ -139,7 +145,7 @@ export async function applyPlan(
     state,
     `/apply/${recipe}?plan=${encodeURIComponent(id)}`,
     true,
-    changeTimeout + 30000,
+    null,
     cancelled,
   );
   return attempt.parse(await response.json());
@@ -147,17 +153,35 @@ export async function applyPlan(
 export async function readHistory(
   state: string,
   recipe: string,
-  node?: string,
+  { node, owed = false }: { node?: string | undefined; owed?: boolean | undefined } = {},
   cancelled?: AbortSignal,
 ) {
+  const params = new URLSearchParams({ ...(node ? { node } : {}), ...(owed ? { owed: '' } : {}) });
   const response = await operatorRequest(
     state,
-    `/history/${recipe}${node ? `?node=${encodeURIComponent(node)}` : ''}`,
+    `/history/${recipe}?${params.toString()}`,
     false,
     5000,
     cancelled,
   );
   return history.parse(await response.json());
+}
+/** Withdraw what is still owed of one run or apply. */
+export async function cancelWork(
+  state: string,
+  recipe: string,
+  { id, node }: { id: string; node?: string | undefined },
+  cancelled?: AbortSignal,
+) {
+  const params = new URLSearchParams({ id, ...(node ? { node } : {}) });
+  const response = await operatorRequest(
+    state,
+    `/cancel/${recipe}?${params.toString()}`,
+    true,
+    5000,
+    cancelled,
+  );
+  return withdrawn.parse(await response.json());
 }
 /** Waits as long as the run takes. The Hub finishes it even if this caller goes away. */
 export async function runTask(

@@ -48,6 +48,19 @@ export function defineInventory<I extends z.ZodType, R extends z.ZodType>({
   };
 }
 
+const invalid = {
+  kind: 'invalid',
+  reason: 'The recipe rejects a group input, its settings or a managed record. Repair it.',
+} as const;
+function attempt<T>(parse: () => T) {
+  try {
+    return parse();
+  } catch {
+    // Validation errors quote private inputs.
+    return null;
+  }
+}
+
 export type ChangeContext<I, S> = {
   groups: Record<string, I>;
   managed: Record<string, S>;
@@ -71,13 +84,18 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
   const inputs = z.record(z.string(), recipe.input);
   const prior = z.record(z.string(), recipe.state);
   return async (raw: unknown, request: ChangeRequest): Promise<ChangeReply> => {
-    // A bad input must block withdrawal even when no group still matches.
-    inputs.parse(request.otherGroups ?? {});
-    const context = {
-      groups: inputs.parse(raw),
-      handBack: request.handBack,
-      managed: prior.parse(request.managed),
-    };
+    const context = attempt(() => {
+      // A bad input must block withdrawal even when no group still matches.
+      inputs.parse(request.otherGroups ?? {});
+      return {
+        groups: inputs.parse(raw),
+        handBack: request.handBack,
+        managed: prior.parse(request.managed),
+      };
+    });
+    if (!context) {
+      return invalid;
+    }
     const proposed = await recipe.plan(context);
     if (!Array.isArray(proposed)) {
       return { kind: 'blocked', reason: publicReason.parse(proposed.blocked) };
@@ -163,6 +181,17 @@ type Inspection<I extends z.ZodType, X> = {
 };
 export type { Check, Finding, Item } from './tasks.js';
 
+function checkState(
+  change: { key: string; state?: unknown },
+  state: z.ZodType,
+  managed: Record<string, unknown>,
+) {
+  if (change.state === null || !Object.hasOwn(managed, change.key)) {
+    throw new Error('A task cannot change which items are managed');
+  }
+  state.parse(change.state);
+}
+
 function publicResult(
   raw: unknown,
   state: z.ZodType,
@@ -174,27 +203,26 @@ function publicResult(
   const result = itemResult.parse(JSON.parse(encoded));
   const own = result.outcome === 'verified' ? [{ key, state: result.state }] : [];
   for (const change of [...own, ...(result.also ?? [])]) {
-    if (change.state === undefined) {
-      continue;
+    if (change.state !== undefined) {
+      checkState(change, state, managed);
     }
-    if (change.state === null || !Object.hasOwn(managed, change.key)) {
-      throw new Error('A task cannot change which items are managed');
-    }
-    state.parse(change.state);
   }
   return result;
 }
 
+function publicItems(raw: Item[], state: z.ZodType, managed: Record<string, unknown>) {
+  const encoded = JSON.stringify(raw);
+  const proposed = items.parse(JSON.parse(encoded));
+  for (const item of proposed) {
+    if (item.state !== undefined) {
+      checkState({ key: item.key, state: item.state }, state, managed);
+    }
+  }
+  return proposed;
+}
+
 function blocked(reason: string): TaskReply {
   return { kind: 'blocked', reason };
-}
-function attempt<T>(parse: () => T) {
-  try {
-    return parse();
-  } catch {
-    // Validation errors quote private inputs.
-    return null;
-  }
 }
 
 /** Publish named tasks. Each action and inspection receives inputs validated on the Node. */
@@ -220,21 +248,22 @@ export function defineTasks<
     if (!task) {
       return blocked('This recipe has no task with that name.');
     }
-    const parsed = attempt(() => ({
-      context: {
-        groups: inputs.parse(raw),
-        managed: prior.parse(request.managed),
-        otherGroups: Object.keys(inputs.parse(request.otherGroups)),
-        preview: request.preview,
-        schedule: request.schedule,
-        settings: recipe.settings.parse(request.settings),
-      },
-      input: task.input.parse(request.input),
+    const context = attempt(() => ({
+      groups: inputs.parse(raw),
+      managed: prior.parse(request.managed),
+      otherGroups: Object.keys(inputs.parse(request.otherGroups)),
+      preview: request.preview,
+      schedule: request.schedule,
+      settings: recipe.settings.parse(request.settings),
     }));
-    if (!parsed) {
-      return blocked('Invalid task input, settings, group input or managed state.');
+    if (!context) {
+      return invalid;
     }
-    const { context, input } = parsed;
+    const parsed = attempt(() => ({ input: task.input.parse(request.input) }));
+    if (!parsed) {
+      return blocked('Invalid task input.');
+    }
+    const { input } = parsed;
     if ('inspect' in task) {
       if (request.preview) {
         return blocked('An inspection has no preview.');
@@ -255,7 +284,7 @@ export function defineTasks<
     if (!request.item) {
       const proposed = await task.plan(context, input);
       return Array.isArray(proposed)
-        ? { items: items.parse(proposed), kind: 'items' }
+        ? { items: publicItems(proposed, recipe.state, context.managed), kind: 'items' }
         : blocked(publicReason.parse(proposed.blocked));
     }
     try {

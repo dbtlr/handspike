@@ -1,14 +1,22 @@
-/** One refresh, plan, apply or run at a time. A schedule waits its turn. A request is refused. */
+/** One refresh, plan or pass over owed work at a time. An apply or a run waits its turn. */
 export function workSlot() {
   let active = false;
   const waiting: (() => Promise<void>)[] = [];
   async function drain() {
     while (waiting.length) {
-      // Take the next schedule before any request can see a free slot.
+      // Take the next in line before a refresh or a plan can see a free slot.
       // eslint-disable-next-line no-await-in-loop
       await waiting.shift()!().catch(() => {});
     }
     active = false;
+  }
+  /** Run `work` as soon as the slot is free, in the order given. */
+  function wait(work: () => Promise<void>) {
+    waiting.push(work);
+    if (!active) {
+      active = true;
+      void drain();
+    }
   }
   return {
     get busy() {
@@ -23,14 +31,19 @@ export function workSlot() {
         void drain();
       }
     },
-    /** Run `work` as soon as the slot is free, in the order given. */
-    wait(work: () => Promise<void>) {
-      waiting.push(work);
-      if (!active) {
-        active = true;
-        void drain();
-      }
+    /** Wait for the turn of `work` and for its result. */
+    async turn<T>(work: () => Promise<T>) {
+      const result = Promise.withResolvers<T>();
+      wait(async () => {
+        try {
+          result.resolve(await work());
+        } catch (error) {
+          result.reject(error);
+        }
+      });
+      return result.promise;
     },
+    wait,
   };
 }
 export type WorkSlot = ReturnType<typeof workSlot>;

@@ -110,8 +110,31 @@ export async function setup() {
     await hub.stop();
     hub = await start(listen);
   };
+  // The Agent keeps running, and an action it has started goes on.
+  const restartHub = async () => {
+    await hub.stop();
+    hub = await start(listen);
+    await expect
+      .poll(async () => (await readStatus(state))[0]?.status, { timeout: 10_000 })
+      .toBe('connected');
+  };
   const read = async (refresh = false) =>
     (await readInventory(state, 'sample', refresh)).entries[0]!;
+  // An entry is final a moment before the Hub is free for the next one.
+  const idle = async () =>
+    expect
+      .poll(
+        async () => {
+          try {
+            await readInventory(state, 'sample', true);
+            return '';
+          } catch (error) {
+            return String(error);
+          }
+        },
+        { timeout: 5000 },
+      )
+      .not.toContain('Another refresh');
   const stop = async () => {
     control.abort();
     await hub.stop();
@@ -125,11 +148,17 @@ export async function setup() {
     checkAt,
     clock,
     connect,
-    disconnect: () => control.abort(),
+    disconnect: async () => {
+      control.abort();
+      await expect.poll(async () => (await readStatus(state))[0]?.status).toBe('disconnected');
+    },
+    idle,
     pair,
     read,
     restart,
+    restartHub,
     stop,
+    sweep: async () => hub.checkOwed(),
     warnings,
   };
 }
@@ -203,8 +232,8 @@ export const tasks=defineTasks({
     Object.assign(w.config.recipes.sample, { schedules });
     w.save();
   };
-  const settled = async (count: number) =>
-    expect
+  const settled = async (count: number) => {
+    await expect
       .poll(
         async () => {
           const runs = (await entries()).filter((e): e is Run => e.kind === 'run');
@@ -213,6 +242,8 @@ export const tasks=defineTasks({
         { timeout: 10_000 },
       )
       .toBe(count);
+    await w.idle();
+  };
   return {
     ...w,
     entries,

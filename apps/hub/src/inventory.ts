@@ -8,14 +8,15 @@ import { runRequest } from '@handspike/api/tasks.js';
 import type { History } from '@handspike/api/tasks.js';
 import { z } from 'zod';
 
-import { apply, plan, readJournal } from './changes.js';
+import { plan } from './changes.js';
 import type { connections } from './connections.js';
 import { listFindings } from './findings.js';
-import { resolveFleet, targetNodes } from './fleet.js';
+import { listTargets, resolveFleet } from './fleet.js';
 import type { Workspace } from './fleet.js';
-import { runTasks } from './runs.js';
-import type { RunContext } from './runs.js';
+import { previewRun } from './runs.js';
+import type { HubContext } from './runs.js';
 import type { WorkSlot } from './slot.js';
+import type { WorkQueue } from './work.js';
 
 type Links = ReturnType<typeof connections>;
 // Keep the last target list distinct so workspace fallback never reveals excluded Nodes.
@@ -41,7 +42,7 @@ function describe(
 }
 
 async function query(
-  dir: string,
+  { dir, lifetime }: HubContext,
   workspace: Workspace,
   links: Links,
   name: string,
@@ -74,7 +75,8 @@ async function query(
       });
       const at = new Date().toISOString();
       if (typeof result === 'string') {
-        return { lastComplete, latest: { at, outcome: result, revision }, node, revision };
+        const outcome = result === 'refused' ? 'refused' : 'failed';
+        return { lastComplete, latest: { at, outcome, revision }, node, revision };
       }
       if ('kind' in result) {
         throw new Error('Expected an observation');
@@ -90,7 +92,7 @@ async function query(
         : { lastComplete: evidence, latest: { at, outcome: 'complete', revision }, node, revision };
     }),
   );
-  if (refresh && !links.closed) {
+  if (refresh && !lifetime.closed) {
     const tmp = `${path}.${crypto.randomUUID()}`;
     const selected = new Set(rows.map((row) => row.node));
     const excluded = history.filter((row) => !selected.has(row.node));
@@ -100,18 +102,28 @@ async function query(
   return describe(name, rows, links);
 }
 
-function readHistory({ dir, runs }: RunContext, recipe: string, node?: string): History {
-  const started = runs
-    .entries(recipe)
-    .filter((e) => !node || e.kind === 'schedule' || e.node === node);
-  const entries = [...readJournal(dir, recipe, node), ...started];
-  return { entries: entries.toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at)), recipe };
+type Filter = { node: string | undefined; owed: boolean };
+function readHistory(
+  { journals, runs }: HubContext,
+  { present }: WorkQueue,
+  recipe: string,
+  { node, owed }: Filter,
+): History {
+  const entries = [...journals.read(recipe).entries, ...runs.entries(recipe)]
+    .filter((e) => !node || e.kind === 'schedule' || e.node === node)
+    .filter((e) => !owed || ('outcome' in e && e.outcome === 'owed'))
+    .map((e) => (e.kind === 'apply' || e.kind === 'run' ? present(e) : e))
+    .toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return { entries, recipe };
 }
 
 export type RecipeRequest = { body: string; method: string; url: URL };
-/** Serve recipe operations. Agents can run one task at a time, so refuse an overlap. */
+/** These wait for their turn, or need none. The other writes are refused while the Hub is busy. */
+const patient = /^\/(?:apply|cancel|run)\//u;
+/** Serve recipe operations. */
 export function recipeEndpoint(
-  context: RunContext,
+  context: HubContext,
+  queue: WorkQueue,
   slot: WorkSlot,
   workspace: Workspace | undefined,
 ) {
@@ -122,47 +134,59 @@ export function recipeEndpoint(
     const write = method === 'POST';
     const node = nodeName.optional().parse(url.searchParams.get('node') ?? undefined);
     if (operation === 'history' && !write) {
-      return readHistory(context, name, node);
+      return readHistory(context, queue, name, { node, owed: url.searchParams.has('owed') });
     }
     if (operation === 'findings' && !write) {
-      const nodes = workspace ? await targetNodes(workspace, name).catch(() => null) : null;
-      return listFindings(dir, name, nodes);
+      const targets = workspace ? await listTargets(workspace, name).catch(() => null) : null;
+      return listFindings(dir, name, targets && new Set(targets.map((t) => t.node)));
     }
     if (!workspace) {
       throw new Error('No workspace');
     }
     if (operation === 'inventory') {
-      return query(dir, workspace, links, name, write);
+      return query(context, workspace, links, name, write);
     }
     if (operation === 'plan' && write) {
-      return plan(dir, workspace, links, name, node, url.searchParams.has('handBack'));
+      return plan({ ...context, workspace }, name, node, url.searchParams.has('handBack'));
     }
     if (operation === 'apply' && write) {
-      return apply(dir, workspace, links, name, z.uuid().parse(url.searchParams.get('plan')));
+      return queue.apply(name, z.uuid().parse(url.searchParams.get('plan')));
+    }
+    if (operation === 'cancel' && write) {
+      return queue.cancel(name, z.uuid().parse(url.searchParams.get('id')), node);
     }
     if (operation === 'run' && write) {
       const { input, node: only, preview, task } = runRequest.parse(JSON.parse(body));
-      return runTasks(context, {
-        calls: [{ input, task }],
-        fleet: await resolveFleet(workspace, name),
-        node: only,
-        preview,
-        recipe: name,
-        trigger: { kind: 'operator' },
-      });
+      const trigger = { kind: 'operator' } as const;
+      const request = { calls: [{ input, task }], node: only, recipe: name, trigger };
+      if (preview) {
+        return slot.turn(async () => {
+          await queue.collectSent(only);
+          return previewRun(context, await resolveFleet(workspace, name), request);
+        });
+      }
+      const accepted = queue.accept({ ...request, targets: await listTargets(workspace, name) });
+      await slot.turn(accepted.carryOut);
+      return { entries: accepted.entries(), recipe: name };
     }
     throw new Error('Unknown operation');
   }
   return async (request: RecipeRequest, links: Links) => {
-    if (request.method === 'POST' && slot.busy) {
+    const { pathname } = request.url;
+    const immediate = request.method === 'POST' && !patient.test(pathname);
+    if (immediate && slot.busy) {
       return new Response(null, { status: 429 });
     }
-    if (!workspace && !/^\/(?:findings|history)\//u.test(request.url.pathname)) {
+    if (!workspace && !/^\/(?:findings|history)\//u.test(pathname)) {
       return new Response(null, { status: 400 });
     }
     try {
       const work = async () => answer(request, links);
-      return Response.json(await (request.method === 'POST' ? slot.take(work) : work()));
+      const alone = async () => {
+        await queue.collectSent(request.url.searchParams.get('node') ?? undefined);
+        return work();
+      };
+      return Response.json(await (immediate ? slot.take(alone) : work()));
     } catch {
       return new Response(null, { status: 422 });
     }

@@ -9,7 +9,7 @@ import { planCommand, applyCommand, historyCommand } from './commands/changes.js
 import { inventoryCommand } from './commands/inventory.js';
 import { sshCommand, sshStatus } from './commands/ssh.js';
 import { statusCommand } from './commands/status.js';
-import { findingsCommand, runCommand } from './commands/tasks.js';
+import { cancelCommand, findingsCommand, runCommand } from './commands/tasks.js';
 
 export const handspike = new Application('handspike', {
   description: 'Inspect Nodes and review recipe changes on the Hub machine.',
@@ -24,6 +24,7 @@ export const handspike = new Application('handspike', {
   .command(planCommand)
   .command(applyCommand)
   .command(runCommand)
+  .command(cancelCommand)
   .command(findingsCommand)
   .command(historyCommand)
   .command(accessCommand)

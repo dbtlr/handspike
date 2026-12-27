@@ -147,7 +147,7 @@ test('refusal remains owed, incomplete observations block, and invalid names nev
   expect(await run({}, request)).toEqual(plan);
   breakRead();
   expect(await run({}, { ...request, reviewed: plan.steps })).toMatchObject({ kind: 'blocked' });
-  await expect(run({ bad: { formulae: ['--force'] } }, request)).rejects.toThrow();
+  expect(await run({ bad: { formulae: ['--force'] } }, request)).toMatchObject({ kind: 'invalid' });
   expect(writes).toHaveLength(1);
 });
 

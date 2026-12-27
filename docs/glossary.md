@@ -12,10 +12,11 @@
 - **Task** — a named recipe operation that changes or inspects items already on a Node, without changing which are managed.
 - **Schedule** — a fleet-configured set of due times that runs one task or an ordered list.
 - **Run** — one operator request or due time carried out on its Nodes under a single ID.
+- **Owed** — said of an apply or run on one Node that was asked for and has not ended. It continues when it can, until it ends or is withdrawn.
 - **Finding** — a dated problem that a task's check reported about one subject.
 - **Installation** — one use of a recipe on a Node, currently configured or still holding managed items, even offline.
 - **Revision** — the identity of the recipe bundle and the inputs for one installation. A plan revision also covers the verified managed items and all configured group inputs for that recipe. A run revision covers those group inputs, the recipe settings, the task and its input.
-- **Plan** — a dated preview of steps for one Node, bound to the state they were worked out from. A recipe's plan covers one installation and its plan revision. An access plan covers the Node's login accounts.
+- **Plan** — a dated preview of steps for one Node, bound to the state they were worked out from. A recipe's plan covers one installation and its plan revision. For a Node that is away it has no steps, and stands for the workspace as it is when the Node returns. An access plan covers the Node's login accounts.
 - **Adoption** — accepting management of an existing item without installing it again.
 - **Handback** — explicitly ending management while leaving an item in place.
 - **Device** — something that connects with its own key, known by one name and one public key, and approved for login accounts on Nodes.

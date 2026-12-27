@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { attempt, managed, preview, publicReason, step } from './changes.js';
+import { attempt, invalidWorkspace, managed, preview, publicReason, step } from './changes.js';
 import { nodeName } from './connection.js';
 
 const text = z.string().min(1);
@@ -8,12 +8,20 @@ const at = z.iso.datetime();
 /** A long upgrade can build from source. Bound each task start, inspection and action. */
 export const taskTimeout = 30 * 60 * 1000;
 
-export const item = step.extend({ held: z.literal(true).optional() });
+export const item = step.extend({
+  held: z.literal(true).optional(),
+  /** The record that matches an item needing nothing. It settles an action whose result was lost. */
+  state: z.json().optional(),
+});
 export type Item = z.infer<typeof item>;
 export const items = z
   .array(item)
   .refine((all) => new Set(all.map((i) => i.key)).size === all.length, 'Duplicate item key')
-  .refine((all) => all.every((i) => !i.held || i.action === null), 'A held item has no action');
+  .refine((all) => all.every((i) => !i.held || i.action === null), 'A held item has no action')
+  .refine(
+    (all) => all.every((i) => i.state === undefined || (i.action === null && !i.held)),
+    'Only an item that needs nothing has a state',
+  );
 
 export const taskRequest = z.strictObject({
   /** The Agent sets this from its own options. It discards a value from the Hub. */
@@ -76,12 +84,13 @@ export const checks = z.record(text, check);
 export const taskReply = z.discriminatedUnion('kind', [
   z.strictObject({ items, kind: z.literal('items') }),
   z.strictObject({ kind: z.literal('blocked'), reason: publicReason }),
+  invalidWorkspace,
   z.strictObject({ kind: z.literal('acted'), result: itemResult }),
   z.strictObject({ checks, kind: z.literal('checks') }),
 ]);
 export type TaskReply = z.infer<typeof taskReply>;
 
-const runStep = item.extend({
+const runStep = item.omit({ state: true }).extend({
   after: z.json().optional(),
   also: z.array(moved.omit({ state: true })).optional(),
   outcome: z.enum(['verified', 'failed', 'uncertain', 'unattempted']),
@@ -108,6 +117,7 @@ export const run = z.strictObject({
   kind: z.literal('run'),
   node: nodeName,
   outcome: z.enum([
+    'owed',
     'verified',
     'unchanged',
     'partial',
@@ -116,11 +126,13 @@ export const run = z.strictObject({
     'refused',
     'missed',
     'skipped',
+    'cancelled',
     'planned',
   ]),
   quiet: z.number(),
   reason: publicReason.optional(),
-  revision: text,
+  /** Null until the first attempt on the Node. */
+  revision: text.nullable(),
   steps: z.array(runStep),
   task: text,
   trigger: z.discriminatedUnion('kind', [operatorTrigger, scheduleTrigger]),
@@ -146,6 +158,13 @@ export const history = z.strictObject({
   recipe: nodeName,
 });
 export type History = z.infer<typeof history>;
+
+/** The entries that a cancellation withdrew. One stays owed until its action has a result. */
+export const withdrawn = z.strictObject({
+  entries: z.array(z.discriminatedUnion('kind', [attempt, run])),
+  recipe: nodeName,
+});
+export type Withdrawn = z.infer<typeof withdrawn>;
 
 export const runRequest = z.strictObject({
   input: z.json(),

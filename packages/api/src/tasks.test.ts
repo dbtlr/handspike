@@ -38,6 +38,10 @@ const run = defineTasks({
         if (input.name === 'boom') {
           throw new Error('private detail');
         }
+        if (input.name === 'found' || input.name === 'claimed') {
+          const key = input.name === 'found' ? 'a' : 'b';
+          return [{ action: null, before: '2', key, reason: 'done', state: { version: '2' } }];
+        }
         return input.name === 'none'
           ? { blocked: 'Nothing here.' }
           : [{ action: 'upgrade', before: '1', key: 'a', reason: input.name }];
@@ -73,17 +77,17 @@ test('a planner runs only with the Agent’s own permission, except for a previe
   expect(calls).toEqual(['plan true spare']);
 });
 
-test('unknown tasks and invalid inputs are blocked without quoting them', async () => {
-  for (const change of [
-    { name: 'toString' },
-    { input: { secret: 'x' } },
-    { settings: { secret: 'x' } },
-    { otherGroups: { spare: { secret: 'x' } } },
-    { managed: { a: { secret: 'x' } } },
-  ]) {
+test('a bad request is blocked and a bad workspace is invalid, without quoting either', async () => {
+  for (const [kind, change] of [
+    ['blocked', { name: 'toString' }],
+    ['blocked', { input: { secret: 'x' } }],
+    ['invalid', { settings: { secret: 'x' } }],
+    ['invalid', { otherGroups: { spare: { secret: 'x' } } }],
+    ['invalid', { managed: { a: { secret: 'x' } } }],
+  ] as const) {
     // eslint-disable-next-line no-await-in-loop
     const reply = await run(groups, { ...request, ...change });
-    expect(reply.kind).toBe('blocked');
+    expect(reply.kind).toBe(kind);
     expect(JSON.stringify(reply)).not.toContain('secret');
   }
   expect(await run(groups, { ...request, input: { name: 'none' } })).toEqual({
@@ -128,4 +132,10 @@ test('an inspection accounts for every known subject and has no preview', async 
   checked = [];
   await expect(run(groups, inspect)).rejects.toThrow();
   expect(await run(groups, { ...inspect, preview: true })).toMatchObject({ kind: 'blocked' });
+});
+
+test('an item that needs nothing can carry its record, but never one for an unmanaged item', async () => {
+  const found = await run(groups, { ...request, input: { name: 'found' } });
+  expect(found).toMatchObject({ items: [{ key: 'a', state: { version: '2' } }] });
+  await expect(run(groups, { ...request, input: { name: 'claimed' } })).rejects.toThrow();
 });

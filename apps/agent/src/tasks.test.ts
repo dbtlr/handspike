@@ -153,7 +153,7 @@ test('a due run waits for the Hub, and its own repeat is skipped', async () => {
   const request = w.run('act', { tag: 'mine' });
   await expect.poll(() => w.log().length).toBe(2);
   await w.checkAt('2027-01-10T12:30:01Z');
-  await expect(w.run()).rejects.toThrow(/Another refresh or change/u);
+  await expect(planChanges(w.state, 'sample')).rejects.toThrow(/Another refresh or change/u);
   await w.checkAt('2027-01-10T13:00:01Z');
   w.go();
   expect((await request).outcome).toBe('verified');
@@ -163,7 +163,7 @@ test('a due run waits for the Hub, and its own repeat is skipped', async () => {
   ]);
 });
 
-test('time missed by a stopped, sleeping or misconfigured Hub is recorded and never run', async () => {
+test('a schedule that could not run runs once when it can, not once per missed time', async () => {
   const w = await taskSetup();
   w.schedule({ often: { every: '30m', ...act } });
   await w.connect(true, true, true);
@@ -173,24 +173,47 @@ test('time missed by a stopped, sleeping or misconfigured Hub is recorded and ne
   await w.restart();
   await w.connect(true, true, true);
   await w.checkAt('2027-01-10T14:05:00Z');
+  await w.settled(1);
   const valid = readFileSync(join(w.fleet, 'fleet.json'), 'utf8');
   writeFileSync(join(w.fleet, 'fleet.json'), '{');
   await w.checkAt('2027-01-10T14:30:01Z');
-  writeFileSync(join(w.fleet, 'fleet.json'), valid);
-  await w.checkAt('2027-01-10T14:40:00Z');
-  expect(await w.entries()).toMatchObject([
-    { count: 3, outcome: 'missed', reason: expect.stringContaining('The Hub was stopped') },
-    { count: 1, outcome: 'missed', reason: expect.stringContaining('too late') },
-    { count: 1, outcome: 'missed', reason: expect.stringContaining('workspace was invalid') },
-  ]);
-  w.disconnect();
   await w.checkAt('2027-01-10T15:00:01Z');
-  await w.settled(1);
-  expect((await w.entries()).at(-1)).toMatchObject({ kind: 'run', outcome: 'missed' });
-  expect(w.log()).toEqual([]);
+  writeFileSync(join(w.fleet, 'fleet.json'), valid);
+  await w.checkAt('2027-01-10T15:10:00Z');
+  await w.settled(2);
+  await w.disconnect();
+  for (const [time, count] of [
+    ['2027-01-10T15:30:01Z', 3],
+    ['2027-01-10T16:00:01Z', 4],
+  ] as const) {
+    // eslint-disable-next-line no-await-in-loop
+    await w.checkAt(time);
+    // eslint-disable-next-line no-await-in-loop
+    await expect
+      .poll(async () => (await w.entries()).filter((e) => e.kind === 'run').length)
+      .toBe(count);
+    // eslint-disable-next-line no-await-in-loop
+    await w.idle();
+  }
+  await w.connect(true, true, true);
+  await w.settled(4);
+  const seen = (await w.entries()).map((e) =>
+    e.kind === 'schedule'
+      ? `${e.outcome} x${e.count}`
+      : `${(e as Run & { trigger: { due: string } }).trigger.due.slice(11, 16)} ${(e as Run).outcome}`,
+  );
+  expect(seen.toSorted()).toEqual([
+    '14:00 verified',
+    '15:00 verified',
+    '15:30 missed',
+    '16:00 verified',
+    'missed x1',
+    'missed x3',
+  ]);
+  expect(w.log().filter((line) => line.startsWith('go'))).toHaveLength(3);
 });
 
-test('a Hub stopped mid-run keeps what it verified, marks the item in flight and repeats nothing', async () => {
+test('a Hub and Agent stopped mid-run finish the rest of the list and repeat nothing', async () => {
   const w = await taskSetup();
   w.schedule({ often: { every: '30m', run: [{ task: 'act' }, { task: 'look' }] } });
   await w.connect(true, true, true);
@@ -200,17 +223,33 @@ test('a Hub stopped mid-run keeps what it verified, marks the item in flight and
   await expect.poll(() => w.log().length).toBe(3);
   await w.stop();
   await w.restart();
-  const [ran, later, ...rest] = await w.entries();
-  expect(ran).toMatchObject({
-    finishedAt: null,
-    outcome: 'uncertain',
-    steps: [{ outcome: 'verified' }, { outcome: 'uncertain' }, { outcome: 'unattempted' }],
-  });
-  expect(later).toMatchObject({ outcome: 'skipped', task: 'look' });
-  expect(rest).toEqual([]);
+  expect(await w.entries()).toMatchObject([
+    {
+      finishedAt: null,
+      outcome: 'owed',
+      steps: [{ outcome: 'verified' }, { outcome: 'uncertain' }, { outcome: 'unattempted' }],
+    },
+    { outcome: 'owed', task: 'look' },
+  ]);
+  w.script('a quiet', 'b quiet', 'c verified');
   await w.connect(true, true, true);
-  await w.checkAt('2027-01-10T12:31:00Z');
-  expect(w.log()).toHaveLength(3);
+  await w.settled(2);
+  expect(await w.entries()).toMatchObject([
+    {
+      outcome: 'verified',
+      steps: [
+        { key: 'a', outcome: 'verified' },
+        { after: 1, key: 'b', reasonForOutcome: expect.stringContaining('Checked after') },
+        { key: 'c', outcome: 'verified' },
+      ],
+    },
+    { outcome: 'verified', task: 'look' },
+  ]);
+  expect(w.log().filter((line) => line.startsWith('go'))).toEqual([
+    'go a {}',
+    'go b {}',
+    'go c {}',
+  ]);
 });
 
 test('an edited schedule drops its waiting run, and invalid schedules reject the workspace', async () => {

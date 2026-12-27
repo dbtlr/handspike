@@ -5,11 +5,12 @@ import type { Unstarted } from '@handspike/api/tasks.js';
 import { z } from 'zod';
 
 import { dueTimes } from './due.js';
-import { readSchedules, resolveFleet, taskCall } from './fleet.js';
-import type { ConfiguredSchedule, Workspace } from './fleet.js';
-import { runTasks } from './runs.js';
-import type { RunContext } from './runs.js';
+import { definitionOf, listTargets, readSchedules, taskCall } from './fleet.js';
+import type { ConfiguredSchedule, Schedules, Workspace } from './fleet.js';
+import type { HubContext } from './runs.js';
 import type { WorkSlot } from './slot.js';
+import { aheadBy } from './work.js';
+import type { WorkQueue } from './work.js';
 
 const time = z.number().int();
 const cursor = z.strictObject({
@@ -19,6 +20,8 @@ const cursor = z.strictObject({
   from: z.number().int(),
   name: z.string(),
   recipe: z.string(),
+  /** When the Hub first read this definition. An earlier time never runs late. */
+  since: time,
   /** Every due time up to here has been handled. */
   through: time,
   timing: z.strictObject({
@@ -31,27 +34,28 @@ const cursor = z.strictObject({
 type Cursor = z.infer<typeof cursor>;
 const stored = z.array(cursor);
 const minute = 60 * 1000;
-const lateAfter = 2 * minute;
 const lookBack = 31 * 24 * 60 * minute;
 export type Clock = { everyMs: number; now: () => number };
 
 const keyOf = ({ name, recipe }: { name: string; recipe: string }) => `${recipe}/${name}`;
-const define = ({ calls, timing }: ConfiguredSchedule) => JSON.stringify([timing, calls]);
 
+const turnOf = (key: string, due: number) => `${key}/${due}`;
 const iso = (ms: number) => new Date(ms).toISOString();
 const passed = (c: Cursor, now: number) =>
   dueTimes(c.timing, Math.max(c.through, now - lookBack), now);
 
-/** Decide which due times run, wait, are skipped or were missed. A missed time never runs. */
+/** Decide which due times run, wait, are skipped or were missed. Of several missed times one runs. */
 export function scheduler({
   clock,
   context,
+  queue: work,
   slot,
   warn,
   workspace,
 }: {
   clock: Clock;
-  context: RunContext;
+  context: HubContext;
+  queue: WorkQueue;
   slot: WorkSlot;
   warn: (message: string) => void;
   workspace: Workspace;
@@ -61,7 +65,13 @@ export function scheduler({
   const saved = existsSync(path) ? stored.parse(JSON.parse(readFileSync(path, 'utf8'))) : [];
   const cursors = new Map(saved.map((c) => [keyOf(c), c]));
   const running = new Set<string>();
-  const unsaved = new Map<string, number>();
+  /** The waiting times that have a turn, by schedule and time. */
+  const queued = new Set<string>();
+  /** The waiting times whose turn ended without a start. The next periodic check tries again. */
+  const resting = new Set<string>();
+  /** The recipes whose entry was invalid at the last check. */
+  let broken: ReadonlySet<string> = new Set();
+  let failing = false;
   let invalid = false;
   let ticking: Promise<void> | undefined;
 
@@ -128,25 +138,6 @@ export function scheduler({
     return times.filter((due) => !known(due));
   }
 
-  function recordStoppedTime() {
-    const now = clock.now();
-    for (const c of cursors.values()) {
-      // A run saves its entries before its cursor. A crash between the two is not a miss.
-      const waited = c.waiting === null ? [] : [c.waiting];
-      const times = [...new Set([...waited, ...passed(c, now)])];
-      const reason = 'The Hub was stopped or had no valid workspace.';
-      // One entry covers a span. Keep a waiting time still ahead of the clock out of it.
-      for (const part of [times.filter((due) => due <= now), times.filter((due) => due > now)]) {
-        note(c, 'missed', undecided(c, part), reason);
-      }
-      c.waiting = null;
-      c.through = now;
-    }
-    if (cursors.size) {
-      save();
-    }
-  }
-
   function settle(key: string, due: number) {
     const c = cursors.get(key);
     if (c?.waiting === due) {
@@ -160,27 +151,28 @@ export function scheduler({
     if (!c || !waits()) {
       return;
     }
-    const fleet = await resolveFleet(workspace, c.recipe).catch(() => null);
-    // Check again after the build. An edit in the meantime drops this run.
+    const targets = await listTargets(workspace, c.recipe).catch(() => null);
+    // Check again after the read. An edit in the meantime drops this run.
     await tick();
-    if (!waits()) {
+    if (!waits() || !targets || invalid || broken.has(c.recipe)) {
       return;
     }
-    if (!fleet || invalid) {
-      note(c, 'missed', [due], 'The workspace was invalid when this run could start.');
+    if (!undecided(c, [due]).length) {
+      // The Hub stopped after it saved this run and before it saved that the run no longer waits.
       settle(key, due);
       return;
     }
     running.add(key);
     try {
-      await runTasks(context, {
+      const run = work.accept({
         calls: c.calls,
-        fleet,
-        onSaved: () => settle(key, due),
-        preview: false,
         recipe: c.recipe,
+        schedule: c.definition,
+        targets,
         trigger: { due: iso(due), kind: 'schedule', name: c.name },
       });
+      settle(key, due);
+      await run.carryOut();
     } finally {
       running.delete(key);
     }
@@ -188,47 +180,20 @@ export function scheduler({
   async function startGuarded(key: string, due: number) {
     try {
       await start(key, due);
+      failing = false;
     } catch {
-      if (!lifetime.closed) {
+      if (!lifetime.closed && !failing) {
+        failing = true;
         warn('Cannot save a scheduled run. Check Hub storage.');
-        unsaved.set(key, due);
       }
+    } finally {
+      queued.delete(turnOf(key, due));
+      resting.add(turnOf(key, due));
     }
-  }
-  // Storage may work again. Until this succeeds, the time stays on disk as waiting.
-  function recordUnsaved() {
-    for (const [key, due] of unsaved) {
-      const c = cursors.get(key);
-      if (c?.waiting === due) {
-        note(c, 'missed', [due], 'The Hub could not save this run.');
-        settle(key, due);
-      }
-      unsaved.delete(key);
-    }
-  }
-
-  /** Record the times that came too late, and return the ones that can still run. */
-  function recordLate(c: Cursor, now: number) {
-    // After a clock correction, a time can come round again. It is never decided twice.
-    c.through = Math.min(c.through, now);
-    const times = undecided(
-      c,
-      passed(c, now).filter((due) => due !== c.waiting),
-    );
-    const late = times.filter((due) => now - due > lateAfter);
-    note(
-      c,
-      'missed',
-      late,
-      invalid
-        ? 'The workspace was invalid at this time.'
-        : 'The Hub noticed this time too late. Its machine may have been asleep.',
-    );
-    return times.slice(late.length);
   }
 
   async function check() {
-    let configured: ConfiguredSchedule[];
+    let configured: Schedules;
     try {
       configured = await readSchedules(workspace);
     } catch {
@@ -243,11 +208,9 @@ export function scheduler({
     if (lifetime.closed) {
       return;
     }
-    recordUnsaved();
     const before = structuredClone([...cursors]);
-    const queue: { due: number; key: string }[] = [];
     try {
-      if (advance(configured, clock.now(), queue)) {
+      if (advance(configured, clock.now())) {
         save();
       }
     } catch (error) {
@@ -259,50 +222,90 @@ export function scheduler({
       throw error;
     }
     invalid = false;
-    for (const { due, key } of queue.toSorted((a, b) => a.due - b.due)) {
+    queueWaiting();
+  }
+  function queueWaiting() {
+    const waiting = [...cursors].flatMap(([key, { waiting: due }]) => {
+      const turn = due === null ? '' : turnOf(key, due);
+      return due === null || queued.has(turn) || resting.has(turn) ? [] : [{ due, key }];
+    });
+    for (const { due, key } of waiting.toSorted((a, b) => a.due - b.due)) {
+      queued.add(turnOf(key, due));
       slot.wait(async () => startGuarded(key, due));
     }
   }
-  function advance(
-    configured: ConfiguredSchedule[],
-    now: number,
-    queue: { due: number; key: string }[],
-  ) {
-    const wanted = new Map(configured.map((s) => [keyOf(s), s]));
+  /** Decide the times of one schedule up to now. Returns whether its state changed. */
+  function decide(key: string, c: Cursor, next: ConfiguredSchedule | undefined, now: number) {
+    let changed = false;
+    const { through } = c;
+    // After a clock correction, a time can come round again. It is never decided twice.
+    c.through = Math.min(through, now);
+    if (c.waiting !== null && c.waiting > now + aheadBy) {
+      note(c, 'missed', [c.waiting], 'The Hub’s clock was ahead when this time came.');
+      c.waiting = null;
+      changed = true;
+    }
+    const times = undecided(
+      c,
+      passed(c, now).filter((due) => due !== c.waiting),
+    );
+    if (!next || definitionOf(next) !== c.definition) {
+      const waited = c.waiting === null ? [] : [c.waiting];
+      const reason = 'The schedule changed before it started.';
+      note(c, 'skipped', [...waited, ...times], reason);
+      work.revoke(c.recipe, c.name, 'The schedule changed before it finished.');
+      cursors.delete(key);
+      return true;
+    }
+    if (c.waiting !== null || running.has(key)) {
+      note(c, 'skipped', times, 'The previous run of this schedule had not finished.');
+    } else if (times.length) {
+      const latest = times.at(-1)!;
+      if (latest > c.since || latest >= now - aheadBy) {
+        c.waiting = times.pop()!;
+      }
+      note(c, 'missed', times, 'The Hub could not run it in time.');
+    }
+    changed ||= through > now || passed(c, now).length > 0;
+    c.through = now;
+    return changed;
+  }
+  function advance({ invalid: unusable, schedules }: Schedules, now: number) {
+    broken = unusable;
+    const wanted = new Map(schedules.map((s) => [keyOf(s), s]));
     let changed = false;
     for (const [key, c] of cursors) {
-      const next = wanted.get(key);
-      const { through } = c;
-      const times = recordLate(c, now);
-      if (!next || define(next) !== c.definition) {
-        const waited = c.waiting === null ? [] : [c.waiting];
-        note(c, 'skipped', [...waited, ...times], 'The schedule changed before it started.');
-        cursors.delete(key);
-        changed = true;
+      if (broken.has(c.recipe)) {
+        // Nothing is decided until the repair, which can bring the schedule back unchanged.
         continue;
       }
-      for (const due of times) {
-        if (c.waiting !== null || running.has(key)) {
-          note(c, 'skipped', [due], 'The previous run of this schedule had not finished.');
-        } else {
-          c.waiting = due;
-          queue.push({ due, key });
-        }
+      const before = structuredClone(c);
+      try {
+        changed = decide(key, c, wanted.get(key), now) || changed;
+      } catch (error) {
+        // Decide these times again at the next check. Other recipes go on.
+        cursors.set(key, before);
+        work.trouble(c.recipe, error);
       }
-      changed ||= through > now || passed(c, now).length > 0;
-      c.through = now;
     }
     for (const [key, s] of wanted) {
-      if (!cursors.has(key)) {
+      if (!cursors.has(key) && !broken.has(s.recipe)) {
         const { calls, name, recipe, timing } = s;
-        const definition = define(s);
-        const from = runs.entries(recipe).length;
+        const definition = definitionOf(s);
+        let from: number;
+        try {
+          from = runs.entries(recipe).length;
+        } catch (error) {
+          work.trouble(recipe, error);
+          continue;
+        }
         cursors.set(key, {
           calls,
           definition,
           from,
           name,
           recipe,
+          since: now,
           through: now,
           timing,
           waiting: null,
@@ -324,10 +327,18 @@ export function scheduler({
     return ticking;
   }
 
-  recordStoppedTime();
+  /** The periodic check. It gives a waiting time that could not start another turn. */
+  async function retry() {
+    // Clear first, so that one check queues the older times together with the new ones, in order.
+    resting.clear();
+    await tick();
+    if (!invalid && !lifetime.closed) {
+      queueWaiting();
+    }
+  }
   async function guarded() {
     try {
-      await tick();
+      await retry();
     } catch {
       if (!lifetime.closed) {
         warn('Cannot save schedule state. Check Hub storage.');
@@ -335,5 +346,5 @@ export function scheduler({
     }
   }
   const timer = setInterval(() => void guarded(), clock.everyMs);
-  return { stop: () => clearInterval(timer), tick };
+  return { check: retry, stop: () => clearInterval(timer), tick };
 }
