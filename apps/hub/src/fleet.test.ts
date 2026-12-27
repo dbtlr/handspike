@@ -25,6 +25,7 @@ test('the recipe selects installations and supplies only the groups selected on 
 });
 
 const data: Record<string, string> = {
+  'info --json=v2 --installed': JSON.stringify({ casks: [], formulae: [] }),
   'list --cask --full-name': '',
   'list --cask --pinned --versions': '',
   'list --formula --full-name': 'example/local/tool',
@@ -93,7 +94,7 @@ test('missing Homebrew is distinct from an empty prefix', async () => {
 
 const casks: Record<string, string> = {
   ...data,
-  'info --json=v2 --cask --installed': JSON.stringify({
+  'info --json=v2 --installed': JSON.stringify({
     casks: [
       {
         artifacts: [{ binary: ['tool'] }],
@@ -111,6 +112,7 @@ const casks: Record<string, string> = {
       },
       { artifacts: [], outdated: false, token: 'held', version: '1.2' },
     ],
+    formulae: [],
   }),
   'list --cask --full-name': 'example/local/tool\nheld\nrolling\nself',
   'list --cask --pinned --versions': 'held 1.2',
@@ -185,7 +187,7 @@ test.each(['latest', 'missing', 'unavailable', '1.0'])(
   async (version) => {
     const listing: Record<string, string | undefined> = {
       ...data,
-      'info --json=v2 --cask --installed':
+      'info --json=v2 --installed':
         version === 'unavailable'
           ? undefined
           : JSON.stringify({
@@ -193,6 +195,7 @@ test.each(['latest', 'missing', 'unavailable', '1.0'])(
                 version === 'missing'
                   ? []
                   : [{ artifacts: [], outdated: false, token: 'app', version }],
+              formulae: [],
             }),
       'list --cask --full-name': 'example/local/app',
       'list --cask --versions': 'app 1.0',
@@ -208,7 +211,7 @@ test.each(['latest', 'missing', 'unavailable', '1.0'])(
   },
 );
 
-test('a prefix without casks needs no cask metadata or Caskroom', async () => {
+test('a prefix without casks never lists cask versions, which needs a Caskroom', async () => {
   const calls: string[] = [];
   const result = await readBrew([], {
     read: async (args) => {
@@ -217,6 +220,23 @@ test('a prefix without casks needs no cask metadata or Caskroom', async () => {
     },
   });
   expect(result.coverage).toBe('complete');
-  expect(calls).not.toContain('info --json=v2 --cask --installed');
   expect(calls).not.toContain('list --cask --versions');
+});
+
+test('a formula that Homebrew leaves out of its metadata has an unknown offer', async () => {
+  const listing: Record<string, string> = {
+    ...data,
+    'info --json=v2 --installed': JSON.stringify({
+      casks: [],
+      formulae: [{ full_name: 'seen', outdated: false }],
+    }),
+    'list --formula --full-name': 'seen\nexample/untrusted/tool',
+    'list --formula --pinned --versions': '',
+    'list --formula --versions': 'seen 1.0\ntool 1.0',
+    'outdated --json=v2 --greedy-auto-updates': JSON.stringify({ casks: [], formulae: [] }),
+  };
+  const { rows } = await readBrew([], { read: async (args) => listing[args.join(' ')] });
+  const offers = new Map(rows.map((r) => [r.name, r.offer]));
+  expect(offers.get('seen')).toBe('current');
+  expect(offers.get('example/untrusted/tool')).toBe('unknown');
 });

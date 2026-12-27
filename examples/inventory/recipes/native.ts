@@ -70,7 +70,8 @@ const caskDetails = z.object({
   token: z.string(),
   version: z.string().nullish(),
 });
-const caskInfo = z.object({ casks: z.array(caskDetails) });
+const formulaDetails = z.object({ full_name: z.string(), outdated: z.boolean() });
+const details = z.object({ casks: z.array(caskDetails), formulae: z.array(formulaDetails) });
 function parse<T>(schema: z.ZodType<T>, text: string | undefined): T | undefined {
   if (!text) {
     return undefined;
@@ -135,7 +136,7 @@ function pinVersions(text: string | undefined) {
 }
 
 // Keep optional metadata within one budget, leaving time to publish installed rows.
-async function metadata(probe: Probe, ms: number, hasCasks: boolean) {
+async function metadata(probe: Probe, ms: number, hasPackages: boolean) {
   const controller = new AbortController();
   // Agent cancellation terminates this worker. Include the detached lookup groups.
   function terminate() {
@@ -169,10 +170,11 @@ async function metadata(probe: Probe, ms: number, hasCasks: boolean) {
     ]);
     const updates = parse(reports, raw);
     const checked = now();
-    // Greedy mode compares receipts. A self-updated app may already be at the offered version.
+    // An absent update proves nothing: Homebrew omits untrusted taps from the report. Greedy
+    // mode also compares cask receipts, and a self-updated app may already be at the offer.
     const info =
-      hasCasks && updates
-        ? parse(caskInfo, await query('info', '--json=v2', '--cask', '--installed'))
+      hasPackages && updates
+        ? parse(details, await query('info', '--json=v2', '--installed'))
         : undefined;
     return {
       checked,
@@ -209,7 +211,7 @@ export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 1
   const { pins, updates, checked, info } = await metadata(
     probe,
     Math.min(lookupMs, 50000 - (performance.now() - started)),
-    lists.some(({ kind, items }) => kind === 'cask' && Boolean(items?.size)),
+    lists.some(({ kind, items }) => kind !== 'tap' && Boolean(items?.size)),
   );
   const rows = lists.flatMap(({ kind, items }) => {
     if (!items) {
@@ -233,7 +235,11 @@ export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 1
             detail.auto_updates &&
             !detail.outdated &&
             detail.artifacts.some((a) => a.app)));
-      const known = applicable && updates && !uncertain;
+      const unreported =
+        kind === 'formula' &&
+        !match &&
+        info?.formulae.find((f) => f.full_name === name)?.outdated !== false;
+      const known = applicable && updates && !uncertain && !unreported;
       const availability = () => {
         if (!applicable) {
           return 'not-applicable' as const;

@@ -1,0 +1,395 @@
+{
+  "numTotalTestSuites": 5,
+  "numPassedTestSuites": 5,
+  "numFailedTestSuites": 0,
+  "numPendingTestSuites": 0,
+  "numTotalTests": 29,
+  "numPassedTests": 29,
+  "numFailedTests": 0,
+  "numPendingTests": 0,
+  "numTodoTests": 0,
+  "snapshot": {
+    "added": 0,
+    "failure": false,
+    "filesAdded": 0,
+    "filesRemoved": 0,
+    "filesRemovedList": [],
+    "filesUnmatched": 0,
+    "filesUpdated": 0,
+    "matched": 0,
+    "total": 0,
+    "unchecked": 0,
+    "uncheckedKeysByFile": [],
+    "unmatched": 0,
+    "updated": 0,
+    "didUpdate": false
+  },
+  "startTime": 1798354803590,
+  "success": true,
+  "testResults": [
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": [],
+          "fullName": "one explicit read runs the external task and the next query reuses its evidence",
+          "status": "passed",
+          "title": "one explicit read runs the external task and the next query reuses its evidence",
+          "duration": 147.85470899999999,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "a recipe edit changes the CLI result without rebuilding or attributing a local change",
+          "status": "passed",
+          "title": "a recipe edit changes the CLI result without rebuilding or attributing a local change",
+          "duration": 161.59275000000002,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "failed, partial and refused runs survive restart beside the last complete evidence",
+          "status": "passed",
+          "title": "failed, partial and refused runs survive restart beside the last complete evidence",
+          "duration": 333.84825000000006,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "cached evidence survives broken configuration or a rejected macro without evaluating the recipe on the Hub",
+          "status": "passed",
+          "title": "cached evidence survives broken configuration or a rejected macro without evaluating the recipe on the Hub",
+          "duration": 125.07150000000001,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "validation stays on the Node, exceptions are private and authority is local",
+          "status": "passed",
+          "title": "validation stays on the Node, exceptions are private and authority is local",
+          "duration": 137.663,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "a paired socket receives no task without matching opt-in and a fresh heartbeat",
+          "status": "passed",
+          "title": "a paired socket receives no task without matching opt-in and a fresh heartbeat",
+          "duration": 502.52929199999994,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "the worker requires the selected OS and a matching non-root execution account",
+          "status": "passed",
+          "title": "the worker requires the selected OS and a matching non-root execution account",
+          "duration": 8.772917000000007,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "temporary deselection hides evidence without deleting it or changing the saved targets",
+          "status": "passed",
+          "title": "temporary deselection hides evidence without deleting it or changing the saved targets",
+          "duration": 202.26154199999996,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "a second recipe gets a retry while a refresh is busy, without changing its evidence",
+          "status": "passed",
+          "title": "a second recipe gets a retry while a refresh is busy, without changing its evidence",
+          "duration": 944.159666,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "a completed task publishes its result even when an optional lookup left a timer",
+          "status": "passed",
+          "title": "a completed task publishes its result even when an optional lookup left a timer",
+          "duration": 99.0330829999998,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        }
+      ],
+      "startTime": 1798354803684,
+      "endTime": 1798354806348.0332,
+      "status": "passed",
+      "message": "",
+      "name": "/Users/drew/.worktrees/handspike/t3-2ea070ee-ab9f7e219e995bb9/apps/agent/src/inventory.test.ts"
+    },
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": [],
+          "fullName": "the application assembles",
+          "status": "passed",
+          "title": "the application assembles",
+          "duration": 0.6302499999999895,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        }
+      ],
+      "startTime": 1798354803665,
+      "endTime": 1798354803665.6304,
+      "status": "passed",
+      "message": "",
+      "name": "/Users/drew/.worktrees/handspike/t3-2ea070ee-ab9f7e219e995bb9/apps/agent/src/application.test.ts"
+    },
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": [],
+          "fullName": "the operator sees a fresh heartbeat, disconnect and reconnect across both restarts",
+          "status": "passed",
+          "title": "the operator sees a fresh heartbeat, disconnect and reconnect across both restarts",
+          "duration": 640.928125,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "an Agent can start while the Hub is unavailable",
+          "status": "passed",
+          "title": "an Agent can start while the Hub is unavailable",
+          "duration": 534.982333,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "the Agent credential cannot read status, pair another Node or authorize a different secret",
+          "status": "passed",
+          "title": "the Agent credential cannot read status, pair another Node or authorize a different secret",
+          "duration": 31.13779199999999,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "a new socket must send its own heartbeat even when replacing a connected Agent",
+          "status": "passed",
+          "title": "a new socket must send its own heartbeat even when replacing a connected Agent",
+          "duration": 37.949708999999984,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "silence expires a live socket without erasing its last heartbeat",
+          "status": "passed",
+          "title": "silence expires a live socket without erasing its last heartbeat",
+          "duration": 15088.511124999997,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        }
+      ],
+      "startTime": 1798354803685,
+      "endTime": 1798354820018.5112,
+      "status": "passed",
+      "message": "",
+      "name": "/Users/drew/.worktrees/handspike/t3-2ea070ee-ab9f7e219e995bb9/apps/agent/src/connection.test.ts"
+    },
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": [],
+          "fullName": "a plan belongs to one opted-in installation, persists across restart and is single use",
+          "status": "passed",
+          "title": "a plan belongs to one opted-in installation, persists across restart and is single use",
+          "duration": 419.852125,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "apply refuses changed inputs, code, local observations and revoked permission before writing",
+          "status": "passed",
+          "title": "apply refuses changed inputs, code, local observations and revoked permission before writing",
+          "duration": 335.04287500000004,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "withdrawal reuses verified ownership and honors a Node-specific handback",
+          "status": "passed",
+          "title": "withdrawal reuses verified ownership and honors a Node-specific handback",
+          "duration": 244.470958,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "the local runner will not execute an apply frame on inventory-only permission",
+          "status": "passed",
+          "title": "the local runner will not execute an apply frame on inventory-only permission",
+          "duration": 0.9357500000000982,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "the CLI issues a plan and returns the exact saved attempt through history",
+          "status": "passed",
+          "title": "the CLI issues a plan and returns the exact saved attempt through history",
+          "duration": 153.06491699999992,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "loss of a reply leaves an uncertain attempt and a spent ID after Hub restart",
+          "status": "passed",
+          "title": "loss of a reply leaves an uncertain attempt and a spent ID after Hub restart",
+          "duration": 272.9875410000002,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "a refused step keeps earlier verification, skips later work and remains in the next preview",
+          "status": "passed",
+          "title": "a refused step keeps earlier verification, skips later work and remains in the next preview",
+          "duration": 265.2023750000001,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "missing recipe or invalid configuration cannot dispatch a reviewed action",
+          "status": "passed",
+          "title": "missing recipe or invalid configuration cannot dispatch a reviewed action",
+          "duration": 166.08737499999984,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "withdrawal still validates all recipe inputs and binds them to a reviewed ID",
+          "status": "passed",
+          "title": "withdrawal still validates all recipe inputs and binds them to a reviewed ID",
+          "duration": 303.1847499999999,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "oversized combined requests show the steps but cannot spend a plan ID",
+          "status": "passed",
+          "title": "oversized combined requests show the steps but cannot spend a plan ID",
+          "duration": 128.01745800000026,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "inventory-only Agents retain the original permission frame",
+          "status": "passed",
+          "title": "inventory-only Agents retain the original permission frame",
+          "duration": 0.8624580000000606,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        }
+      ],
+      "startTime": 1798354803685,
+      "endTime": 1798354805974.8625,
+      "status": "passed",
+      "message": "",
+      "name": "/Users/drew/.worktrees/handspike/t3-2ea070ee-ab9f7e219e995bb9/apps/agent/src/changes.test.ts"
+    },
+    {
+      "assertionResults": [
+        {
+          "ancestorTitles": [],
+          "fullName": "tests run on the Bun runtime",
+          "status": "passed",
+          "title": "tests run on the Bun runtime",
+          "duration": 0.2801249999999982,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        },
+        {
+          "ancestorTitles": [],
+          "fullName": "a test gets the time limit that every package shares",
+          "status": "passed",
+          "title": "a test gets the time limit that every package shares",
+          "duration": 0.12049999999999983,
+          "failureMessages": [],
+          "meta": {},
+          "tags": [],
+          "benchmarks": []
+        }
+      ],
+      "startTime": 1798354803636,
+      "endTime": 1798354803636.28,
+      "status": "passed",
+      "message": "",
+      "name": "/Users/drew/.worktrees/handspike/t3-2ea070ee-ab9f7e219e995bb9/apps/agent/src/runtime.test.ts"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+- Fix the Homebrew inventory example, which reported an outdated formula from an untrusted tap as current. Its availability is now unknown.
