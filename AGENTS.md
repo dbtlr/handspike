@@ -8,7 +8,7 @@ mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`v
 - `bun install`: install dependencies and the git hooks.
 - `bun run verify`: run the format check, lint, type check, and tests. Run it before every push.
 - `bun run check`: run the format check, lint, and type check.
-- `bun run fix`: format, and apply the safe lint fixes.
+- `bun run fix`: format, and apply the safe lint fixes. Repeat it until `bun run check` passes or a run changes nothing, and only then fix by hand what is left. One run can leave a file unformatted, or pass and leave an issue that the next run fixes.
 - `bun run test`: run the `test` script of every package.
 - `bun run skills:loom`: install Loom's `loom-typescript` and `loom-changelog` skills for agents. Run it after every Loom update.
 - `bun run rig:up`, `bun run rig:status`, `bun run rig:down`: start, show, and remove the test rig, throwaway Linux and macOS virtual machines to try Hub and Agent work on before it touches a real Node. They need a Mac with Tart. `packages/test-rig/README.md` describes the rig.
@@ -21,7 +21,7 @@ Two tests run only on the rig, never in CI. Before a pull request is ready, run 
 
 Loom's lint rules, such as `host-bypass`, come from `@loomcli/eslint-plugin`, a development dependency of the root package because the root `vite.config.ts` loads it. `vite.config.ts` turns on the plugin's `configs.oxlint` rule set for every package in `apps/` and `packages/`. `packages/test-rig` turns `host-bypass` off, because the rig is a plain Bun script, not a Loom application. The plugin requires the exact `@loomcli/core` version it was released with, so a Loom update moves it to the same version as the `@loomcli/*` packages, which every package that uses Loom pins at one version.
 
-The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when one of them still has an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does. Commit through the hook. Use `--no-verify` only for a commit that cannot pass alone, and say so in its message.
+The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when that run reports an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does. Commit through the hook. Use `--no-verify` only for a commit that cannot pass alone, and say so in its message.
 
 CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node.js from `mise.toml`, so a version bump there reaches CI too. A GitHub ruleset on `main` refuses a merge or a direct push of a commit whose `verify` check has not passed, for administrators too. The ruleset names the check, so rename the job in `ci.yml` only together with the ruleset; otherwise no pull request can merge.
 
