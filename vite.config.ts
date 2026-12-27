@@ -32,6 +32,8 @@ const RELAXED_DEFAULTS = {
   'prefer-named-capture-group': 'off',
   'unicorn/catch-error-name': 'off',
   'unicorn/no-await-expression-member': 'off',
+  // oxfmt writes hex digits in lowercase, and this rule demands uppercase.
+  'unicorn/number-literal-case': 'off',
   'unicorn/numeric-separators-style': 'off',
 } as const;
 
