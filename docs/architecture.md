@@ -24,7 +24,7 @@ The operator can request a [named inventory](inventory.md) from a trusted fleet 
 
 ## Apply a reviewed change
 
-The [change interface](changes.md) extends the trusted recipe connection. The operator previews selected installations and authorizes a saved plan for one Node. For a Node that is away the operator authorizes matching the workspace as it stands when the Node returns. For plan and apply the Node receives every configured group input for that recipe to validate, including on withdrawal. Only matching groups affect selection. A separate local opt-in permits apply under the chosen account. The Hub owns plan identity, delivery, durable attempt history and the last verified recipe state per item. A Node runs the recipe's planner and verifies each action. The recipe owns selection semantics, drift, native commands and the meaning of removal. Before any action the Hub rechecks the revision, inputs and managed baseline, and the Node rechecks observed state. Refuse a changed reviewed plan in full. Work owed to a returning Node starts from a new plan there. Missing or invalid configuration, a missing recipe or a failed observation authorizes no changes. Preserve the managed records. Inventory remains observational.
+The [change interface](changes.md) extends the trusted recipe connection. The operator previews selected installations and authorizes a saved plan for one Node. For a Node that is away the operator authorizes matching the workspace as it stands when the Node returns, or for a handback only releasing what the workspace then no longer selects. For plan and apply the Node receives every configured group input for that recipe to validate, including on withdrawal. Only matching groups affect selection. A separate local opt-in permits apply under the chosen account. The Hub owns plan identity, delivery, durable attempt history and the last verified recipe state per item. A Node runs the recipe's planner and verifies each action. The recipe owns selection semantics, drift, native commands and the meaning of removal. Before any action the Hub rechecks the revision, inputs and managed baseline, and the Node rechecks observed state. Refuse a changed reviewed plan in full. Work owed to a returning Node starts from a new plan there. Missing or invalid configuration, a missing recipe or a failed observation authorizes no changes. Preserve the managed records. Inventory remains observational.
 
 ## Run a named task
 
@@ -34,9 +34,9 @@ The Hub owns the clock, run identity, delivery and one history for every trigger
 
 ## Finish what was asked
 
-A request is authority until it is done or cancelled. The Hub saves an apply or a run before it acts, and [owes](owed.md) the rest to each Node that is away or was interrupted. Work starts when the Node returns, without another approval, and follows the workspace as it stands then. Never act from a saved copy of configuration, and never treat missing or invalid configuration as a removal.
+A request is authority until it is done or withdrawn. The Hub saves an apply or a run before it acts, and [owes](owed.md) the rest to each Node that is away or was interrupted. Work starts when the Node returns, without another approval, and follows the workspace as it stands then. Never act from a saved copy of configuration, and never treat missing or invalid configuration as a removal.
 
-Before repeating anything, establish what already happened. The Agent keeps the last result it could not deliver. If that is lost, only a new plan on the Node decides what is left. Stop after a second lost result, and report what remains unknown. The Hub records requests, Nodes, items and results. It never replays recipe code.
+Before repeating anything, establish what already happened. The Agent keeps the result of its last action until a newer action replaces it. If that is lost, only a new plan on the Node decides what is left. Stop after a second lost result, and report what remains unknown. The Hub records requests, Nodes, items and results. It never replays recipe code.
 
 ## Manage device access
 

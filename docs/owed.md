@@ -14,51 +14,65 @@ For example, you drop `zellij` from `fleet.json` while a laptop sleeps. `plan` g
 
 The Hub saves a request before it does anything else, so a restart cannot lose it. A request has one entry per Node, and for a run one per Node and task. Every entry starts as `owed`, with a null `finishedAt` and a reason such as a disconnected Node, a busy Hub or work in progress. An entry that ends gets another outcome and a finish time. A request is complete when none of its entries is `owed`.
 
-`apply` and `run` wait for the Hub to be free and for the connected Nodes to end. Then they return every entry, including those still owed. If you stop the command, the request continues. `plan` and an inventory refresh are still refused while the Hub is busy.
+`apply` and `run` wait for the Hub to be free, and until each connected Node has ended or cannot continue. Then they return every entry, including those still owed. If you stop the command, the request continues. `plan` and an inventory refresh are still refused while the Hub is busy.
 
 A run preview is never owed. On a disconnected Node it is `refused`.
 
 ## When owed work runs
 
-The Hub looks for owed work when a Node connects and once a minute. It takes its turn like any other work. Nodes run side by side. Each Node ends its own owed entries of every recipe in the order they were requested, before it starts newer work. If the connection drops again, the rest stays owed.
+The Hub looks for owed work when a Node connects and once a minute. It takes its turn like any other work. Nodes run side by side. Each Node takes its own owed entries of every recipe in the order they were requested, before it starts newer work. An entry that cannot run yet is passed over and does not hold later work. If the connection drops again, the rest stays owed.
 
 Owed work follows the workspace as it stands when it runs, never a saved copy:
 
-- An apply plans again on the Node and carries out that plan. A package dropped twice, or added and dropped, while the Node was away ends as `fleet.json` now says. Every other edit made since then applies too, including a removal.
+- An apply plans again on the Node and carries out that plan. A package dropped twice, or added and dropped, while the Node was away ends as `fleet.json` now says. Every other edit made since then applies too, including a removal. A reviewed plan that only waits for a busy Hub is different: while its Node stays connected it [keeps its exact steps](changes.md#nodes-that-are-away).
 - A task plans again with the current groups, settings and managed items. An update of a package that is no longer installed or managed is held, never reinstalled.
 - If the workspace is invalid, the recipe does not build or the Node’s definition is missing, the work stays owed until that is repaired. Nothing is removed because configuration is missing.
-- If the recipe no longer targets the Node and manages nothing there, a run ends as `skipped` and an apply as `unchanged`.
+- If the recipe no longer targets the Node, a run ends as `skipped`. An apply ends as `unchanged` only if the recipe also manages nothing there.
 
-A refused permission, a changed account, a blocked planner and a failed action end the entry, as they do on a Node that never left. They are reported and not retried.
+A refused permission, a changed account, a blocked planner and a failed action end the entry, as they do on a Node that never left. They are reported and not retried. If one of these, or the end of the recipe’s interest in the Node, meets an action whose result is lost, that step and the entry end as `uncertain` instead.
 
 ## Interrupted work
 
 Work is interrupted when the connection, the Hub or the Agent stops before the Hub has the result. The entry stays owed. A plan or an inspection that was interrupted starts again.
 
-An action already sent keeps running on the Node if the connection drops. The Agent keeps the result of its last action in memory. When the Node returns, the Hub first asks for that result by its command ID, before it sends anything else:
+An action already sent keeps running on the Node if the connection drops. The Agent keeps the result of its last action in memory until a newer action replaces it. Before the Hub sends anything else to a Node that has an action without a result, it asks for that result by its command ID:
 
 1. If the Agent has the result, the Hub records it as if it had arrived on time. If the action still runs, the Agent answers when it ends.
-2. If the Agent does not know the command, for example because it restarted, the result is lost. The Hub plans again on the Node and compares:
-   - The action is proposed again. The Hub carries it out.
-   - Nothing is left to do for that item. The Hub records it as `verified` with the state it found and the reason that it was checked after an interruption. History does not claim which action caused that state.
-   - The item is held or missing from the plan. Its step ends as `uncertain`.
+2. If the Agent does not know the command, for example because it restarted, the result is lost. The Hub plans again on the Node and looks up the item:
+   - The plan proposes an action for it, the same or another. The Hub carries it out. After an install that did finish, Homebrew’s plan proposes to adopt the package. The step then gives the reason that an earlier `install` was sent and its result was lost.
+   - Nothing is left to do for it. The Hub records it as `verified` with what the planner found and the reason that it was checked after an interruption. History does not claim which action caused that state. A task item can carry the matching `state`. A step of a reviewed change has none, so its managed record stays as it was.
+   - It is held or missing from the plan. Its step stays in the entry as `uncertain`. The other items continue, because the new plan is fresh evidence for them, and the entry ends as `uncertain`.
 
-The same item never runs again after a second lost result. Its step ends as `uncertain`, and so does the entry. A reviewed apply sends its steps together, so there the limit counts for the whole apply. An answer that the Agent did give, but that establishes no result, is `uncertain` at once.
+The same item never runs again after a second lost result. Its step ends as `uncertain`, and so does the entry, without another plan. An apply sends its steps together, so there the limit counts for the whole apply, and every step that was sent counts as an action without a result. An answer that the Agent did give, but that establishes no result, is `uncertain` at once.
 
-Items that already have a result in this request are not acted on again. After an interruption the remaining items are those the new plan proposes.
+After an interruption, steps that have a result stay in the entry and are not acted on again. The new plan replaces the others.
 
 An Agent that is stopped normally ends its action. If the Agent is killed, the action can outlive it. The recipe then relies on its manager to refuse overlapping work, as Homebrew does with its locks.
 
-## Cancel owed work
+## Withdraw owed work
 
-`handspike cancel --id <id>` withdraws what is still owed of one request. The ID is the run’s `id` or the apply’s `planId`. `--node` limits it to one Node. Cancelling does not wait for the Hub to be free. The entries end as `cancelled` and keep the results they already have. An action in progress cannot be stopped: it finishes, its result is recorded and nothing follows it. The command returns `{ recipe, entries }` with the entries it ended. An unknown ID, or one with nothing owed, is a request error.
+Three things withdraw an entry that has not ended: an operator cancels it, a newer request replaces it, or its schedule loses its authority. The Hub sends nothing more for a withdrawn entry. What happens to it depends on what was sent before:
+
+- If no action was sent, it ends at once. A cancelled or replaced request ends as `cancelled`, a schedule’s older time as `missed`, and a schedule that changed as `skipped`.
+- If every action sent has a result, it ends at once as `cancelled` and keeps those results.
+- If an action has no result yet, the entry stays `owed`, with a reason that says it was withdrawn. The Hub collects that result from the Node and the entry ends as `cancelled`. If the result is lost, the step and the entry end as `uncertain`. The Hub does not plan again.
+
+An apply that was already sent finishes all its steps, because they are sent together. A plan or an inspection in progress is dropped.
+
+### Cancel
+
+`handspike cancel --id <id>` withdraws what is still owed of one request. The ID is the run’s `id` or the apply’s `planId`. `--node` limits it to one Node. Cancelling does not wait for the Hub to be free. The command returns `{ recipe, entries }` with the entries it withdrew, including one that stays `owed` until its action ends. An unknown ID, or one with nothing owed, is a request error.
 
 `handspike history --owed` lists only owed entries. Both commands are available over operator MCP.
 
-## Requests that replace each other
+### Replace
 
-A newer apply of the same recipe on the same Node replaces an older one that is owed and has sent no action. The older entry ends as `cancelled` with that reason. This lets a handback replace an uninstall that has not happened. A new plan alone replaces nothing that was already applied.
+A newer apply replaces an older owed apply of the same recipe on the same Node. A normal apply never replaces a handback, so what you asked to keep is released first and then left alone. A new plan alone replaces nothing that was already applied.
 
-A newer time of a schedule replaces that schedule’s owed entries on a Node where no action was sent. They end as `missed`. A Node that was away for a week therefore runs each schedule once.
+A newer time of a schedule replaces what an older time of it still owes to that Node. A Node that was away for a week therefore runs each schedule once.
 
-A schedule is authority only while the workspace holds it. If its time, zone or tasks change, or it is removed, its owed entries on which no action was sent end as `skipped`. An interrupted entry only settles the action already sent, and its other items stay `unattempted`. An invalid workspace changes nothing until it is repaired.
+### End a schedule’s authority
+
+A schedule is authority only while the workspace holds it. If its time, zone or tasks change, or it is removed, the runs it still owes are withdrawn. An invalid workspace changes nothing until it is repaired.
+
+A due time more than two minutes ahead of the Hub’s clock was decided while the clock was wrong. A run owed or waiting for such a time is withdrawn, and ends as `missed` if no action was sent.

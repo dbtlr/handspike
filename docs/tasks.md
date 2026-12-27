@@ -92,7 +92,7 @@ An action’s planner returns every item it considered. An item with an action w
 The Hub saves the planned actions as `unattempted`. It then sends each one separately, in order. It saves an action as `uncertain` before sending it, and saves its result before sending the next. The recipe rechecks the item’s precondition and verifies the outcome. `also` lists other items observed to change during that action. An omitted `state` keeps the previous record. A null `state`, or a `state` for a key that is not already managed, makes the whole result invalid. A thrown error or invalid result is uncertain and changes no managed record.
 
 - After a failed action the remaining items on that Node still run.
-- After an uncertain action the rest of that Node’s items are unattempted.
+- After an uncertain action the rest of that Node’s items are unattempted. The one exception is an item that a new plan holds or omits after its result was [lost](owed.md#interrupted-work).
 - When the connection is lost, the rest of the entry is [owed](owed.md#interrupted-work). An action already sent keeps running, so a brief loss never kills an upgrade halfway, and its result is collected when the Node returns.
 - Each start, inspection and action has 30 minutes. One that runs out of time is not repeated.
 
@@ -100,7 +100,7 @@ An inspection reports one or more named checks. `covered` lists every subject th
 
 ## Runs and history
 
-One request or due time is one run with one ID on every Node and task. Nodes run at the same time. Each Node works through the ordered list on its own. When a task there ends in anything other than `verified` or `unchanged`, the later tasks are recorded as `skipped` on that Node. Until then the later tasks are `owed`. A run uses the workspace as it stands when it starts on a Node.
+One request or due time is one run with one ID on every Node and task. Nodes run at the same time. Each Node works through the ordered list on its own. When a task there ends in anything other than `verified` or `unchanged`, the later tasks are recorded as `skipped` on that Node. Until then the later tasks are `owed`. Each task uses the workspace as it stands when that task runs on the Node.
 
 The history of a recipe gains two entry kinds.
 
@@ -120,7 +120,7 @@ type Run = {
     | 'refused' | 'missed' | 'skipped' | 'cancelled' | 'planned'
   reason?: string
   quiet: number
-  steps: (Item & {
+  steps: (Omit<Item, 'state'> & {
     outcome: 'verified' | 'failed' | 'uncertain' | 'unattempted'
     after?: Json
     also?: { key: string, before: Json, after: Json }[]
@@ -146,7 +146,7 @@ type Unstarted = {
 The outcome of an entry is the first of these that applies:
 
 1. `owed`: the task has not ended. [Work owed to a Node](owed.md) says when it continues.
-2. `cancelled`: an operator withdrew it.
+2. `cancelled`: it was [withdrawn](owed.md#withdraw-owed-work), and the result of every action sent is known.
 3. `skipped` or `missed`: the task did not start, as described above, under [due and missed times](#due-and-missed-times) and in [work owed to a Node](owed.md).
 4. `refused`: the Node declined to start, for example because the planner was blocked or a permission is missing.
 5. `uncertain`: the result of an action could not be established.
@@ -162,13 +162,13 @@ The Hub saves each result as it arrives, so an interruption loses at most the re
 
 ## Due and missed times
 
-The Hub does one refresh, plan, apply or run at a time. A due schedule waits and starts, in due order, as soon as the Hub is free. A schedule has at most one run waiting or active. When it is due again in that time, the new time is recorded as `skipped`. Nodes that are owed a run do not keep it active.
+The Hub does one refresh, plan, apply or run at a time. A due schedule waits and starts, in due order, as soon as the Hub is free. A schedule has at most one run waiting or active. When it is due again in that time, the new time is recorded as `skipped` and the waiting or active one goes on. Nodes that are owed a run do not keep it active.
 
-A schedule that could not run runs once when it can. When several of its times passed since the Hub last checked, for example because the Hub was stopped, its machine slept or the workspace was invalid, the latest one runs and the earlier ones are recorded as `missed`. A waiting run stays waiting through a restart and while its workspace is invalid or its record cannot be saved.
+A schedule that could not run runs once when it can. When no run was waiting and several of its times passed since the Hub last checked, for example because the Hub was stopped, its machine slept or the workspace was invalid, the latest one runs and the earlier ones are recorded as `missed`. A waiting run stays waiting through a restart and while its workspace is invalid or its record cannot be saved.
 
-One entry covers consecutive missed times of a schedule. The Hub looks back at most 31 days. A schedule starts counting when the Hub first reads it. Changing its time, zone or tasks starts it again from that moment and drops a waiting run, which is recorded as `skipped`. Removing it does the same. This includes a change made while the Hub was stopped. The same change ends the runs of that schedule still [owed](owed.md#requests-that-replace-each-other) to Nodes.
+One entry covers consecutive missed times of a schedule. The Hub looks back at most 31 days. A schedule starts counting when the Hub first reads it. Changing its time, zone or tasks starts it again from that moment and drops a waiting run, which is recorded as `skipped`. Removing it does the same. This includes a change made while the Hub was stopped. The same change ends the runs of that schedule still [owed](owed.md#end-a-schedules-authority) to Nodes.
 
-A time is never decided twice. If the Hub’s clock was ahead and is corrected, the times it already ran or recorded as missed do not run when they come round.
+A time is never decided twice. If the Hub’s clock was ahead and is corrected, the times it already ran or recorded as missed do not run when they come round. Runs still owed or waiting for a time that the corrected clock has not reached are [withdrawn](owed.md#end-a-schedules-authority).
 
 ## Findings
 
