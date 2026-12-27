@@ -1,0 +1,2 @@
+- Stop `handspike access plan` when the host key of a Node, or the user ID or home directory of an account, is not the one its keys on record belong to. The message names each difference. Answer with `--record keep` for the same machine and account, or `--record reset` for a new one. A record made before this change asks once.
+- Add `handspike access forget`, which clears what is on record for a Node that is gone, without a connection to it.

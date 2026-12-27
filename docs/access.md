@@ -7,7 +7,7 @@ handspike access plan --state ./hub --fleet ./fleet --node node-b
 handspike access apply --state ./hub --fleet ./fleet --plan <id>
 ```
 
-Run both on the Hub machine. They open an SSH connection from the CLI, so they work while the Hub service or the Node's Agent is stopped, and on a machine that was never paired. `--state` names an existing private Hub directory. No command on this page is offered over MCP.
+Run both on the Hub machine. They open an SSH connection from the CLI, so they work while the Hub service or the Node's Agent is stopped, and on a machine that was never paired. A plan that finds [another machine or account](#answer-for-a-changed-machine-or-account) than the one on record stops and asks. `--state` names an existing private Hub directory. No command on this page is offered over MCP.
 
 ## Declare devices and accounts
 
@@ -40,7 +40,7 @@ Run both on the Hub machine. They open an SSH connection from the CLI, so they w
 - `default` is the account a login uses when none is named. It must appear in `accounts`. `handspike ssh` logs in to it. The access commands show it and do not act on it.
 - `accounts` maps each login account to its approved devices. An empty list approves none. `handspike ssh` opens only these accounts.
 
-`account` keeps its meaning, the account that runs recipes. It has no effect on logins. `devices` and `ssh` are optional and have no effect on recipes, inventory or their revisions. The access commands reject an unknown device, an unknown field inside either part and `root`. Each side ignores the content of the other's part: a mistake in `devices` fails only the access commands, a mistake in a Node's `ssh` part also stops sessions on that Node, and a mistake in `recipes` stops neither.
+`account` keeps its meaning, the account that runs recipes. It has no effect on logins. `devices` and `ssh` are optional and have no effect on recipes, inventory or their revisions. `access plan` and `access apply` reject an unknown device, an unknown field inside either part and `root`. Each side ignores the content of the other's part: a mistake in `devices` fails only those two, a mistake in a Node's `ssh` part also stops sessions on that Node, and a mistake in `recipes` stops neither.
 
 ## Reach the machine
 
@@ -72,11 +72,11 @@ A plan changes nothing on the Node. It compares the declaration, the keys Handsp
 
 A key is possibly installed when an earlier `add` ended without proof either way. Withdrawing its device still offers to remove it.
 
-A key is identified by its type and data, so a device given a new key gets an `add` and a `remove`. Dropping an account from `accounts` withdraws approval from all its devices. Dropping the `ssh` block or the Node does not: the plan fails and asks for the definition back, and the managed keys stay on record. To retire a Node's access, leave the block and empty the lists.
+A key is identified by its type and data, so a device given a new key gets an `add` and a `remove`. Dropping an account from `accounts` withdraws approval from all its devices. Dropping the `ssh` block or the Node does not: the plan fails and asks for the definition back, and the managed keys stay on record. To retire a Node's access, leave the block and empty the lists. If the machine is gone, [forget it](#forget-a-machine-that-is-gone).
 
 Keys that are not approved, managed or possibly installed are listed as unmanaged with their type, fingerprint and comment. Handspike never changes them. A line it cannot read, or one that names a certificate authority, is also unmanaged and kept byte for byte.
 
-An account is blocked, with a reason, when it does not exist, its user ID is 0, sudo refuses, its file cannot be read or is larger than 1 MiB, or `.ssh` or the key file is a symbolic link or not a regular directory and file. A blocked account has no steps, nothing changes on it and its managed keys stay on record. Other accounts can still go ahead.
+An account is blocked, with a reason, when it does not exist, its user ID is 0, sudo refuses, its file cannot be read or is larger than 1 MiB, or `.ssh` or the key file is a symbolic link or not a regular directory and file. A blocked account has no steps, nothing changes on it and its managed keys stay on record, unless a [`reset`](#answer-for-a-changed-machine-or-account) for a different host key clears them. Other accounts can still go ahead.
 
 A plan warns when:
 
@@ -85,15 +85,49 @@ A plan warns when:
 - a removal takes a device's old key while its new key was refused or gave no answer at its last login test, or cannot be tested from this machine;
 - the home directory or `.ssh` can be written by others, so SSH normally ignores the keys;
 - the key file can be written by others, so SSH normally ignores it now, and the next write makes every key in it usable, including the unmanaged ones;
+- a [`reset`](#answer-for-a-changed-machine-or-account) took the keys of an account that cannot be read off the record;
 - Remote Login on macOS does not admit the account, which refuses the login even with a correct key, or the check gave no clear answer. On a Mac, no such warning means the account is admitted.
 
 Approving a plan accepts its warnings.
 
+## Answer for a changed machine or account
+
+The keys on record belong to one machine and to one account on it. Handspike saves which: the host key the machine presented, and the user ID and home directory of each account with keys on record. A Node's name can come to mean another machine, and an account can be deleted and created again under its old name. A key on record may then have been put there by someone else, and must not be offered for removal as if Handspike had installed it.
+
+Every plan reads the machine and all its accounts, with the sudo password if you supply one, and compares them with the record. When a host key, user ID or home directory differs, the plan stops. The command fails, and its message names each difference with the value on record and the value found, and gives both answers. It issues no plan ID and changes neither the keys on record nor the Node. Compare the values with what you know of the machine, then plan again with one answer:
+
+```sh
+handspike access plan --state ./hub --fleet ./fleet --node node-b --record keep
+handspike access plan --state ./hub --fleet ./fleet --node node-b --record reset
+```
+
+- `keep` says that it is the same machine and account, for example after its host key was renewed. The keys stay on record under the new values, so a withdrawn device is still offered for removal. One machine can have several host keys, and a new entry in `known_hosts` can change which of them SSH uses. That is the same machine too.
+- `reset` says that it is a new one. The keys it affects leave the record: those of every account when the host key differs, and otherwise those of each account that differs. The records of the other accounts stay. The plan that follows still shows each account whose keys left the record, also one that `accounts` no longer lists. An approved key that is already in the file gets `manage`, and every other key there is listed as unmanaged and never offered for removal.
+
+One answer covers every difference in the message. When it is right for only some of them, answer `reset`, and remove by hand any key of a withdrawn device that is then listed as unmanaged.
+
+An answer covers exactly the differences that the last stopped plan reported. If the plan now finds more, fewer or other ones, it stops again and asks about those instead, and the keys on record and the Node stay as they were. Leaving out the sudo password can have that effect, because an account that it blocks is not compared. A plan that finds no difference in what it can read ends the question, and an answer given with it is refused. An answer is used once, takes effect together with the plan that it leads to, and is never remembered for a later difference.
+
+- A record made before Handspike saved these values names no machine or account. Each missing value counts as a difference, so the first plan asks once, about the machine and every account it can read.
+- A blocked account cannot be compared. Its keys stay on record, and a plan compares it once it can be read. A `reset` for a different host key clears its keys too, because they were on another machine. The plan that follows cannot list them as unmanaged, so it warns on that account and names their devices.
+- An account without keys on record has nothing to compare, and neither has a Node without any.
+- An apply compares too, and is `stale` when it finds a difference. It cannot compare an account that is blocked, and changes nothing on it.
+
+## Forget a machine that is gone
+
+```sh
+handspike access forget --state ./hub --node node-b
+```
+
+Clear everything the access commands hold for one Node: its keys on record, the machine and accounts they belong to, any differences waiting for an answer, its plan and its last attempt. The command opens no connection and does not read `fleet.json`, so it works when the machine no longer answers or its definition is gone. It refuses a Node for which the Hub directory holds none of these.
+
+The command says that nothing changed on the machine. The result lists the keys that were on record. If there were any, the message adds that they may still be installed there and still work. If the machine is still in use, withdraw its devices with a plan instead. After `forget`, the next plan for that name is a first one.
+
 ## Apply a plan
 
-A plan with something to do carries a single-use ID. It authorizes those steps on that Node. A newer plan for the Node replaces it. Before the first change, apply reads the declaration and every account again. If the machine presents a different host key than it did for the plan, the attempt is `stale` before a password is sent. If the declaration, managed keys, key files, blocked accounts, warnings, or the user ID or home directory of an account differ from the plan, the attempt is also `stale`. A stale attempt changes nothing.
+A plan with something to do carries a single-use ID. It authorizes those steps on that Node. A newer plan for the Node replaces it. Before the first change, apply reads the declaration and every account again. If the machine presents a different host key than it did for the plan, the attempt is `stale` before a password is sent. If the declaration, managed keys, key files, blocked accounts, warnings, or the user ID or home directory of an account differ from the plan, the attempt is also `stale`. So it is when the machine or an account differs from the record. A stale attempt changes nothing.
 
-One plan or apply runs at a time per Hub directory. The attempt is saved as `uncertain` before the first change, with every key to be added on record as possibly installed. An interrupted run therefore never leaves a usable ID, a missing attempt or a key that Handspike no longer offers to remove.
+One access command runs at a time per Hub directory. The attempt is saved as `uncertain` before the first change, with every key to be added on record as possibly installed. An interrupted run therefore never leaves a usable ID, a missing attempt or a key that Handspike no longer offers to remove.
 
 1. Keep the first connection open until the end.
 2. Test the logins that must survive. These are the logins to each account about to change, using any key that is in its file, is not being removed and can be used by SSH on this machine without a prompt.
@@ -149,15 +183,26 @@ type Attempt = {
     login: 'works' | 'refused' | 'no-answer' | 'not-tested' | null
   })[]
 }
+type Forgotten = {
+  kind: 'forget'
+  node: string
+  at: string
+  keys: {
+    account: string
+    device: string
+    fingerprint: string
+    state: 'managed' | 'possible'
+  }[]
+}
 ```
 
 A step is `verified` when the file, read back, holds the intended keys. For `manage` and `forget` the file read at the start of the apply decides. A step is `failed` when it verifiably did not happen. A null action is always `unattempted` and does not count towards the outcome of the attempt.
 
 `login` is separate evidence. It is `works` only after a fresh login, over a new connection, that used this device's key. It is `refused` when the machine rejected the key and `no-answer` when the test ended without a decision, such as a timeout. It is `not-tested` when this machine cannot use the key, which is the normal answer for another device. The key is installed and nothing more is claimed. It is null for a removal, a `forget` and a step that is not `verified`.
 
-An attempt is `verified` when every action is verified, every login test passed and no account was blocked. It is `partial` when some actions were verified but any of that is untrue, and `failed` when none was verified and the state is known. Any uncertain step makes the attempt `uncertain`. `blocked` names each account that was left out and why. A plan shows the last attempt for its Node.
+An attempt is `verified` when every action is verified, every login test passed and no account was blocked. An account that its plan showed only because a `reset` cleared its keys takes no part in the attempt. It is `partial` when some actions were verified but any of that is untrue, and `failed` when none was verified and the state is known. Any uncertain step makes the attempt `uncertain`. `blocked` names each account that was left out and why. A plan shows the last attempt for its Node. `Forgotten` lists the keys that `access forget` took off the record, with `possible` for a possibly installed one.
 
-The Hub directory holds the managed and possibly installed keys with their last login result, the latest plan and the last attempt per Node in a private file. Only a verified step changes what is managed. A possibly installed key becomes managed when its `add` or a later `manage` is verified, and leaves the record when its `add` is `failed`, `undone` or `unattempted`. The file holds public keys and device names, never a password or the comment of an unmanaged key.
+The Hub directory holds the managed and possibly installed keys with their last login result, the machine and accounts they belong to, any differences waiting for an answer, the latest plan and the last attempt per Node in a private file. Only a verified step, a `reset` or `access forget` changes what is managed. A possibly installed key becomes managed when its `add` or a later `manage` is verified, and leaves the record when its `add` is `failed`, `undone` or `unattempted`, or like a managed one after a verified `remove` or `forget`, a `reset` or `access forget`. The file holds public keys and device names, never a password or the comment of an unmanaged key.
 
 ## Open a session
 
@@ -200,4 +245,4 @@ Times are UTC, and `startedAt` is when SSH was started. `exitStatus` is the stat
 ## Limits
 
 - Only `~/.ssh/authorized_keys` is read and changed. SSH can also accept keys from other files or a directory service. Removing a key here does not prove that the device is locked out, and it does not end a session already open.
-- The record follows the Node's name. `known_hosts` decides which machine that is. After a machine is replaced, review the next plan as a first one.
+- A machine is recognized by its host key, and an account by its user ID and home directory. A replacement that has all of these, such as one restored from an image of the old machine, passes for the old one. Review its next plan as a first one, or use `access forget` before it.

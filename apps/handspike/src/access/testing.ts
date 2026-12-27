@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -12,10 +13,11 @@ import { delimiter, join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
+import { z } from 'zod';
 
 import { handspike } from '../application.js';
 import { loginKeys, parsePublicKey } from './keys.js';
-import { attempt, plan } from './record.js';
+import { attempt, forgotten, plan } from './record.js';
 import type { Plan } from './record.js';
 
 /** A valid public key that no private key belongs to, different for each `seed`. */
@@ -101,6 +103,8 @@ export function makeNode() {
     agent: [] as KeyName[],
     /** The agent that the operator's settings name for an account. */
     agentOf: undefined as ((account: string) => string) | undefined,
+    /** Runs when a command closes its first connection. */
+    beforeClose: undefined as (() => void) | undefined,
     /** Runs before each write, as another program on the Node would. */
     beforeWrite: undefined as ((account: string) => void) | undefined,
     calls: [] as string[][],
@@ -334,6 +338,7 @@ export function makeNode() {
       return { stdout: `${lines.join('\n')}\n` };
     }
     if (args.includes('-O')) {
+      node.beforeClose?.();
       node.open.delete(valueAfter(args, '-S'));
       return {};
     }
@@ -384,16 +389,17 @@ export function makeNode() {
     const definition = { account: 'dev', os: node.declaredOs ?? node.os, ssh: node.ssh, tags: [] };
     const contents = { devices: node.devices, nodes: { 'node-b': definition }, recipes: {} };
     writeFileSync(join(fleet, 'fleet.json'), JSON.stringify(contents));
+    return await start(
+      [...args, '--fleet', fleet, ...(password === undefined ? [] : ['--sudo-password-stdin'])],
+      password,
+      signal,
+    );
+  }
+
+  /** Runs an access command as given, whether or not there is a fleet file. */
+  async function start(args: string[], password?: string, signal?: AbortSignal) {
     const mock = mockProcess({
-      argv: [
-        'access',
-        ...args,
-        '--state',
-        hub,
-        '--fleet',
-        fleet,
-        ...(password === undefined ? [] : ['--sudo-password-stdin']),
-      ],
+      argv: ['access', ...args, '--state', hub],
       env: node.env,
       home: join(root, 'operator'),
       programs: {
@@ -430,6 +436,11 @@ export function makeNode() {
     },
     apply: async ({ planId }: Plan, password?: string) =>
       attempt.parse(await answer(['apply', '--plan', planId ?? 'none'], password)),
+    forget: async () => {
+      rmSync(join(fleet, 'fleet.json'), { force: true });
+      const { code, stderr, stdout } = await start(['forget', '--node', 'node-b']);
+      return { code, keys: code === 0 ? forgotten.parse(JSON.parse(stdout)).keys : [], stderr };
+    },
     home: (account: string) => join(homes, account),
     hub,
     identity,
@@ -441,10 +452,24 @@ export function makeNode() {
       temporary: readdirSync(tmpdir),
     }),
     mode: (account: string) => (statSync(keyFile(account)).mode & 0o777).toString(8),
-    plan: async (password?: string) =>
-      plan.parse(await answer(['plan', '--node', 'node-b'], password)),
+    plan: async (password?: string, record?: 'keep' | 'reset') =>
+      plan.parse(
+        await answer(
+          ['plan', '--node', 'node-b', ...(record === undefined ? [] : ['--record', record])],
+          password,
+        ),
+      ),
     read: (account: string) =>
       existsSync(keyFile(account)) ? readFileSync(keyFile(account), 'latin1') : null,
+    /** Changes the saved record of the Node, as an older version could have left it. */
+    rewrite(change: (saved: Record<string, unknown>) => Record<string, unknown>) {
+      const path = join(hub, 'access.json');
+      const saved = z
+        .record(z.string(), z.record(z.string(), z.unknown()))
+        .parse(JSON.parse(readFileSync(path, 'utf8')));
+      saved['node-b'] = change(saved['node-b'] ?? {});
+      writeFileSync(path, JSON.stringify(saved), { mode: 0o600 });
+    },
     run,
     stray: (account: string) =>
       existsSync(join(homes, account, '.ssh'))

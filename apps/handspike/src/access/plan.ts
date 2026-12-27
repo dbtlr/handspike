@@ -139,8 +139,11 @@ function stateWarnings(account: string, seen: Exclude<Observed, { blocked: strin
   return warnings;
 }
 
-export function planAccounts(facts: Facts): AccountPlan[] {
-  return accountsOf(facts.declared, facts.held).map((account) => {
+export function planAccounts(
+  facts: Facts,
+  accounts = accountsOf(facts.declared, facts.held),
+): AccountPlan[] {
+  return accounts.map((account) => {
     const seen = own(facts.observed, account) ?? { blocked: 'The account was not checked.' };
     if ('blocked' in seen) {
       return { account, blocked: seen.blocked, steps: [], unmanaged: [], warnings: [] };

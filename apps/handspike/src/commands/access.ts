@@ -4,19 +4,22 @@ import { nodeName } from '@handspike/api/connection.js';
 import { Command, optionSet } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';
+import { z } from 'zod';
 
-import { applyAccess, planAccess } from '../access/access.js';
+import { applyAccess, forgetAccess, planAccess } from '../access/access.js';
 import type { Request } from '../access/access.js';
 import { AccessError } from '../access/declaration.js';
-import type { Attempt, Plan } from '../access/record.js';
+import type { Attempt, Forgotten, Plan } from '../access/record.js';
 
+const hub = optionSet({
+  state: { description: 'Private Hub directory.', required: true, type: 'string' },
+});
 const shared = optionSet({
   fleet: {
     description: 'Fleet workspace that holds fleet.json.',
     required: true,
     type: 'string',
   },
-  state: { description: 'Private Hub directory.', required: true, type: 'string' },
   'sudo-password-stdin': {
     description: 'Read the sudo password from the first line of standard input.',
     type: 'boolean',
@@ -57,6 +60,7 @@ async function requestFrom(
 const planCommand = new Command('plan', {
   description: 'Preview the public keys to add and remove on one Node, and issue a plan ID.',
 })
+  .options(hub)
   .options(shared)
   .option('node', {
     description: 'Node to read.',
@@ -64,14 +68,22 @@ const planCommand = new Command('plan', {
     type: 'string',
     validate: nodeName,
   })
+  .option('record', {
+    description:
+      'Answer a plan that stopped at another machine or account: keep the keys on record, or reset them.',
+    type: 'string',
+    validate: z.enum(['keep', 'reset']),
+  })
   .result<Plan>({ views: { json: json() } })
   .action(async ({ host, options, out, signal }) => {
-    await out.results(await planAccess(await requestFrom(host, signal, options), options.node));
+    const request = await requestFrom(host, signal, options);
+    await out.results(await planAccess(request, options.node, options.record ?? null));
   });
 
 const applyCommand = new Command('apply', {
   description: 'Apply one reviewed plan. This can remove the last key of an account.',
 })
+  .options(hub)
   .options(shared)
   .option('plan', {
     description: 'Single-use ID from the reviewed preview.',
@@ -83,8 +95,29 @@ const applyCommand = new Command('apply', {
     await out.results(await applyAccess(await requestFrom(host, signal, options), options.plan));
   });
 
+const forgetCommand = new Command('forget', {
+  description: 'Clear what is on record for a Node that is gone, without a connection to it.',
+})
+  .options(hub)
+  .option('node', {
+    description: 'Node to clear.',
+    required: true,
+    type: 'string',
+    validate: nodeName,
+  })
+  .result<Forgotten>({ views: { json: json() } })
+  .action(async ({ host, options, out }) => {
+    const forgotten = forgetAccess(resolve(host.cwd, options.state), options.node);
+    await out.results(forgotten);
+    await out.info(`Nothing changed on the machine of ${options.node}.`);
+    if (forgotten.keys.length) {
+      await out.warn('The keys that were on record may still be installed there and still work.');
+    }
+  });
+
 export const accessCommand = new Command('access', {
   description: 'Manage which devices can log in to the accounts of a Node over SSH.',
 })
   .command(planCommand)
-  .command(applyCommand);
+  .command(applyCommand)
+  .command(forgetCommand);
