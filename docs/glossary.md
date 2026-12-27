@@ -9,7 +9,7 @@
 - **Last seen** — the Hub’s UTC time of the latest authenticated Agent heartbeat it recorded.
 - **Recipe** — a fleet-authored module that exposes a capability.
 - **Inventory task** — a named read that turns selected group inputs into typed public observations.
-- **Task** — a named recipe operation that acts on managed items or inspects them.
+- **Task** — a named recipe operation that changes or inspects items already on a Node, without changing which are managed.
 - **Schedule** — a fleet-configured set of due times that runs one task or an ordered list.
 - **Run** — one operator request or due time carried out on its Nodes under a single ID.
 - **Finding** — a dated problem that a task's check reported about one subject.

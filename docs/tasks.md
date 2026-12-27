@@ -36,7 +36,7 @@ Operator MCP offers the same commands, arguments and structured results. `--node
 - `timeZone` is an IANA name. It is required when any recipe has a schedule and has no default.
 - A schedule has a DNS-label name and exactly one of `daily` (`HH:MM`) and `every`. `every` is a number of hours that divides 24 or minutes that divides 60, such as `6h` or `30m`. Its times count from local midnight.
 - `run` is one task or a nonempty ordered list. An omitted `input` is `{}`.
-- `settings` is optional JSON for the recipe’s tasks. Only the workspace can set it. A run request cannot override it.
+- `settings` is optional JSON for the recipe’s tasks. An omitted `settings` is `{}`. Only the workspace can set it. A run request cannot override it.
 
 A local time that a clock change skips is due at the first valid minute after the gap. A repeated `daily` time is due at its first occurrence only. An `every` time is due at each occurrence. Two times that resolve to one instant are due once.
 
@@ -44,7 +44,7 @@ A local time that a clock change skips is due at the first valid minute after th
 
 | Run | Agent options needed besides `--inventory-as` |
 | --- | --- |
-| Preview, or a task that only inspects | None |
+| A requested preview, or a requested task that only inspects | None |
 | A requested task that acts | `--allow-apply` |
 | Any scheduled task | `--allow-apply --allow-scheduled` |
 
@@ -81,7 +81,7 @@ type Check =
   | { outcome: 'failed', reason: string }
 type Inspection<I, X> = {
   input: z.ZodType<I>
-  inspect(context: X, input: I): Promise<Record<string, Check>>
+  inspect(context: X & { known: Record<string, string[]> }, input: I): Promise<Record<string, Check>>
 }
 ```
 
@@ -89,17 +89,17 @@ type Inspection<I, X> = {
 
 An action’s planner returns every item it considered. An item with an action will run. A held item explains why it will not. Any other item needs nothing. Keys are unique. With `preview` the planner changes nothing on the machine, including the manager’s metadata. Otherwise it may refresh that metadata first.
 
-The Hub sends each action separately, in order, and saves its result before sending the next. The recipe rechecks the item’s precondition and verifies the outcome. `also` lists other items observed to change during that action. The Hub accepts `state` only for a key that is already managed. An omitted `state` keeps the previous record. A thrown error or invalid result is uncertain.
+The Hub saves the planned actions as `unattempted`. It then sends each one separately, in order. It saves an action as `uncertain` before sending it, and saves its result before sending the next. The recipe rechecks the item’s precondition and verifies the outcome. `also` lists other items observed to change during that action. An omitted `state` keeps the previous record. A null `state`, or a `state` for a key that is not already managed, makes the whole result invalid. A thrown error or invalid result is uncertain and changes no managed record.
 
 - After a failed action the remaining items on that Node still run.
-- After an uncertain action the rest of that Node’s items are unattempted.
+- After an uncertain action, or when the Node’s connection is lost between actions, the rest of that Node’s items are unattempted.
 - Each start, inspection and action has 30 minutes.
 
-An inspection reports one or more named checks. `covered` lists every subject the check examined, including subjects it established are absent. `uncovered` lists subjects it could not examine. A finding’s subject must be covered, and its ID is unique within the check. Reasons and messages are limited to 512 characters. Keep raw output, credentials and private state out of all of these values.
+An inspection reports one or more named checks. `covered` lists every subject the check examined, including subjects it established are absent. `uncovered` lists subjects it could not examine. `known` gives the subjects of the stored findings of each check. A completed check lists every one of its known subjects as covered or uncovered, so a warning about a package that is gone can clear. A finding’s subject must be covered, and its ID is unique within the check. Reasons and messages are limited to 512 characters. Keep raw output, credentials and private state out of all of these values.
 
 ## Runs and history
 
-One request or due time is one run with one ID on every Node and task. Nodes run at the same time. Each Node works through the ordered list on its own. When a task there ends in anything other than `verified` or `unchanged`, the later tasks are recorded as `skipped` on that Node. A run uses the workspace as resolved when it starts.
+One request or due time is one run with one ID on every Node and task. Nodes run at the same time. Each Node works through the ordered list on its own. When a task there ends in anything other than `verified` or `unchanged`, the later tasks are recorded as `skipped` on that Node. The Hub saves the later tasks as `skipped` when the run starts and replaces each one as it begins, so an interruption leaves the same record. A run uses the workspace as resolved when it starts.
 
 The history of a recipe gains two entry kinds.
 
@@ -116,7 +116,7 @@ type Run = {
   at: string
   finishedAt: string | null
   outcome: 'verified' | 'unchanged' | 'partial' | 'failed' | 'uncertain'
-    | 'refused' | 'missed' | 'skipped'
+    | 'refused' | 'missed' | 'skipped' | 'planned'
   reason?: string
   quiet: number
   steps: (Item & {
@@ -140,9 +140,22 @@ type Unstarted = {
 }
 ```
 
-`steps` holds actions and held items. `quiet` counts the items that needed nothing. `verified` means every action was verified or every check completed. `unchanged` means there was no action to take. `partial` means some actions or checks succeeded and others failed. `refused` means nothing ran, for example because the planner was blocked or a permission is missing. An operator run on a disconnected Node is `refused`. A scheduled one is `missed`.
+`steps` holds actions and held items. `quiet` counts the items that needed nothing. The step outcome of an item without an action is `unattempted`.
 
-Before dispatch the Hub saves each entry as `uncertain` with no finish time, then replaces it as results arrive. An interrupted run stays uncertain, with the results already verified. Nothing resumes or repeats it. A preview returns the same entries with every planner item and is not saved. A run does not spend a pending plan. The plan becomes stale if the run changed what it was reviewed against.
+The outcome of an entry is the first of these that applies:
+
+1. `skipped` or `missed`: the task did not start, as described above and under [due, waiting and missed](#due-waiting-and-missed).
+2. `refused`: the Node declined to start, for example because the planner was blocked or a permission is missing.
+3. `uncertain`: the result of an action could not be established, or the Hub stopped before the task ended.
+4. `planned`: a preview found at least one action.
+5. `unchanged`: the planner finished and there was no action to take.
+6. `verified`: every action was verified or every check completed.
+7. `partial`: at least one action was verified or one check completed.
+8. `failed`: none was. This includes a task that threw, ran out of time or lost its connection before its first action.
+
+An operator run on a disconnected Node is `refused`. A scheduled one is `missed`.
+
+Before a task starts the Hub saves its entry as `uncertain` with no finish time, then replaces it as results arrive. An interrupted run stays uncertain, with the results already verified. Nothing resumes or repeats it. A preview returns the same entries and is not saved. Its `steps` list every planner item, including those that `quiet` counts, all `unattempted`. An inspection has no preview, so that request is refused and changes no findings. A run does not spend a pending plan. The plan becomes stale if the run changed what it was reviewed against.
 
 `handspike run` returns `{ recipe, entries: Run[] }`. History returns previews, attempts, runs and unstarted schedules in journal order. A `--node` filter keeps schedule entries, because they concern every Node.
 
@@ -156,7 +169,7 @@ Missed work never starts late. These due times are recorded as `missed` with the
 - Times the Hub noticed more than two minutes late, such as after its machine slept or while the workspace was invalid.
 - A waiting run whose workspace is invalid when its turn comes.
 
-One entry covers consecutive missed times of a schedule. The Hub looks back at most 31 days. A schedule starts counting when the Hub first reads it. Changing its time, zone or tasks starts it again from that moment and drops a waiting run, which is recorded as `skipped`. Removing it does the same.
+One entry covers consecutive missed times of a schedule. The Hub looks back at most 31 days. A schedule starts counting when the Hub first reads it. Changing its time, zone or tasks starts it again from that moment and drops a waiting run, which is recorded as `skipped`. Removing it does the same. When the Hub starts, it first records the times missed under the schedules it last read, and then applies any change made while it was stopped.
 
 ## Findings
 
@@ -182,7 +195,7 @@ Findings of Nodes the recipe no longer targets are kept but not listed. When the
 
 ## Homebrew policy in the example
 
-`update` accepts `formulae`, `casks`, `groups` or `all`, alone or `formulae` with `casks`. `{}` means every managed formula. It considers an item only if this recipe already manages it and a current group selects it. A named item that does not qualify is held with the reason. An unknown group blocks the run on that Node.
+`update` accepts `formulae`, `casks`, `groups` or `all`, alone or `formulae` with `casks`. `{}` means every formula this recipe manages on the Node. `groups` narrows that to the formulae those groups select. A named item that is not managed is held with the reason. An unknown group blocks the run on that Node.
 
 - Casks upgrade only when a request names them. A schedule that names casks is blocked.
 - `all` covers every installed formula, managed or not, and never casks. Only a schedule can use it.
@@ -191,6 +204,6 @@ Findings of Nodes the recipe no longer targets are kept but not listed. When the
 
 The run refreshes Homebrew’s metadata once. If that fails, nothing upgrades. A preview skips the refresh, so it can miss newer versions, and it does not predict other packages that would move. `before` holds the installed versions and the offered candidate separately. After an upgrade the recipe lists the installed versions again. The action is verified only if the candidate is installed. An item that an earlier action already brought to its candidate is verified without another command, and `after` says so.
 
-Homebrew may also upgrade dependencies and dependents of the item, or rebuild a dependent that broke. Each one is listed in `also` with its versions before and after. Homebrew removes old versions of the packages it upgraded. Its periodic cleanup of everything else stays off.
+Homebrew may also upgrade dependencies and dependents of the item, or rebuild a dependent that broke. Each one is listed in `also` with its versions before and after. Homebrew removes old versions of the item it was asked to upgrade. An old version of a dependency it moved can stay installed beside the new one, and `after` lists both. Homebrew’s periodic cleanup of everything else stays off.
 
-`inspect` covers every installed formula and cask. The `lifecycle` check reports deprecated and disabled items from Homebrew’s local metadata. The `vulnerabilities` check runs only when the `vulnerabilityLookup` setting is true. It uses `brew vulns`, which sends names, source addresses and versions of the installed formulae to OSV.dev. It covers formulae only. Formulae that Homebrew skips, cannot resolve or can only match against a newer version are uncovered.
+`inspect` covers every installed formula and cask. The `lifecycle` check reports deprecated and disabled items from Homebrew’s local metadata. An installed item that Homebrew omits from that metadata, such as one from an untrusted tap, is uncovered in both checks. The `vulnerabilities` check runs only when the `vulnerabilityLookup` setting is true. It uses `brew vulns`, which sends names, source addresses and versions of the installed formulae to OSV.dev. It covers formulae only. Formulae that Homebrew skips, cannot resolve or can only match against a newer version are uncovered.
