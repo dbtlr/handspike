@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { attempt, managed, preview, publicReason, step } from './changes.js';
+import { attempt, invalidWorkspace, managed, preview, publicReason, step } from './changes.js';
 import { nodeName } from './connection.js';
 
 const text = z.string().min(1);
@@ -84,6 +84,7 @@ export const checks = z.record(text, check);
 export const taskReply = z.discriminatedUnion('kind', [
   z.strictObject({ items, kind: z.literal('items') }),
   z.strictObject({ kind: z.literal('blocked'), reason: publicReason }),
+  invalidWorkspace,
   z.strictObject({ kind: z.literal('acted'), result: itemResult }),
   z.strictObject({ checks, kind: z.literal('checks') }),
 ]);

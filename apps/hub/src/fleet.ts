@@ -120,6 +120,9 @@ export async function readSchedules({ fleet }: Workspace) {
   );
 }
 export type ConfiguredSchedule = Awaited<ReturnType<typeof readSchedules>>[number];
+/** What gives a schedule its authority. Any change to it starts the schedule afresh. */
+export const definitionOf = ({ calls, timing }: ConfiguredSchedule) =>
+  JSON.stringify([timing, calls]);
 
 /** The Nodes a recipe targets now, without building it. */
 export async function listTargets({ fleet }: Workspace, name: string) {

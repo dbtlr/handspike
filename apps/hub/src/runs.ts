@@ -6,8 +6,9 @@ import type { Item, Run, Runs, RunStep, TaskItemResult } from '@handspike/api/ta
 
 import type { connections } from './connections.js';
 import { knownSubjects, saveChecks } from './findings.js';
-import { resolveFleet } from './fleet.js';
+import { definitionOf, readSchedules, resolveFleet } from './fleet.js';
 import type { TaskCall, Workspace } from './fleet.js';
+import { ownerOf } from './journal.js';
 import type { JournalStore } from './journal.js';
 import {
   close,
@@ -43,6 +44,8 @@ type Request<T extends Selected> = {
   calls: TaskCall[];
   node?: string | undefined;
   recipe: string;
+  /** The definition of the schedule that asks, for a scheduled run. */
+  schedule?: string;
   targets: T[];
   trigger: Run['trigger'];
 };
@@ -60,7 +63,7 @@ function outcomeOfChecks(checks: NonNullable<Run['checks']>): Run['outcome'] {
 type StateChange = { key: string; state?: Item['state'] };
 /** Update records this recipe already manages. A task never adds or releases one. */
 function commit({ journals }: HubContext, recipe: string, node: string, changes: StateChange[]) {
-  const items = journals.read(recipe).owners[node]?.items ?? {};
+  const items = ownerOf(journals.read(recipe), node)?.items ?? {};
   const changed = changes.filter((c) => c.state !== undefined);
   if (changed.some((c) => c.state === null || !Object.hasOwn(items, c.key))) {
     return false;
@@ -151,7 +154,7 @@ function commandFor(context: HubContext, fleet: Fleet, target: Target, run: Run,
       input,
       item,
       known: knownSubjects(dir, recipe, node, task),
-      managed: journals.read(recipe).owners[node]?.items ?? {},
+      managed: ownerOf(journals.read(recipe), node)?.items ?? {},
       name: task,
       otherGroups,
       preview,
@@ -166,7 +169,7 @@ export function accountChanged(
   recipe: string,
   { authority, node }: Selected,
 ) {
-  const owner = journals.read(recipe).owners[node];
+  const owner = ownerOf(journals.read(recipe), node);
   return (
     owner !== undefined &&
     (owner.authority.os !== authority.os || owner.authority.account !== authority.account)
@@ -184,7 +187,7 @@ function refusal(answer: Answer, trigger: Run['trigger']): Refusal | undefined {
   if (typeof answer === 'string' || !('kind' in answer)) {
     return { outcome: 'failed', reason: noAnswer };
   }
-  if (answer.kind === 'blocked') {
+  if (answer.kind === 'blocked' || answer.kind === 'invalid') {
     return { outcome: 'refused', reason: answer.reason };
   }
   return answer.kind === 'checks' || answer.kind === 'items'
@@ -192,6 +195,7 @@ function refusal(answer: Answer, trigger: Run['trigger']): Refusal | undefined {
     : { outcome: 'failed', reason: noAnswer };
 }
 
+const isLeft = (step: RunStep) => step.action !== null && step.outcome === 'unattempted';
 /** Record what the Agent answered about the action in flight. */
 function settle(context: HubContext, place: Place, answer: Answer) {
   if (answer === 'unknown') {
@@ -224,6 +228,8 @@ function settle(context: HubContext, place: Place, answer: Answer) {
       close(draft, iso(context), 'cancelled', work.withdrawn);
     } else if (step.outcome === 'uncertain') {
       close(draft, iso(context), 'uncertain');
+    } else if (!Object.keys(work.lost).length && !entry.steps.some(isLeft)) {
+      close(draft, iso(context), outcomeOf(entry.steps));
     }
   });
 }
@@ -255,7 +261,7 @@ async function act(context: WorkContext, { command, connection, place, target }:
     if (!row) {
       return 'ended';
     }
-    const step = row.entry.steps.find((s) => s.action !== null && s.outcome === 'unattempted');
+    const step = row.entry.steps.find(isLeft);
     if (!step) {
       change(context, place, (draft) => close(draft, iso(context), outcomeOf(draft.entry.steps)));
       return 'ended';
@@ -298,13 +304,22 @@ export async function advanceRun(context: WorkContext, place: Place): Promise<Pr
     return 'blocked';
   };
   const fleet = await resolveFleet(context.workspace, recipe).catch(() => null);
+  const schedules = await readSchedules(context.workspace).catch(() => null);
   const row = context.runs.findOwed(recipe, place.key);
   if (!row) {
     return 'ended';
   }
-  const { entry } = row;
-  if (!fleet) {
+  const { entry, work } = row;
+  if (!fleet || !schedules) {
     return blocked(reasons.broken);
+  }
+  const { trigger } = entry;
+  if (trigger.kind === 'schedule') {
+    const now = schedules.find((s) => s.recipe === recipe && s.name === trigger.name);
+    if (!now || definitionOf(now) !== work.schedule) {
+      withdrawRun(context, place, 'skipped', 'The schedule changed before it finished.');
+      return 'ended';
+    }
   }
   if (!fleet.nodes.has(entry.node)) {
     return blocked(reasons.undefined);
@@ -334,6 +349,9 @@ export async function advanceRun(context: WorkContext, place: Place): Promise<Pr
   }
   if (answer === 'interrupted') {
     return 'away';
+  }
+  if (typeof answer === 'object' && 'kind' in answer && answer.kind === 'invalid') {
+    return blocked(answer.reason);
   }
   const refused = refusal(answer, entry.trigger);
   if (refused) {
@@ -407,7 +425,7 @@ export function acceptRun(context: HubContext, order: number, request: Request<S
   if (added.length) {
     context.runs.save(
       request.recipe,
-      added.map(({ entry, key }) => [key, entry, newWork(order)]),
+      added.map(({ entry, key }) => [key, entry, newWork(order, request.schedule)]),
     );
   }
   return { id, nodes: new Set(added.map((a) => a.entry.node)) };

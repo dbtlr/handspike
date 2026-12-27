@@ -160,9 +160,10 @@ export function recipeEndpoint(
       const trigger = { kind: 'operator' } as const;
       const request = { calls: [{ input, task }], node: only, recipe: name, trigger };
       if (preview) {
-        return slot.turn(async () =>
-          previewRun(context, await resolveFleet(workspace, name), request),
-        );
+        return slot.turn(async () => {
+          await queue.collectSent(only);
+          return previewRun(context, await resolveFleet(workspace, name), request);
+        });
       }
       const accepted = queue.accept({ ...request, targets: await listTargets(workspace, name) });
       await slot.turn(accepted.carryOut);
@@ -182,7 +183,7 @@ export function recipeEndpoint(
     try {
       const work = async () => answer(request, links);
       const alone = async () => {
-        await queue.collectSent();
+        await queue.collectSent(request.url.searchParams.get('node') ?? undefined);
         return work();
       };
       return Response.json(await (immediate ? slot.take(alone) : work()));

@@ -1,0 +1,200 @@
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { pairing } from '@handspike/api/connection.js';
+import type { Run } from '@handspike/api/tasks.js';
+import {
+  cancelWork,
+  planChanges,
+  readHistory,
+  readStatus,
+  request,
+  runTask,
+} from '@handspike/service/operator.js';
+import { expect, onTestFinished, test } from 'vite-plus/test';
+
+import { connectAgent } from './connection.js';
+import { inventoryRunner } from './inventory.js';
+import { taskSetup } from './loopback.fixture.js';
+import { packages } from './packages.fixture.js';
+
+type W = Awaited<ReturnType<typeof taskSetup>>;
+const runs = async (w: W) =>
+  (await readHistory(w.state, 'sample')).entries.filter((e): e is Run => e.kind === 'run');
+const act = (tag: string) => ({ input: { tag }, task: 'act' });
+const often = (every = '30m') => ({ often: { every, run: act('s') } });
+function readOnly(path: string) {
+  chmodSync(path, 0o400);
+  const unlock = () => chmodSync(path, 0o600);
+  onTestFinished(unlock);
+  return unlock;
+}
+
+test('a later task of a schedule removed meanwhile does not start', async () => {
+  const w = await taskSetup();
+  w.schedule({ often: { every: '30m', run: [act('one'), act('two')] } });
+  await w.checkAt('2027-01-10T12:05:00Z');
+  await w.checkAt('2027-01-10T12:30:01Z');
+  await expect.poll(async () => (await runs(w)).length).toBe(2);
+  w.clock.everyMs = 5000;
+  await w.restart();
+  w.script('a wait');
+  await w.connect(true, true, true);
+  await expect.poll(() => w.log().length).toBe(2);
+  w.schedule({}); // Saved while the first task runs.
+  w.go();
+  await w.settled(2);
+  expect(w.log().filter((l) => l.startsWith('plan two'))).toEqual([]);
+});
+
+test('a removed schedule does not run because another recipe cannot be saved', async () => {
+  const w = await taskSetup();
+  const { sample } = w.config.recipes;
+  writeFileSync(w.source.replace('sample', 'aaa'), readFileSync(w.source));
+  const recipes = {
+    aaa: { ...sample, schedules: often() },
+    sample: { ...sample, schedules: often() },
+  };
+  Object.assign(w.config, { recipes, timeZone: 'UTC' });
+  w.save();
+  const path = join(w.state, 'runs-aaa.jsonl');
+  writeFileSync(path, '', { mode: 0o600 });
+  await w.checkAt('2027-01-10T12:05:00Z');
+  readOnly(path);
+  await w.checkAt('2027-01-10T12:30:01Z');
+  await expect.poll(async () => (await runs(w)).length).toBe(1);
+  Object.assign(w.config.recipes, { sample }); // The schedule of sample is gone.
+  w.save();
+  w.clock.time = Date.parse('2027-01-10T13:00:01Z');
+  await w.connect(true, true, true);
+  await w.settled(1);
+  expect(w.log()).toEqual([]);
+});
+
+for (const [name, file, text] of [
+  ['a truncated journal', 'changes-other.json', '{"entries":['],
+  ['a journal of the earlier build', 'changes-other.json', '{"entries":[],"owners":{}}'],
+  ['a damaged run history', 'runs-other.jsonl', '{\n'],
+] as const) {
+  test(`${name} of one recipe does not stop another recipe`, async () => {
+    const w = await taskSetup(); // fleet.json has only the recipe sample.
+    await w.run(); // Owed to the Node.
+    await w.stop();
+    writeFileSync(join(w.state, file), text, { mode: 0o600 });
+    await w.restart();
+    await w.connect(true, true);
+    await Bun.sleep(500);
+    expect(w.log()).not.toEqual([]);
+  });
+}
+test('a recipe whose history cannot be written does not stop another on that Node', async () => {
+  const w = await taskSetup();
+  writeFileSync(w.source.replace('sample', 'other'), readFileSync(w.source));
+  Object.assign(w.config.recipes, { other: structuredClone(w.config.recipes.sample) });
+  w.save();
+  await runTask(w.state, 'other', { ...act('o'), preview: false }); // Owed first.
+  await w.run(); // Then sample.
+  readOnly(join(w.state, 'runs-other.jsonl'));
+  await w.connect(true, true);
+  await Bun.sleep(400);
+  await w.sweep();
+  expect(w.log()).not.toEqual([]);
+});
+
+test('a clock that was briefly behind runs no time from before the schedule was read', async () => {
+  const w = await taskSetup();
+  w.schedule(often());
+  await w.connect(true, true, true);
+  await w.checkAt('2027-01-10T12:05:00Z'); // The Hub reads the schedule for the first time.
+  await w.checkAt('2027-01-10T10:50:00Z'); // A wrong clock,
+  await w.checkAt('2027-01-10T12:05:10Z'); // corrected.
+  await Bun.sleep(500);
+  expect(w.log()).toEqual([]);
+});
+
+test('a Node can have any valid name, even one that every object has', async () => {
+  const w = await taskSetup();
+  Object.assign(w.config.nodes, {
+    constructor: { account: w.account, os: w.host.platform, tags: [] },
+  });
+  w.save();
+  await request(w.state, 'constructor');
+  await w.connect(true, true);
+  const stop = new AbortController();
+  onTestFinished(() => stop.abort());
+  const pair = pairing.parse(
+    JSON.parse(readFileSync(join(w.state, 'pairings/constructor.json'), 'utf8')),
+  );
+  connectAgent(pair, stop.signal, () => {}, inventoryRunner(w.host, w.account, false, true));
+  await expect
+    .poll(async () => (await readStatus(w.state)).every((s) => s.status === 'connected'))
+    .toBe(true);
+  const { entries } = await planChanges(w.state, 'sample');
+  const plan = entries.map((e) => [e.node, Boolean(e.planId)]);
+  expect(plan).toEqual([
+    ['node-a', true],
+    ['constructor', true],
+  ]);
+  const call = { ...act('x'), node: 'constructor', preview: false };
+  expect((await runTask(w.state, 'sample', call)).entries).toMatchObject([
+    { node: 'constructor', outcome: 'verified' },
+  ]);
+});
+
+test('a preview collects a pending result first, and starts nothing', async () => {
+  const w = await taskSetup();
+  await w.connect(true, true);
+  await w.run();
+  w.script('b wait');
+  const mine = expect(w.run()).rejects.toThrow();
+  await expect.poll(() => w.log().at(-1)).toBe('go b {}');
+  const unlock = readOnly(join(w.state, 'runs-sample.jsonl'));
+  w.go();
+  await mine;
+  unlock(); // Storage works again. The Node never left.
+  await w.run('act', {}, true);
+  expect((await runs(w)).at(-1)?.outcome).toBe('verified');
+});
+
+test('an item can have any key, even one that every object has', async () => {
+  const w = await packages('constructor');
+  await w.connect(true, true);
+  const { steps } = await w.apply();
+  expect(steps[0]).not.toHaveProperty('reasonForOutcome');
+});
+
+test('a cancel that cannot be saved never says that nothing is owed', async () => {
+  const w = await taskSetup();
+  const { id } = await w.run();
+  const unlock = readOnly(join(w.state, 'runs-sample.jsonl'));
+  await expect(cancelWork(w.state, 'sample', { id })).rejects.toThrow(/may still be owed/u);
+  unlock();
+  expect(await runs(w)).toMatchObject([{ outcome: 'owed' }]);
+});
+
+test('an Agent that returns without its opt-in has no results, and does not hold up the Hub', async () => {
+  const w = await taskSetup();
+  await w.connect(true, true);
+  w.script('a wait');
+  const mine = w.run();
+  await expect.poll(() => w.log().length).toBe(2);
+  await w.disconnect();
+  await mine;
+  await w.connect(false);
+  await expect.poll(async () => (await runs(w))[0]?.outcome, { timeout: 4000 }).toBe('uncertain');
+  await planChanges(w.state, 'sample');
+});
+
+test('a run whose last result arrives late ends with it, without another plan', async () => {
+  const w = await taskSetup();
+  await w.connect(true, true);
+  w.script('a wait');
+  const mine = Promise.allSettled([w.run()]);
+  await expect.poll(() => w.log().length).toBe(2);
+  await w.restartHub();
+  await mine;
+  w.script('a quiet', 'new verified');
+  w.go();
+  await expect.poll(async () => (await runs(w))[0]?.outcome, { timeout: 4000 }).toBe('verified');
+  expect(w.log()).toEqual(['plan false', 'go a {}']);
+});

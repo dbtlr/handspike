@@ -20,6 +20,10 @@ const journal = z.strictObject({
 const file = (recipe: string) => `changes-${recipe}.json`;
 export type Journal = z.infer<typeof journal>;
 
+/** The record of a Node, whose name can be one that every object has. */
+export const ownerOf = ({ owners }: Journal, node: string) =>
+  Object.hasOwn(owners, node) ? owners[node] : undefined;
+
 /**
  * Plans, attempts and the verified state of managed items, per recipe. Nodes run side by side and
  * share it, so a change is one synchronous step that is on disk before anyone can read it.

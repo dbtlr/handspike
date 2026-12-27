@@ -5,7 +5,7 @@ import type { Unstarted } from '@handspike/api/tasks.js';
 import { z } from 'zod';
 
 import { dueTimes } from './due.js';
-import { listTargets, readSchedules, taskCall } from './fleet.js';
+import { definitionOf, listTargets, readSchedules, taskCall } from './fleet.js';
 import type { ConfiguredSchedule, Workspace } from './fleet.js';
 import type { HubContext } from './runs.js';
 import type { WorkSlot } from './slot.js';
@@ -20,6 +20,8 @@ const cursor = z.strictObject({
   from: z.number().int(),
   name: z.string(),
   recipe: z.string(),
+  /** When the Hub first read this definition. An earlier time never runs late. */
+  since: time,
   /** Every due time up to here has been handled. */
   through: time,
   timing: z.strictObject({
@@ -36,7 +38,6 @@ const lookBack = 31 * 24 * 60 * minute;
 export type Clock = { everyMs: number; now: () => number };
 
 const keyOf = ({ name, recipe }: { name: string; recipe: string }) => `${recipe}/${name}`;
-const define = ({ calls, timing }: ConfiguredSchedule) => JSON.stringify([timing, calls]);
 
 const turnOf = (key: string, due: number) => `${key}/${due}`;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -162,6 +163,7 @@ export function scheduler({
       const run = work.accept({
         calls: c.calls,
         recipe: c.recipe,
+        schedule: c.definition,
         targets,
         trigger: { due: iso(due), kind: 'schedule', name: c.name },
       });
@@ -224,52 +226,73 @@ export function scheduler({
       slot.wait(async () => startGuarded(key, due));
     }
   }
+  /** Decide the times of one schedule up to now. Returns whether its state changed. */
+  function decide(key: string, c: Cursor, next: ConfiguredSchedule | undefined, now: number) {
+    let changed = false;
+    const { through } = c;
+    // After a clock correction, a time can come round again. It is never decided twice.
+    c.through = Math.min(through, now);
+    if (c.waiting !== null && c.waiting > now + aheadBy) {
+      note(c, 'missed', [c.waiting], 'The Hub’s clock was ahead when this time came.');
+      c.waiting = null;
+      changed = true;
+    }
+    const times = undecided(
+      c,
+      passed(c, now).filter((due) => due !== c.waiting),
+    );
+    if (!next || definitionOf(next) !== c.definition) {
+      const waited = c.waiting === null ? [] : [c.waiting];
+      const reason = 'The schedule changed before it started.';
+      note(c, 'skipped', [...waited, ...times], reason);
+      work.revoke(c.recipe, c.name, 'The schedule changed before it finished.');
+      cursors.delete(key);
+      return true;
+    }
+    if (c.waiting !== null || running.has(key)) {
+      note(c, 'skipped', times, 'The previous run of this schedule had not finished.');
+    } else if (times.length) {
+      const latest = times.at(-1)!;
+      if (latest > c.since || latest >= now - aheadBy) {
+        c.waiting = times.pop()!;
+      }
+      note(c, 'missed', times, 'The Hub could not run it in time.');
+    }
+    changed ||= through > now || passed(c, now).length > 0;
+    c.through = now;
+    return changed;
+  }
   function advance(configured: ConfiguredSchedule[], now: number) {
     const wanted = new Map(configured.map((s) => [keyOf(s), s]));
     let changed = false;
     for (const [key, c] of cursors) {
-      const next = wanted.get(key);
-      const { through } = c;
-      // After a clock correction, a time can come round again. It is never decided twice.
-      c.through = Math.min(through, now);
-      if (c.waiting !== null && c.waiting > now + aheadBy) {
-        note(c, 'missed', [c.waiting], 'The Hub’s clock was ahead when this time came.');
-        c.waiting = null;
-        changed = true;
+      const before = structuredClone(c);
+      try {
+        changed = decide(key, c, wanted.get(key), now) || changed;
+      } catch (error) {
+        // Decide these times again at the next check. Other recipes go on.
+        cursors.set(key, before);
+        work.trouble(c.recipe, error);
       }
-      const times = undecided(
-        c,
-        passed(c, now).filter((due) => due !== c.waiting),
-      );
-      if (!next || define(next) !== c.definition) {
-        const waited = c.waiting === null ? [] : [c.waiting];
-        const reason = 'The schedule changed before it started.';
-        note(c, 'skipped', [...waited, ...times], reason);
-        work.revoke(c.recipe, c.name, 'The schedule changed before it finished.');
-        cursors.delete(key);
-        changed = true;
-        continue;
-      }
-      if (c.waiting !== null || running.has(key)) {
-        note(c, 'skipped', times, 'The previous run of this schedule had not finished.');
-      } else if (times.length) {
-        c.waiting = times.pop()!;
-        note(c, 'missed', times, 'The Hub could not run it in time. A later time runs instead.');
-      }
-      changed ||= through > now || passed(c, now).length > 0;
-      c.through = now;
     }
     for (const [key, s] of wanted) {
       if (!cursors.has(key)) {
         const { calls, name, recipe, timing } = s;
-        const definition = define(s);
-        const from = runs.entries(recipe).length;
+        const definition = definitionOf(s);
+        let from: number;
+        try {
+          from = runs.entries(recipe).length;
+        } catch (error) {
+          work.trouble(recipe, error);
+          continue;
+        }
         cursors.set(key, {
           calls,
           definition,
           from,
           name,
           recipe,
+          since: now,
           through: now,
           timing,
           waiting: null,

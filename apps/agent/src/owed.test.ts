@@ -132,7 +132,7 @@ test('cancelled work ends at once unless an action is in flight, whose result st
   const { entries } = await cancelWork(w.state, 'sample', { id: waiting.id });
   expect(entries).toMatchObject([{ id: waiting.id, outcome: 'cancelled' }]);
   await expect(cancelWork(w.state, 'sample', { id: waiting.id })).rejects.toThrow(
-    /Nothing is owed/u,
+    /may still be owed/u,
   );
   await w.connect(true, true);
   expect(w.log()).toEqual([]);

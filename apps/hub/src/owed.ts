@@ -11,6 +11,8 @@ export const work = z.strictObject({
   lost: z.record(text, text),
   /** Requests run in this order on a Node, whatever the clock said when they were made. */
   order: z.number().int(),
+  /** The definition of the schedule that asked for this. It must still stand when a task starts. */
+  schedule: text.nullable(),
   /** The action that was sent and has no recorded result. */
   sent: z.strictObject({ authority, id: z.uuid(), keys: z.array(text), revision: text }).nullable(),
   /** Set when the entry only waits for the result of an action already sent. */
@@ -37,10 +39,11 @@ export const reasons = {
   undefined: 'Restore the missing Node definition.',
   withdrawn: 'Waiting for the result of the action already sent.',
 } as const;
-export const newWork = (order: number): Work => ({
+export const newWork = (order: number, schedule: string | null = null): Work => ({
   losses: 0,
   lost: {},
   order,
+  schedule,
   sent: null,
   withdrawn: null,
 });
@@ -135,7 +138,7 @@ export function markSent(row: { entry: Entry<string>; work: Work }, sent: Sent) 
 
 /** Keep the evidence of an earlier action whose result was lost beside the result of this one. */
 export function noteLoss(owed: Work, step: RunStep) {
-  const action = owed.lost[step.key];
+  const action = Object.hasOwn(owed.lost, step.key) ? owed.lost[step.key] : undefined;
   if (action === undefined) {
     return;
   }

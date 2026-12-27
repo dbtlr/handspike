@@ -1,86 +1,17 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { Attempt } from '@handspike/api/changes.js';
-import {
-  applyPlan,
-  cancelWork,
-  planChanges,
-  readHistory,
-  runTask,
-} from '@handspike/service/operator.js';
+import { applyPlan, cancelWork, planChanges, runTask } from '@handspike/service/operator.js';
 import { mockProcess } from '@loomcli/testing';
 import { handspike } from 'handspike/src/application.js';
 import { expect, test } from 'vite-plus/test';
 
-import { example, setup } from './loopback.fixture.js';
+import { dropped, packages } from './packages.fixture.js';
 
-/** A recipe that installs names into a file, as a package manager would. */
-async function packages(...wanted: string[]) {
-  const w = await setup();
-  const disk = join(w.dir, 'installed.json');
-  const log = join(w.dir, 'actions');
-  const go = join(w.dir, 'go');
-  writeFileSync(disk, '[]');
-  writeFileSync(log, '');
-  writeFileSync(
-    w.source,
-    `${example.replace('label:z.string()', 'items:z.array(z.string())').replace('groups.common.label', "''")}
-import {defineChanges,defineTasks} from '@handspike/api/recipe.js'
-import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs'
-const input=z.strictObject({items:z.array(z.string())}), state=z.string()
-const read=()=>JSON.parse(readFileSync(${JSON.stringify(disk)},'utf8'))
-const write=v=>writeFileSync(${JSON.stringify(disk)},JSON.stringify(v))
-const log=t=>appendFileSync(${JSON.stringify(log)},t+'\\n')
-export const changes=defineChanges({input,state,
- async plan({groups,managed,handBack}){
-  const have=read(), want=new Set(Object.values(groups).flatMap(g=>g.items))
-  return [...new Set([...want,...Object.keys(managed)])].sort().map(key=>{
-   const here=have.includes(key), mine=key in managed
-   const lost=handBack?'hand-back':here?'uninstall':'release'
-   const action=want.has(key)?(handBack||(here&&mine)?null:here?'adopt':'install'):lost
-   return {key,action,before:here,reason:want.has(key)?'selected':'dropped'}})},
- async apply({key,action}){
-  log(action+' '+key)
-  if(action==='install') write([...read(),key])
-  if(action==='uninstall') write(read().filter(k=>k!==key))
-  while(key.startsWith('slow')&&!existsSync(${JSON.stringify(go)})) await Bun.sleep(20)
-  const keep=action==='install'||action==='adopt'
-  return {outcome:'verified',after:keep,state:keep?action:null}}})
-export const tasks=defineTasks({input,state,settings:z.strictObject({}),tasks:{update:{input:z.strictObject({}),
- async plan({managed}){const have=read();return Object.keys(managed).map(key=>have.includes(key)
-  ?{key,action:'upgrade',before:1,reason:'old'}:{key,action:null,held:true,before:null,reason:'Not installed.'})},
- async apply({key}){log('upgrade '+key);return {outcome:'verified',after:2}}}}})`,
-  );
-  const want = (...items: string[]) => {
-    Object.assign(w.config.recipes.sample, { groups: { common: { input: { items } } } });
-    w.save();
-  };
-  want(...wanted);
-  const plan = async (handBack = false) =>
-    (await planChanges(w.state, 'sample', 'node-a', handBack)).entries[0]!;
-  const apply = async (handBack = false) =>
-    applyPlan(w.state, 'sample', (await plan(handBack)).planId!);
-  const attempts = async () =>
-    (await readHistory(w.state, 'sample')).entries.filter((e): e is Attempt => e.kind === 'apply');
-  const ended = async () => {
-    await expect
-      .poll(async () => (await attempts()).every((a) => a.outcome !== 'owed'), { timeout: 5000 })
-      .toBe(true);
-    return attempts();
-  };
-  return {
-    ...w,
-    actions: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
-    apply,
-    attempts,
-    ended,
-    go: () => writeFileSync(go, ''),
-    installed: () => JSON.parse(readFileSync(disk, 'utf8')) as string[],
-    plan,
-    want,
-  };
-}
+const ended = async (w: Awaited<ReturnType<typeof packages>>) => {
+  await w.settledAll();
+  return w.attempts();
+};
 
 test('a removal reaches a Node that was away, after two edits and without reinstalling', async () => {
   const w = await packages('jq', 'zellij');
@@ -99,7 +30,7 @@ test('a removal reaches a Node that was away, after two edits and without reinst
   await w.restart();
   expect(w.actions()).toEqual(['install jq', 'install zellij']);
   await w.connect(true, true);
-  expect((await w.ended()).at(-1)).toMatchObject({
+  expect((await ended(w)).at(-1)).toMatchObject({
     outcome: 'verified',
     planId: preview.planId,
     steps: [
@@ -130,8 +61,8 @@ test('an apply outlives its connection, and the Hub records the result it kept',
   await w.restartHub();
   await request;
   expect(await w.attempts()).toMatchObject([{ outcome: 'owed' }]);
-  w.go();
-  expect(await w.ended()).toMatchObject([
+  w.on('go');
+  expect(await ended(w)).toMatchObject([
     { outcome: 'verified', steps: [{ key: 'a' }, { key: 'slow' }, { key: 'z' }] },
   ]);
   expect(w.actions()).toEqual(['install a', 'install slow', 'install z']);
@@ -146,10 +77,10 @@ test('an apply with a lost result adopts what it did, names it, and finishes the
   await w.disconnect();
   expect((await request).outcome).toBe('owed');
   w.want('a', 'slow', 'z');
-  w.go();
+  w.on('go');
   await w.connect(true, true);
   const note = 'An earlier install was sent and its result was lost.';
-  expect(await w.ended()).toMatchObject([
+  expect(await ended(w)).toMatchObject([
     {
       outcome: 'uncertain',
       steps: [
@@ -172,7 +103,7 @@ test('a second lost result ends an apply without another plan', async () => {
   await w.connect(true, true);
   await expect.poll(w.actions).toEqual(['install slow', 'adopt slow']);
   await w.connect(true, true);
-  expect(await w.ended()).toMatchObject([
+  expect(await ended(w)).toMatchObject([
     { outcome: 'uncertain', reason: 'The result was lost twice.' },
   ]);
   expect(w.actions()).toHaveLength(2);
@@ -189,7 +120,7 @@ test('a later apply never turns an owed handback into an uninstall', async () =>
   w.want('fd', 'jq');
   await w.apply();
   await w.connect(true, true);
-  const [, first, handBack, last] = await w.ended();
+  const [, first, handBack, last] = await ended(w);
   expect(first).toMatchObject({ outcome: 'cancelled', planId: replaced.planId });
   expect(handBack?.steps.filter((s) => s.action)).toMatchObject([{ action: 'hand-back' }]);
   expect(last?.steps.filter((s) => s.action)).toMatchObject([{ action: 'install', key: 'fd' }]);
@@ -211,7 +142,7 @@ test('a reviewed plan that waits for a busy Hub keeps its exact steps and its st
   const second = applyPlan(w.state, 'sample', planId!);
   await expect.poll(async () => (await w.attempts()).length).toBe(1);
   w.want('jq', 'unseen');
-  w.go();
+  w.on('go');
   expect((await first).outcome).toBe('verified');
   expect((await second).outcome).toBe('stale');
   expect(w.actions()).toEqual(['install slow']);
@@ -231,7 +162,110 @@ test('the CLI lists and cancels owed work with the structured results', async ()
     entries: [{ outcome: 'cancelled', planId }],
     recipe: 'sample',
   });
-  await expect(cancelWork(w.state, 'sample', { id: planId })).rejects.toThrow(/Nothing is owed/u);
+  await expect(cancelWork(w.state, 'sample', { id: planId })).rejects.toThrow(/may still be owed/u);
   await w.connect(true, true);
   expect(w.actions()).toEqual([]);
+});
+
+test('a refused handback stops the later apply that would remove what it keeps', async () => {
+  const w = await dropped();
+  await w.apply(true); // "Keep zellij": the handback is owed.
+  w.want('jq', 'fd');
+  await w.apply(); // A later normal apply, for fd, is owed behind it.
+  w.on('block-once'); // The first plan on return answers { blocked }, the next one works.
+  await w.connect(true, true);
+  await w.settledAll();
+  expect(w.installed()).toContain('zellij');
+});
+test('a handback whose result is lost twice stops the later apply too', async () => {
+  const w = await dropped();
+  await w.apply(true);
+  w.want('jq', 'fd');
+  await w.apply();
+  w.on('hold-hand-back');
+  const releases = () => w.actions().filter((a) => a.startsWith('hand-back')).length;
+  await w.connect(true, true);
+  await expect.poll(releases).toBe(1);
+  await w.connect(true, true); // The Agent restarts, twice.
+  await expect.poll(releases).toBe(2);
+  await w.connect(true, true);
+  await w.settledAll();
+  expect(w.installed()).toContain('zellij');
+});
+
+test('a handback replaces an older apply at once, although the Node is already at work', async () => {
+  const w = await dropped();
+  await w.update(); // Older owed work of the same Node. It can take half an hour.
+  await w.apply(); // The removal is owed.
+  const handBack = await w.plan(true);
+  w.on('hold-upgrade');
+  await w.connect(true, true);
+  await expect.poll(() => w.actions().at(-1)).toBe('upgrade jq');
+  const keep = applyPlan(w.state, 'sample', handBack.planId!);
+  await expect.poll(async () => (await w.attempts()).length).toBe(3);
+  await Bun.sleep(1000);
+  w.off('hold-upgrade');
+  await keep;
+  expect(w.installed()).toContain('zellij');
+});
+
+test('a package selected again while the Node plans is not uninstalled', async () => {
+  const w = await dropped();
+  await w.apply();
+  w.on('hold-plan');
+  await w.connect(true, true);
+  await expect.poll(() => w.has('planning')).toBe(true);
+  w.want('jq', 'zellij'); // Saved before anything was sent to change the Node.
+  w.off('hold-plan');
+  await w.settledAll();
+  expect(w.installed()).toContain('zellij');
+});
+
+test('input that the recipe rejects keeps the work owed until it is repaired', async () => {
+  const w = await dropped();
+  await w.apply();
+  await w.update();
+  Object.assign(w.config.recipes.sample, { groups: { common: { input: { items: 'jq' } } } });
+  w.save(); // "items" is a string instead of a list.
+  await w.connect(true, true);
+  await Bun.sleep(500);
+  w.want('jq');
+  await w.sweep();
+  expect(w.installed()).toEqual(['jq']);
+});
+
+test('a reviewed plan keeps its exact steps while an earlier entry holds up its recipe', async () => {
+  const w = await packages('jq', 'zellij');
+  await w.connect(true, true);
+  await w.apply();
+  w.want('fd', 'jq', 'zellij');
+  const reviewed = await w.plan();
+  writeFileSync(w.source, 'export default (');
+  await w.update();
+  expect(await applyPlan(w.state, 'sample', reviewed.planId!)).toMatchObject({ outcome: 'owed' });
+  writeFileSync(w.source, w.text);
+  w.want('fd', 'jq');
+  await w.sweep();
+  expect((await w.attempts()).at(-1)?.outcome).toBe('stale');
+});
+
+test('a plan collects a pending result but starts no owed work', async () => {
+  const w = await packages('jq');
+  await w.connect(true, true);
+  await w.apply();
+  await w.update();
+  w.on('hold-upgrade');
+  const mine = expect(w.update()).rejects.toThrow();
+  await expect.poll(() => w.actions().filter((a) => a === 'upgrade jq').length).toBe(2);
+  const later = Promise.allSettled([w.update()]);
+  await expect.poll(async () => (await w.runs()).length).toBe(3);
+  const path = join(w.state, 'runs-sample.jsonl');
+  chmodSync(path, 0o400);
+  w.off('hold-upgrade');
+  await mine;
+  await later;
+  chmodSync(path, 0o600);
+  await w.plan();
+  expect((await w.runs()).map((r) => r.outcome)).toEqual(['verified', 'verified', 'owed']);
+  expect(w.actions().filter((a) => a === 'upgrade jq')).toHaveLength(2);
 });

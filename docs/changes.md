@@ -26,7 +26,7 @@ The Hub cannot run a recipe, so it cannot list the steps of a disconnected Node.
 
 Applying that ID, or a reviewed ID whose Node has since disconnected, saves an attempt that is [owed](owed.md). When the Node returns, the Hub plans there with the current workspace and carries out that plan, including removals that were not in an earlier preview. With `--hand-back` it only releases items. An ID without steps stands for the workspace, so later edits do not invalidate it. If the Node is back before the apply, it does the same at once. A reviewed ID that waits for a busy Hub keeps its exact steps and its `stale` check for as long as the Node stays connected. A Hub restart ends every connection, so after one the Node counts as having been away. The attempt records the steps of the plan it carried out.
 
-The Hub plans and applies in two exchanges, and saves the steps between them. If the Node changed in that moment, the Hub plans once more. A second change ends the attempt [early](owed.md#when-work-ends-early), as `stale` if no step was sent before.
+The Hub plans and applies in two exchanges, and saves the steps between them. If the workspace changed while the Node planned, the Hub sends nothing and plans again with the current one. If the Node changed between the two exchanges, the Hub plans once more. A second change ends the attempt [early](owed.md#when-work-ends-early), as `stale` if no step was sent before.
 
 ## Recipe interface
 

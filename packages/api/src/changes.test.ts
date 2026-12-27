@@ -40,8 +40,9 @@ test('preview validates groups and prior records and never invokes an action', a
     kind: 'blocked',
     reason: 'Cannot release',
   });
-  await expect(run({ tools: 'invalid' }, request)).rejects.toThrow();
-  await expect(run(groups, { ...request, managed: { old: 1 } })).rejects.toThrow();
+  const invalid = { kind: 'invalid' };
+  expect(await run({ tools: 'invalid' }, request)).toMatchObject(invalid);
+  expect(await run(groups, { ...request, managed: { old: 1 } })).toMatchObject(invalid);
   expect(calls).toEqual([]);
 });
 test('any change to the ordered plan, including an explanation or a kept item, prevents all work', async () => {

@@ -28,9 +28,15 @@ const result = z.discriminatedUnion('outcome', [
   z.strictObject({ key: text, outcome: z.enum(['failed', 'uncertain']), reason: publicReason }),
 ]);
 export type StepResult = z.infer<typeof result>;
+/** The recipe rejects what the workspace configures. Nothing ran. */
+export const invalidWorkspace = z.strictObject({
+  kind: z.literal('invalid'),
+  reason: publicReason,
+});
 export const changeReply = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('planned'), steps }),
   z.strictObject({ kind: z.literal('blocked'), reason: publicReason }),
+  invalidWorkspace,
   z.strictObject({ kind: z.literal('stale') }),
   z.strictObject({ kind: z.literal('applied'), results: z.array(result) }),
 ]);

@@ -77,17 +77,17 @@ test('a planner runs only with the Agent’s own permission, except for a previe
   expect(calls).toEqual(['plan true spare']);
 });
 
-test('unknown tasks and invalid inputs are blocked without quoting them', async () => {
-  for (const change of [
-    { name: 'toString' },
-    { input: { secret: 'x' } },
-    { settings: { secret: 'x' } },
-    { otherGroups: { spare: { secret: 'x' } } },
-    { managed: { a: { secret: 'x' } } },
-  ]) {
+test('a bad request is blocked and a bad workspace is invalid, without quoting either', async () => {
+  for (const [kind, change] of [
+    ['blocked', { name: 'toString' }],
+    ['blocked', { input: { secret: 'x' } }],
+    ['invalid', { settings: { secret: 'x' } }],
+    ['invalid', { otherGroups: { spare: { secret: 'x' } } }],
+    ['invalid', { managed: { a: { secret: 'x' } } }],
+  ] as const) {
     // eslint-disable-next-line no-await-in-loop
     const reply = await run(groups, { ...request, ...change });
-    expect(reply.kind).toBe('blocked');
+    expect(reply.kind).toBe(kind);
     expect(JSON.stringify(reply)).not.toContain('secret');
   }
   expect(await run(groups, { ...request, input: { name: 'none' } })).toEqual({

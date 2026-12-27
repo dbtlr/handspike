@@ -73,7 +73,7 @@ async function operatorRequest(
     }
     if (response.status === 422 && route.startsWith('/cancel/')) {
       throw new ConnectionError(
-        'Nothing is owed under that ID. Read history --owed for the ID, recipe and Node.',
+        'Could not cancel, so the work may still be owed. Read history --owed for the ID, recipe and Node, and check Hub storage.',
       );
     }
     if (response.status === 422 && route.startsWith('/run/')) {

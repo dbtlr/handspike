@@ -7,6 +7,7 @@ import type { InventoryCommand } from '@handspike/api/inventory.js';
 
 import type { connections } from './connections.js';
 import { resolveFleet } from './fleet.js';
+import { ownerOf } from './journal.js';
 import type { Journal } from './journal.js';
 import {
   close,
@@ -33,7 +34,7 @@ export const owners = ({ journals }: HubContext, recipe: string) =>
   new Set(Object.keys(journals.read(recipe).owners));
 
 function baseline({ journals }: HubContext, recipe: string, target: Target) {
-  const items = journals.read(recipe).owners[target.node]?.items ?? {};
+  const items = ownerOf(journals.read(recipe), target.node)?.items ?? {};
   const revision = createHash('sha256')
     .update(JSON.stringify([target.revision, items, target.otherGroups, target.withdrawal]))
     .digest('hex');
@@ -90,7 +91,9 @@ async function preview(
   }
   if (typeof reply === 'string' || !('kind' in reply) || reply.kind !== 'planned') {
     const reason =
-      typeof reply === 'object' && 'kind' in reply && reply.kind === 'blocked'
+      typeof reply === 'object' &&
+      'kind' in reply &&
+      (reply.kind === 'blocked' || reply.kind === 'invalid')
         ? reply.reason
         : 'Cannot plan. Check the Agent account, recipe and inputs.';
     return { ...entry, reason };
@@ -160,22 +163,48 @@ export const readAttempt = ({ journals }: HubContext, recipe: string, id: string
 
 /** Edit an owed attempt and save it with the management records. */
 function change(
-  { journals }: HubContext,
+  context: HubContext,
   { key, recipe }: Place,
   edit: (row: Row, draft: Journal) => void,
 ) {
+  const { journals } = context;
   if (!findRow(journals.read(recipe), key)) {
     return;
   }
   journals.update(recipe, (draft) => {
     const row = findRow(draft, key)!;
     edit(row, draft);
-    if (row.entry.outcome !== 'owed') {
-      // Its work ends with it.
-      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-      delete draft.work[key];
+    const { entry, work } = row;
+    const kept = ['owed', 'verified', 'unchanged', 'cancelled'].includes(entry.outcome);
+    if (findPlan(draft, key)?.handBack && !kept && !work.withdrawn) {
+      // A later apply would now remove what the operator asked to keep.
+      withdrawApplies(draft, entry, iso(context), {
+        reason: 'An earlier handback did not finish. Hand back again before you apply.',
+        when: (other) => other.work.order > work.order && !other.handBack,
+      });
     }
+    dropEnded(draft);
   });
+}
+/** The work of an attempt ends with it. */
+function dropEnded(draft: Journal) {
+  draft.work = Object.fromEntries(
+    Object.entries(draft.work).filter(([id]) => findAttempt(draft, id)?.outcome === 'owed'),
+  );
+}
+function withdrawApplies(
+  draft: Journal,
+  { node }: Attempt,
+  at: string,
+  { reason, when }: { reason: string; when: (other: Row & { handBack: boolean }) => boolean },
+) {
+  for (const id of Object.keys(draft.work)) {
+    const row = findRow(draft, id);
+    const handBack = findPlan(draft, id)?.handBack === true;
+    if (row?.entry.node === node && !row.work.withdrawn && when({ ...row, handBack })) {
+      withdraw(row, at, 'cancelled', { cancelled: 'cancelled', reason });
+    }
+  }
 }
 
 export function withdrawApply(context: HubContext, place: Place, reason: string) {
@@ -184,7 +213,10 @@ export function withdrawApply(context: HubContext, place: Place, reason: string)
   );
 }
 
-/** Spend a plan ID and save its attempt as owed. Nothing is sent yet. */
+/**
+ * Spend a plan ID and save its attempt as owed. It replaces the older applies of that Node, except
+ * a handback that it does not repeat. Nothing is sent yet.
+ */
 export function acceptApply(context: HubContext, order: number, { key, recipe }: Place) {
   const { journals } = context;
   return journals.update(recipe, (draft) => {
@@ -193,8 +225,9 @@ export function acceptApply(context: HubContext, order: number, { key, recipe }:
       throw new Error('Unknown, spent or superseded plan');
     }
     const { node, steps } = entry;
-    draft.entries.push({
-      at: iso(context),
+    const at = iso(context);
+    const added: Attempt = {
+      at,
       finishedAt: null,
       kind: 'apply',
       node,
@@ -202,34 +235,23 @@ export function acceptApply(context: HubContext, order: number, { key, recipe }:
       planId: key,
       reason: reasons.queued,
       steps: steps.map((step) => ({ ...step, outcome: 'unattempted' })),
+    };
+    withdrawApplies(draft, added, at, {
+      reason: 'A newer apply replaced it.',
+      when: (older) => entry.handBack || !older.handBack,
     });
+    draft.entries.push(added);
     draft.work[key] = newWork(order);
+    dropEnded(draft);
     return { node, reviewed: steps.length > 0 };
   });
-}
-
-/** A newer apply replaces an older one, but never a handback that it does not repeat. */
-export function replacedApplies({ journals }: HubContext, recipe: string) {
-  const journal = journals.read(recipe);
-  const owed = Object.keys(journal.work).flatMap((key) => {
-    const row = findRow(journal, key);
-    return row ? [{ handBack: findPlan(journal, key)?.handBack === true, key, ...row }] : [];
-  });
-  return owed.filter((old) =>
-    owed.some(
-      (next) =>
-        next.entry.node === old.entry.node &&
-        next.work.order > old.work.order &&
-        (next.handBack || !old.handBack),
-    ),
-  );
 }
 
 // Only a verified prefix can advance state. Never accept a result for an unreviewed key.
 function commitResults({ entry, work }: Row, draft: Journal, results: StepResult[], at: string) {
   const { authority, keys } = work.sent!;
   const steps = keys.map((key) => entry.steps.find((s) => s.key === key)!);
-  const items = new Map(Object.entries(draft.owners[entry.node]?.items ?? {}));
+  const items = new Map(Object.entries(ownerOf(draft, entry.node)?.items ?? {}));
   let stopped = false;
   for (const [index, result] of results.entries()) {
     const step = steps[index];
@@ -273,15 +295,19 @@ function finish(row: Row, at: string) {
   close(row, at, outcome, withdrawn ?? undefined);
 }
 
-/** Record the answer about an apply that was sent. `stale` means that nothing ran. */
-function settle(context: HubContext, place: Place, answer: Answer): 'settled' | 'stale' {
+/** Record the answer about an apply that was sent. After `stale` and `invalid` nothing ran. */
+function settle(
+  context: HubContext,
+  place: Place,
+  answer: Answer,
+): 'settled' | 'stale' | 'invalid' {
   const at = iso(context);
   if (answer === 'unknown') {
     change(context, place, (row) => lose(row, at, { whole: true }));
     return 'settled';
   }
   const kind = typeof answer === 'object' && 'kind' in answer ? answer.kind : undefined;
-  if (kind === 'stale' || kind === 'blocked') {
+  if (kind === 'stale' || kind === 'blocked' || kind === 'invalid') {
     const reason =
       typeof answer === 'object' && 'kind' in answer && answer.kind === 'blocked'
         ? answer.reason
@@ -300,7 +326,7 @@ function settle(context: HubContext, place: Place, answer: Answer): 'settled' | 
         close(row, at, sumUp(row.entry.steps, 'refused'), reason);
       }
     });
-    return kind === 'stale' ? 'stale' : 'settled';
+    return kind === 'blocked' ? 'settled' : kind;
   }
   try {
     if (typeof answer !== 'object' || !('kind' in answer) || answer.kind !== 'applied') {
@@ -365,50 +391,65 @@ export async function advanceApply(
     }
     return 'blocked';
   };
-  const fleet = await resolveFleet(context.workspace, recipe, owners(context, recipe)).catch(
-    () => null,
-  );
-  const row = find();
-  if (!row) {
-    return 'ended';
+  /** Resolve the workspace as it stands now, and check that the Node may still be changed. */
+  async function prepare() {
+    const known = owners(context, recipe);
+    const fleet = await resolveFleet(context.workspace, recipe, known).catch(() => null);
+    const row = find();
+    if (!row) {
+      return 'ended';
+    }
+    const { node } = row.entry;
+    const links = context.links();
+    const connection = links.connection(node);
+    if (!connection) {
+      return 'away';
+    }
+    const { handBack, revision, steps, withdrawal } = findPlan(journals.read(recipe), key)!;
+    const target = fleet?.targets.find((t) => t.node === node);
+    const exact = reviewedOn === connection;
+    if (exact && (!target || target.withdrawal !== withdrawal)) {
+      return end('stale', 'Workspace or target changed. Plan again.');
+    }
+    if (!fleet) {
+      return blocked(reasons.broken);
+    }
+    if (!fleet.nodes.has(node)) {
+      return blocked(reasons.undefined);
+    }
+    if (!target) {
+      return end('unchanged', 'The recipe no longer targets this Node and manages nothing there.');
+    }
+    const command = commandFor(context, recipe, fleet.code, target);
+    const changed = accountChanged(context, recipe, target);
+    if (exact && (changed || command(handBack).revision !== revision)) {
+      return end('stale', 'Recipe, inputs or managed state changed. Plan again.');
+    }
+    if (changed) {
+      return end('refused', 'Restore the verified account and platform first.');
+    }
+    if (!links.canApply(node, target.authority)) {
+      return end('refused', 'Check the Agent account and --allow-apply.');
+    }
+    return {
+      build: (reviewed?: Step[]) => command(handBack, reviewed),
+      node,
+      revision: command(handBack).revision,
+      steps: exact ? steps : null,
+    };
   }
-  const { node } = row.entry;
-  const { handBack, revision, steps: reviewed, withdrawal } = findPlan(journals.read(recipe), key)!;
-  const links = context.links();
-  const connection = links.connection(node);
-  if (!connection) {
-    return 'away';
-  }
-  const target = fleet?.targets.find((t) => t.node === node);
-  const exact = reviewedOn === connection;
-  if (exact && (!target || target.withdrawal !== withdrawal)) {
-    return end('stale', 'Workspace or target changed. Plan again.');
-  }
-  if (!fleet) {
-    return blocked(reasons.broken);
-  }
-  if (!fleet.nodes.has(node)) {
-    return blocked(reasons.undefined);
-  }
-  if (!target) {
-    return end('unchanged', 'The recipe no longer targets this Node and manages nothing there.');
-  }
-  const command = commandFor(context, recipe, fleet.code, target);
-  const changed = accountChanged(context, recipe, target);
-  if (exact && (changed || command(handBack).revision !== revision)) {
-    return end('stale', 'Recipe, inputs or managed state changed. Plan again.');
-  }
-  if (changed) {
-    return end('refused', 'Restore the verified account and platform first.');
-  }
-  if (!links.canApply(node, target.authority)) {
-    return end('refused', 'Check the Agent account and --allow-apply.');
-  }
-  for (let retried = false; ; retried = true) {
-    let steps = reviewed;
-    if (!exact) {
+
+  let ready = await prepare();
+  let stale = false;
+  for (;;) {
+    if (typeof ready === 'string') {
+      return ready;
+    }
+    const { build, node, revision } = ready;
+    let { steps } = ready;
+    if (!steps) {
       // eslint-disable-next-line no-await-in-loop
-      const answer = await links.read(node, command(handBack));
+      const answer = await context.links().read(node, build());
       if (!find()) {
         return 'ended';
       }
@@ -416,39 +457,58 @@ export async function advanceApply(
         return 'away';
       }
       if (typeof answer === 'string' || !('kind' in answer) || answer.kind !== 'planned') {
-        return typeof answer === 'object' && 'kind' in answer && answer.kind === 'blocked'
-          ? end('refused', answer.reason)
+        const kind = typeof answer === 'object' && 'kind' in answer ? answer : undefined;
+        if (kind?.kind === 'invalid') {
+          return blocked(kind.reason);
+        }
+        return kind?.kind === 'blocked'
+          ? end('refused', kind.reason)
           : end('failed', 'Cannot plan. Check the Agent account, recipe and inputs.');
       }
       ({ steps } = answer);
+      // Planning can take a minute. Nothing may act for a workspace that changed meanwhile.
+      // eslint-disable-next-line no-await-in-loop
+      const now = await prepare();
+      if (typeof now === 'string' || now.revision !== revision) {
+        ready = now;
+        continue;
+      }
     }
-    const send = command(handBack, steps);
-    const keys = steps.filter((s) => s.action !== null).map((s) => s.key);
+    const send = build(steps);
+    const planned = steps;
+    const keys = planned.filter((s) => s.action !== null).map((s) => s.key);
     change(context, place, (draft) => {
       const { authority, id } = send;
-      replan(draft, steps, { whole: true });
+      replan(draft, planned, { whole: true });
       draft.entry.reason = reasons.active;
       if (!keys.length) {
         close(draft, iso(context), outcomeOf(draft.entry.steps));
       } else if (tooLarge(send)) {
         close(draft, iso(context), sumUp(draft.entry.steps, 'failed'), oversized);
       } else {
-        markSent(draft, { authority, id, keys, revision: send.revision });
+        markSent(draft, { authority, id, keys, revision });
       }
     });
     if (!find()) {
       return 'ended';
     }
     // eslint-disable-next-line no-await-in-loop
-    const answer = await links.read(node, send);
+    const answer = await context.links().read(node, send);
     if (answer === 'interrupted') {
       return 'away';
     }
-    if (settle(context, place, answer) === 'settled') {
+    const result = settle(context, place, answer);
+    if (result === 'settled' || !find()) {
       return 'ended';
     }
-    if (exact || retried) {
+    if (result === 'invalid') {
+      return blocked(reasons.broken);
+    }
+    if (ready.steps || stale) {
       return end('stale', 'Observed state changed. Plan again.');
     }
+    stale = true;
+    // eslint-disable-next-line no-await-in-loop
+    ready = await prepare();
   }
 }

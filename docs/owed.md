@@ -26,7 +26,7 @@ Owed work follows the workspace as it stands when it runs, never a saved copy:
 
 - An apply plans again on the Node and carries out that plan. A package dropped twice, or added and dropped, while the Node was away ends as `fleet.json` now says. Every other edit made since then applies too, including a removal. A reviewed plan that only waits for a busy Hub is different: while its Node stays connected it [keeps its exact steps](changes.md#nodes-that-are-away).
 - A task plans again with the current groups, settings and managed items. An update of a package that is no longer installed or managed is held, never reinstalled.
-- If the workspace is invalid, the recipe does not build or the Node’s definition is missing, the work stays owed until that is repaired. Nothing is removed because configuration is missing.
+- If the workspace is invalid, the recipe does not build, the recipe’s schema rejects a group input, the settings or a managed record, or the Node’s definition is missing, the work stays owed until that is repaired. Nothing is removed because configuration is missing.
 - If the recipe no longer targets the Node, the entry ends. An apply ends only if the recipe also manages nothing there, because it still has items to remove otherwise.
 
 ### When work ends early
@@ -59,9 +59,9 @@ An action ends with its Agent, whether the Agent is stopped or killed. A new pla
 
 ## Withdraw owed work
 
-Three things withdraw an entry that has not ended: an operator cancels it, a newer request replaces it, or its schedule loses its authority. The Hub sends nothing more for a withdrawn entry. What happens to it depends on what was sent before:
+Four things withdraw an entry that has not ended: an operator cancels it, a newer request replaces it, a handback before it did not finish, or its schedule loses its authority. The Hub sends nothing more for a withdrawn entry. What happens to it depends on what was sent before:
 
-- If no action was sent, it ends at once. A cancelled or replaced request ends as `cancelled`, a schedule’s older time as `missed`, and a schedule that changed as `skipped`.
+- If no action was sent, it ends at once. A cancelled or replaced request, or one behind an unfinished handback, ends as `cancelled`, a schedule’s older time as `missed`, and a schedule that changed as `skipped`.
 - If every action sent has a result, it ends at once as `cancelled` and keeps those results.
 - If an action has no result yet, the entry stays `owed`, with a reason that says it was withdrawn. The Hub collects that result from the Node and the entry ends as `cancelled`. If the result is lost, the step and the entry end as `uncertain`. The Hub does not plan again.
 
@@ -75,7 +75,7 @@ An apply that was already sent finishes all its steps, because they are sent tog
 
 ### Replace
 
-A newer apply replaces an older owed apply of the same recipe on the same Node. A normal apply never replaces a handback, so what you asked to keep is released first and then left alone. A new plan alone replaces nothing that was already applied.
+A newer apply replaces an older owed apply of the same recipe on the same Node. A normal apply never replaces a handback, so what you asked to keep is released first and then left alone. If a handback ends without releasing everything it should, the normal applies of that recipe already owed behind it on that Node are withdrawn, because they would remove those items. Cancelling a handback withdraws nothing else. A new plan alone replaces nothing that was already applied.
 
 A newer time of a schedule replaces what an older time of it still owes to that Node. A Node that was away for a week therefore runs each schedule once.
 
