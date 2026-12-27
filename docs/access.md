@@ -37,10 +37,10 @@ Run both on the Hub machine. They open an SSH connection from the CLI, so they w
 - `devices` maps a device name, a lowercase DNS label, to one public key: its type and base64 data, with an optional comment that is ignored. Reject options, certificates, private keys, malformed data and two names for one key.
 - `address` is a host name, an address or a host alias from the operator's SSH configuration. Set a port or a jump host there.
 - `connectAs` is the starting login, which the operator can already use. It needs no entry in `accounts`. If it was never listed there, its keys are never changed. Dropping it after it was listed withdraws its devices, as for any other account.
-- `default` is the account an interactive login uses when none is named. It must appear in `accounts`. `handspike ssh` logs in to it. The access commands show it and do not act on it.
+- `default` is the account a login uses when none is named. It must appear in `accounts`. `handspike ssh` logs in to it. The access commands show it and do not act on it.
 - `accounts` maps each login account to its approved devices. An empty list approves none. `handspike ssh` opens only these accounts.
 
-`account` keeps its meaning, the account that runs recipes. It has no effect on logins. `devices` and `ssh` are optional and have no effect on recipes, inventory or their revisions. The access commands reject an unknown device, an unknown field inside either part and `root`. Each side ignores the content of the other's part: a mistake in `devices` or `ssh` fails only the access commands, and a mistake in `recipes` never stops them.
+`account` keeps its meaning, the account that runs recipes. It has no effect on logins. `devices` and `ssh` are optional and have no effect on recipes, inventory or their revisions. The access commands reject an unknown device, an unknown field inside either part and `root`. Each side ignores the content of the other's part: a mistake in `devices` fails only the access commands, a mistake in a Node's `ssh` part also stops sessions on that Node, and a mistake in `recipes` stops neither.
 
 ## Reach the machine
 
@@ -164,20 +164,21 @@ handspike ssh node-b --state ./hub --fleet ./fleet
 handspike ssh node-b --user ops --state ./hub --fleet ./fleet -- systemctl status caddy
 ```
 
-Open an interactive session on a Node, or run one command there. Run it on the Hub machine. It uses this machine's own `ssh`, keys and configuration, and works while the Hub service or the Node's Agent is stopped and on a machine that was never paired. Anyone who can use those keys can also run `ssh` directly, so the rules here prevent mistakes and are not a security boundary.
+Open an interactive session on a Node, or run one command there. Run it on the Hub machine. `--state` names an existing private Hub directory, as for the access commands, and anything else is refused before any connection. The command uses this machine's own `ssh`, OpenSSH 8.7 or later, with its keys and configuration. It works while the Hub service or the Node's Agent is stopped and on a machine that was never paired. Anyone who can use those keys can also run `ssh` directly, so the rules here prevent mistakes and are not a security boundary.
 
 The login is the Node's `default`, or the account that `--user` names. That account must be in `accounts`, whatever devices are listed for it. `connectAs` alone does not admit an account: list it in `accounts` to open sessions as it. A refusal names the accounts that are allowed. Only the Node's own `ssh` part is read, so a mistake in `recipes`, in `devices` or in another Node does not stop a session.
 
-Host keys follow the same rule as [the access commands](#reach-the-machine): `known_hosts` must already trust the key, and nothing offers to accept one. Every session is a new connection. Agent, X11 and port forwarding are off, and a `RemoteCommand` or `LocalCommand` in the SSH configuration does not run. SSH may ask for a password or passphrase on the terminal. Handspike never reads it.
+Host keys follow the same rule as [the access commands](#reach-the-machine): `known_hosts` must already trust the key, and nothing offers to accept one. Every session is a new connection. Agent, X11 and port forwarding are off. No setting in the SSH configuration can replace, skip or detach the shell or command, add a local one, or cut off its input. SSH may ask for a password or passphrase on the terminal. Handspike never reads it.
 
-Everything after `--` is the command. As with `ssh`, its words are joined with spaces and the account's shell on the Node reads the result, so quote a command that needs its spacing or special characters kept. Input, output and errors pass through unchanged. An interactive session has a terminal when this command has one. A command never has one, so a program that needs a terminal, such as `sudo` asking for a password, belongs in a session. Nothing is run a second time.
+Everything after `--` is the command. As with `ssh`, its words are joined with spaces and the account's shell on the Node reads the result, so quote a command that needs its spacing or special characters kept. An empty command, such as `-- ''`, is refused, because SSH would open a login shell instead. Input, output and errors pass through as they do with `ssh`, whose escape characters work in an interactive session. An interactive session has a terminal when this command has one. A command never has one, so a program that needs a terminal, such as `sudo` asking for a password, belongs in a session. Nothing is run a second time.
 
 | Exit status | Meaning |
 | --- | --- |
 | The remote status | The command, or the shell of a session, ended with it. |
-| 255, with a message from Handspike | SSH did not log in, so nothing ran. The message says what to check. |
-| 255, without one | The login worked. The remote status was 255, or a signal or a lost connection ended it. SSH does not tell these apart, so what ran may have finished or not. |
-| 1 or 2, with a message from Handspike | The request was refused before any connection, for example for an unknown Node or account. |
+| 255, with a message that SSH did not log in | Nothing ran. The message says what to check. |
+| 255, otherwise | The login worked. If the connection was lost, a message gives SSH's reason. Without one, the remote status was 255 or a signal ended it, and SSH does not tell those two apart. What ran may have finished or not. |
+| 129, 130, 131 or 143, after a signal here | `handspike` was interrupted, for example by Ctrl-C during a command. A command that had started may still be running on the Node. |
+| 1 or 2, with a message that the request was refused | Nothing was sent, for example for an unknown Node or account. |
 
 Each session that logged in adds one line of JSON to `sessions.jsonl` in the Hub directory, a private file, when it ends:
 
@@ -192,7 +193,7 @@ type Session = {
 }
 ```
 
-Times are UTC, and `startedAt` is when SSH was started. The line never holds the command, its output or a key, and does not say who opened the session. If it cannot be written, a warning says so and the exit status stays the remote one. A session whose `handspike` process is killed leaves no line, and one opened with plain `ssh` never does. Nothing trims the file.
+Times are UTC, and `startedAt` is when SSH was started. `exitStatus` is the status that `handspike` exits with. The line never holds the command, its output or a key, and does not say who opened the session. If it cannot be written, a warning says so. The warning changes neither the exit status nor what it means. A session whose `handspike` process is killed leaves no line, and one opened with plain `ssh` never does. Nothing trims the file.
 
 ## Limits
 
