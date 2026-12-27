@@ -54,6 +54,8 @@ async function cycle(stateDir: string): Promise<string[]> {
     await Promise.all(
       rig.machines.map((machine) => refusedWithoutRecordedKeys(machine, emptyKnownHosts)),
     );
+    // Another checkout, which never started a rig, cannot remove this one.
+    await expect(down({ stateDir: `${stateDir}-other` })).rejects.toThrow(/Another exists/);
     expect(await status({ stateDir })).toEqual(rig);
     return rig.machines.flatMap((machine) => machine.hostKeys);
   } finally {

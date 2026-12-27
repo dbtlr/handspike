@@ -6,11 +6,11 @@ import type { Machine } from './state.ts';
 
 const machine: Machine = {
   address: '192.0.2.10',
-  askpassFile: '/state/handspike-rig-linux.askpass',
+  askpassFile: '/state/handspike-rig-linux-1a2b3c4d.askpass',
   hostKeys: ['ssh-ed25519 AAAA1'],
   kind: 'linux',
-  name: 'handspike-rig-linux',
-  passwordFile: '/state/handspike-rig-linux.password',
+  name: 'handspike-rig-linux-1a2b3c4d',
+  passwordFile: '/state/handspike-rig-linux-1a2b3c4d.password',
   port: 22,
   user: 'user',
 };

@@ -20,7 +20,7 @@ function machine(overrides: Partial<Machine> = {}): Machine {
     askpassFile: '/state/m.askpass',
     hostKeys: ['ssh-ed25519 AAAA1', 'ssh-rsa AAAA2'],
     kind: 'linux',
-    name: 'handspike-rig-linux',
+    name: 'handspike-rig-linux-1a2b3c4d',
     passwordFile: '/state/m.password',
     port: 22,
     user: 'user',
@@ -29,32 +29,36 @@ function machine(overrides: Partial<Machine> = {}): Machine {
 }
 
 test('the askpass script prints the password, and only its owner can read either file', async () => {
-  writeCredential(stateDir, 'handspike-rig-linux', 'pa$$ word');
-  const askpass = join(stateDir, 'handspike-rig-linux.askpass');
+  writeCredential(stateDir, 'handspike-rig-linux-1a2b3c4d', 'pa$$ word');
+  const askpass = join(stateDir, 'handspike-rig-linux-1a2b3c4d.askpass');
 
   const proc = Bun.spawn({ cmd: [askpass], stdout: 'pipe' });
   expect(await new Response(proc.stdout).text()).toBe('pa$$ word\n');
   expect(statSync(askpass).mode & 0o777).toBe(0o700);
-  expect(statSync(join(stateDir, 'handspike-rig-linux.password')).mode & 0o777).toBe(0o600);
+  expect(statSync(join(stateDir, 'handspike-rig-linux-1a2b3c4d.password')).mode & 0o777).toBe(
+    0o600,
+  );
 });
 
 test('the askpass script stays executable under a umask that strips the owner execute bit', () => {
   const previous = process.umask(0o177);
   try {
-    writeCredential(stateDir, 'handspike-rig-linux', 'pw');
+    writeCredential(stateDir, 'handspike-rig-linux-1a2b3c4d', 'pw');
   } finally {
     process.umask(previous);
   }
 
-  expect(statSync(join(stateDir, 'handspike-rig-linux.askpass')).mode & 0o777).toBe(0o700);
-  expect(statSync(join(stateDir, 'handspike-rig-linux.password')).mode & 0o777).toBe(0o600);
+  expect(statSync(join(stateDir, 'handspike-rig-linux-1a2b3c4d.askpass')).mode & 0o777).toBe(0o700);
+  expect(statSync(join(stateDir, 'handspike-rig-linux-1a2b3c4d.password')).mode & 0o777).toBe(
+    0o600,
+  );
 });
 
 test('writing a credential over a world-readable file makes it owner-only', () => {
-  const passwordFile = join(stateDir, 'handspike-rig-linux.password');
+  const passwordFile = join(stateDir, 'handspike-rig-linux-1a2b3c4d.password');
   writeFileSync(passwordFile, 'old\n', { mode: 0o644 });
 
-  writeCredential(stateDir, 'handspike-rig-linux', 'new');
+  writeCredential(stateDir, 'handspike-rig-linux-1a2b3c4d', 'new');
   expect(statSync(passwordFile).mode & 0o777).toBe(0o600);
 });
 

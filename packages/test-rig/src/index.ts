@@ -1,11 +1,11 @@
 import { systemHost } from './host.ts';
 import { down as rigDown, status as rigStatus, up as rigUp } from './rig.ts';
-import type { RigDeps, RigOptions, UpOptions } from './rig.ts';
+import type { DownOptions, RigDeps, RigOptions, UpOptions } from './rig.ts';
 import type { Rig } from './state.ts';
 
 export type { MachineKind } from './machines.ts';
 export type { Rig, Machine } from './state.ts';
-export type { RigOptions, UpOptions } from './rig.ts';
+export type { DownOptions, RigOptions, UpOptions } from './rig.ts';
 export { RigError } from './rig.ts';
 export { askpassEnv, sshArgs } from './ssh.ts';
 
@@ -21,12 +21,12 @@ export function up(options: UpOptions = {}): Promise<Rig> {
   return rigUp(options, deps);
 }
 
-/** The test rig that runs, or null when there is none. */
+/** The state directory's test rig, or null when no test machine exists. */
 export function status(options: RigOptions = {}): Promise<Rig | null> {
   return rigStatus(options, deps);
 }
 
-/** Remove every test machine and the rig's state. */
-export function down(options: RigOptions = {}): Promise<{ removed: string[] }> {
+/** Remove the state directory's test rig and its state, or one test machine named by `guest`. */
+export function down(options: DownOptions = {}): Promise<{ removed: string[] }> {
   return rigDown(options, deps);
 }
