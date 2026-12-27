@@ -9,6 +9,8 @@ import { parseListen } from '@handspike/service/listen.js';
 import { ConnectionError } from '@handspike/service/operator.js';
 
 import { connections } from './connections.js';
+import type { Workspace } from './fleet.js';
+import { inventoryEndpoint } from './inventory.js';
 import { lockState, openState } from './state.js';
 
 function authorized(req: Request, token: string) {
@@ -22,6 +24,7 @@ export async function startHub(
   listen: string,
   run: RunOpenssl,
   warn: (message: string) => void = () => {},
+  workspace?: Workspace,
 ) {
   const { hostname, port } = parseListen(listen);
   if (!isServingName(hostname)) {
@@ -38,6 +41,7 @@ export async function startHub(
     if (state.previous && url.origin !== state.previous.origin) {
       throw new ConnectionError(`Restart with the original Hub endpoint ${state.previous.origin}`);
     }
+    const inventory = inventoryEndpoint(dir, workspace);
     const listener = await serveFreshCertificate({
       issue: () =>
         issueServingCertificate({
@@ -64,6 +68,10 @@ export async function startHub(
             }
             if (!authorized(req, state.identity.operator)) {
               return new Response(null, { status: 401 });
+            }
+            if (path.startsWith('/inventory/') && (req.method === 'GET' || req.method === 'POST')) {
+              serverRequest.timeout(req, 100);
+              return inventory(path.slice(11), req.method === 'POST', links);
             }
             if (path === '/status' && req.method === 'GET') {
               return Response.json(links.status());

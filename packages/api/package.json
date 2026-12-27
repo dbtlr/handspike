@@ -2,7 +2,12 @@
   "name": "@handspike/api",
   "version": "0.0.0",
   "private": true,
-  "description": "Shared pairing and connection status data.",
+  "description": "Shared connection data and the public inventory recipe interface.",
+  "files": [
+    "src/connection.ts",
+    "src/inventory.ts",
+    "src/recipe.ts"
+  ],
   "type": "module",
   "exports": {
     "./*.js": "./src/*.ts"

@@ -24,7 +24,8 @@ CI runs `bun run verify` on every pull request and every push to `main`, as the 
 ## Layout
 
 - `apps/`: the programs. `apps/handspike` is the CLI, the command-line tool handspike starts from. `apps/hub` is the Hub and `apps/agent` is the Agent.
-- `packages/`: `api` defines pairing and status data, `service` provides shared connection and state infrastructure, `testing` holds test helpers, and `test-rig` runs disposable virtual machines.
+- `packages/`: `api` defines pairing, status, inventory data and the public recipe helper, `service` provides shared connection and state infrastructure, `testing` holds test helpers, and `test-rig` runs disposable virtual machines.
+- `examples/inventory/`: a standalone workspace example. Keep manager-specific logic here, outside the programs and shared packages. See [inventory](docs/inventory.md).
 - `vite.config.ts`: Vite+ settings for the formatter, the linter, and the staged-file check. Lint and format rules live only here; add a package-specific rule as an override. The `vite.config.ts` of a package holds only its test settings.
 - `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it, and the root `tsconfig.json` extends it for the TypeScript outside `apps/` and `packages/`.
 - `.vite-hooks/`: git hooks. `bun install` points git at them.

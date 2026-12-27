@@ -1,0 +1,17 @@
+{
+  "nodes": {
+    "node-a": { "os": "darwin", "tags": ["dev"], "account": "user" },
+    "node-b": { "os": "linux", "tags": ["dev"], "account": "builder" },
+    "node-c": { "os": "linux", "tags": ["service"], "account": "service" }
+  },
+  "recipes": {
+    "homebrew": {
+      "on": { "tagsAny": ["dev"] },
+      "groups": {
+        "common": { "input": { "formulae": ["gh"] } },
+        "mac": { "on": { "os": "darwin" }, "input": { "casks": ["example-app"] } },
+        "build": { "on": { "nodes": ["node-b"] }, "input": { "formulae": ["mise"] } }
+      }
+    }
+  }
+}

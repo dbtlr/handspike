@@ -1,12 +1,16 @@
 import { heartbeatMs, silenceMs } from '@handspike/api/connection.js';
 import type { Pairing } from '@handspike/api/connection.js';
+import { inventoryLimit } from '@handspike/api/inventory.js';
 import { verifiedHub } from '@handspike/service/verified-hub.js';
+
+import type { InventoryRunner } from './inventory.js';
 
 /** A session has a single socket. Late events from a timed-out socket cannot schedule another retry. */
 export function connectAgent(
   pair: Pairing,
   signal: AbortSignal,
   warn: (message: string) => void = () => {},
+  inventory?: InventoryRunner,
 ) {
   const peer = verifiedHub(pair.origin, pair.anchor);
   const url = new URL(`/agent/${pair.node}`, peer.origin);
@@ -23,6 +27,7 @@ export function connectAgent(
       headers: { authorization: `Bearer ${pair.token}` },
       tls: peer.tls,
     });
+    const session = new AbortController();
     let timer: ReturnType<typeof setInterval> | undefined;
     let timeout = setTimeout(disconnect, silenceMs);
     function disconnect() {
@@ -30,6 +35,7 @@ export function connectAgent(
         return;
       }
       close = undefined;
+      session.abort();
       clearInterval(timer);
       clearTimeout(timeout);
       socket.terminate();
@@ -52,11 +58,35 @@ export function connectAgent(
       if (close !== disconnect) {
         return;
       }
+      if (inventory) {
+        socket.send(JSON.stringify(inventory.permit));
+      }
       heartbeat();
       timer = setInterval(heartbeat, heartbeatMs);
     });
+    async function answerInventory(data: string, runner: InventoryRunner) {
+      try {
+        const answer = await runner.run(JSON.parse(data), session.signal);
+        if (close === disconnect && socket.readyState === WebSocket.OPEN) {
+          socket.send(answer);
+        }
+      } catch {
+        warn('Invalid inventory request.');
+      }
+    }
     socket.addEventListener('message', (event) => {
-      if (close !== disconnect || event.data !== 'ack') {
+      if (close !== disconnect) {
+        return;
+      }
+      if (event.data !== 'ack') {
+        if (
+          !inventory ||
+          typeof event.data !== 'string' ||
+          Buffer.byteLength(event.data) > inventoryLimit
+        ) {
+          return;
+        }
+        void answerInventory(event.data, inventory);
         return;
       }
       delay = 500;

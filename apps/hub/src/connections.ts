@@ -1,9 +1,19 @@
 import { silenceMs } from '@handspike/api/connection.js';
 import type { StatusRows } from '@handspike/api/connection.js';
+import { authority, reply, inventoryLimit, readTimeout } from '@handspike/api/inventory.js';
+import type { Authority, InventoryCommand, Observation } from '@handspike/api/inventory.js';
 
 import type { openState } from './state.js';
 
-type Session = { node: string; reported: boolean; timeout?: ReturnType<typeof setTimeout> };
+type Answer = Observation | 'failed' | 'refused';
+type Pending = { id: string; revision: string; finish: (result: Answer) => void };
+type Session = {
+  permit?: Authority;
+  pending?: Pending | undefined;
+  node: string;
+  reported: boolean;
+  timeout?: ReturnType<typeof setTimeout>;
+};
 type Socket = Bun.ServerWebSocket<Session>;
 
 export function connections(
@@ -12,6 +22,7 @@ export function connections(
 ) {
   const sockets = new Map<string, Socket>();
   function drop(socket: Socket) {
+    socket.data.pending?.finish('failed');
     clearTimeout(socket.data.timeout);
     if (sockets.get(socket.data.node) === socket) {
       sockets.delete(socket.data.node);
@@ -26,10 +37,33 @@ export function connections(
   }
   const websocket: Bun.WebSocketHandler<Session> = {
     close: drop,
-    maxPayloadLength: 128,
+    maxPayloadLength: inventoryLimit,
     message(socket, data) {
       const { node } = socket.data;
-      if (sockets.get(node) !== socket || data !== 'heartbeat') {
+      if (sockets.get(node) !== socket) {
+        return;
+      }
+      if (data !== 'heartbeat') {
+        if (typeof data !== 'string') {
+          return;
+        }
+        try {
+          const body: unknown = JSON.parse(data);
+          if (!socket.data.reported) {
+            socket.data.permit = authority.parse(body);
+            return;
+          }
+          const pending = socket.data.pending;
+          if (!pending) {
+            return;
+          }
+          const value = reply.parse(body);
+          if (value.id === pending.id && value.revision === pending.revision) {
+            pending.finish(value.result ?? 'failed');
+          }
+        } catch {
+          socket.data.pending?.finish('failed');
+        }
         return;
       }
       try {
@@ -48,7 +82,10 @@ export function connections(
       const { node } = socket.data;
       const old = sockets.get(node);
       sockets.set(node, socket);
-      old?.terminate();
+      if (old) {
+        drop(old);
+        old.terminate();
+      }
       arm(socket);
     },
   };
@@ -65,6 +102,34 @@ export function connections(
     });
   }
   return {
+    async read(node: string, task: InventoryCommand): Promise<Answer> {
+      const socket = sockets.get(node);
+      if (!socket?.data.reported || socket.data.pending) {
+        return 'failed';
+      }
+      const { permit } = socket.data;
+      if (!permit || task.authority.os !== permit.os || task.authority.account !== permit.account) {
+        return 'refused';
+      }
+      const frame = JSON.stringify(task);
+      if (Buffer.byteLength(frame) > inventoryLimit) {
+        return 'failed';
+      }
+      const answer = Promise.withResolvers<Answer>();
+      function finish(result: Answer) {
+        clearTimeout(timeout);
+        if (socket?.data.pending?.id === task.id) {
+          socket.data.pending = undefined;
+        }
+        answer.resolve(result);
+      }
+      const timeout = setTimeout(() => finish('failed'), readTimeout);
+      socket.data.pending = { finish, id: task.id, revision: task.revision };
+      if (socket.send(frame) === 0) {
+        finish('failed');
+      }
+      return answer.promise;
+    },
     status,
     stop() {
       for (const socket of sockets.values()) {

@@ -1,12 +1,16 @@
 import { Application } from '@loomcli/core';
 import { help } from '@loomcli/plugins/help';
+import { mcp } from '@loomcli/plugins/mcp';
 import { version } from '@loomcli/plugins/version';
 
 import Package from '../package.json' with { type: 'json' };
+import { inventoryCommand } from './commands/inventory.js';
 import { statusCommand } from './commands/status.js';
 
 export const handspike = new Application('handspike', {
-  description: 'Read Node status on the Hub machine.',
-  plugins: [help(), version()],
+  description: 'Read inventory and Node status on the Hub machine.',
+  plugins: [help(), version(), mcp({ authorize: () => false })],
   version: Package.version,
-}).command(statusCommand);
+})
+  .command(statusCommand)
+  .command(inventoryCommand);
