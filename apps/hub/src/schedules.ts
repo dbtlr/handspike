@@ -67,6 +67,10 @@ export function scheduler({
   const running = new Set<string>();
   /** The waiting times that have a turn, by schedule and time. */
   const queued = new Set<string>();
+  /** The waiting times whose turn ended without a start. The next periodic check tries again. */
+  const resting = new Set<string>();
+  /** The recipes whose entry was invalid at the last check. */
+  let broken: ReadonlySet<string> = new Set();
   let failing = false;
   let invalid = false;
   let ticking: Promise<void> | undefined;
@@ -150,7 +154,7 @@ export function scheduler({
     const targets = await listTargets(workspace, c.recipe).catch(() => null);
     // Check again after the read. An edit in the meantime drops this run.
     await tick();
-    if (!waits() || !targets || invalid) {
+    if (!waits() || !targets || invalid || broken.has(c.recipe)) {
       return;
     }
     if (!undecided(c, [due]).length) {
@@ -183,8 +187,8 @@ export function scheduler({
         warn('Cannot save a scheduled run. Check Hub storage.');
       }
     } finally {
-      // A time that still waits is queued again at the next check.
       queued.delete(turnOf(key, due));
+      resting.add(turnOf(key, due));
     }
   }
 
@@ -218,9 +222,13 @@ export function scheduler({
       throw error;
     }
     invalid = false;
-    const waiting = [...cursors].flatMap(([key, c]) =>
-      c.waiting === null || queued.has(turnOf(key, c.waiting)) ? [] : [{ due: c.waiting, key }],
-    );
+    queueWaiting();
+  }
+  function queueWaiting() {
+    const waiting = [...cursors].flatMap(([key, { waiting: due }]) => {
+      const turn = due === null ? '' : turnOf(key, due);
+      return due === null || queued.has(turn) || resting.has(turn) ? [] : [{ due, key }];
+    });
     for (const { due, key } of waiting.toSorted((a, b) => a.due - b.due)) {
       queued.add(turnOf(key, due));
       slot.wait(async () => startGuarded(key, due));
@@ -262,7 +270,8 @@ export function scheduler({
     c.through = now;
     return changed;
   }
-  function advance({ invalid: broken, schedules }: Schedules, now: number) {
+  function advance({ invalid: unusable, schedules }: Schedules, now: number) {
+    broken = unusable;
     const wanted = new Map(schedules.map((s) => [keyOf(s), s]));
     let changed = false;
     for (const [key, c] of cursors) {
@@ -318,9 +327,17 @@ export function scheduler({
     return ticking;
   }
 
+  /** The periodic check. It gives a waiting time that could not start another turn. */
+  async function retry() {
+    await tick();
+    resting.clear();
+    if (!invalid && !lifetime.closed) {
+      queueWaiting();
+    }
+  }
   async function guarded() {
     try {
-      await tick();
+      await retry();
     } catch {
       if (!lifetime.closed) {
         warn('Cannot save schedule state. Check Hub storage.');
@@ -328,5 +345,5 @@ export function scheduler({
     }
   }
   const timer = setInterval(() => void guarded(), clock.everyMs);
-  return { stop: () => clearInterval(timer), tick };
+  return { check: retry, stop: () => clearInterval(timer), tick };
 }

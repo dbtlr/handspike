@@ -150,7 +150,7 @@ export async function startHub(
     const sweeper = setInterval(() => void queue.sweep(), sweepMs);
     return {
       checkOwed: queue.sweep,
-      checkSchedules: async () => schedules?.tick(),
+      checkSchedules: async () => schedules?.check(),
       origin: url.origin,
       stop: async () => {
         lifetime.closed = true;

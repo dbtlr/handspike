@@ -312,3 +312,64 @@ test('a recipe whose selector names a missing Node loses no schedule, and stops 
   await w.checkAt('2027-01-10T13:02:00Z');
   expect((await runs(w)).map((r) => r.outcome)).toEqual(['verified', 'skipped']);
 });
+
+// Two schedules come due while the Hub is busy, so both wait for their turn.
+async function twoWaiting() {
+  const w = await taskSetup();
+  const run = act('s');
+  w.schedule({ first: { every: '30m', run }, second: { every: '30m', run } });
+  await w.checkAt('2027-01-10T12:05:00Z');
+  await w.connect(true, true, true);
+  w.script('a wait');
+  const mine = w.run();
+  await expect.poll(() => w.log().at(-1)).toBe('go a {}');
+  await w.checkAt('2027-01-10T12:30:01Z');
+  const reads = { count: 0 };
+  let time = Date.parse('2027-01-10T12:30:02Z');
+  Object.defineProperty(w.clock, 'time', {
+    get() {
+      reads.count++;
+      return time;
+    },
+    set(next: number) {
+      time = next;
+    },
+  });
+  const scheduled = async () =>
+    (await runs(w)).filter((r) => r.trigger.kind === 'schedule').map((r) => r.outcome);
+  return { ...w, mine, reads, scheduled };
+}
+
+test('two waiting schedules of an invalid recipe leave the Hub free until the next check', async () => {
+  const w = await twoWaiting();
+  Object.assign(w.config.recipes.sample, { on: { nodes: ['gone'] } });
+  w.save();
+  w.go();
+  await w.mine;
+  await Bun.sleep(300);
+  const before = w.reads.count;
+  await Bun.sleep(500);
+  expect(w.reads.count - before).toBeLessThan(5);
+  await w.checkAt('2027-01-10T12:30:10Z');
+  await w.idle();
+  expect(await w.scheduled()).toEqual([]);
+  Object.assign(w.config.recipes.sample, { on: undefined });
+  w.save();
+  await w.checkAt('2027-01-10T12:30:20Z');
+  await expect.poll(w.scheduled).toEqual(['verified', 'verified']);
+});
+
+test('two waiting schedules that cannot be saved leave the Hub free until the next check', async () => {
+  const w = await twoWaiting();
+  w.go();
+  const unlock = readOnly(join(w.state, 'runs-sample.jsonl'));
+  await expect(w.mine).rejects.toThrow();
+  await Bun.sleep(300);
+  const before = w.reads.count;
+  await Bun.sleep(500);
+  const during = w.reads.count - before;
+  unlock();
+  expect(during).toBeLessThan(5);
+  await w.checkAt('2027-01-10T12:30:20Z');
+  await expect.poll(w.scheduled).toEqual(['verified', 'verified']);
+});
