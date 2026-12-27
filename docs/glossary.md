@@ -14,7 +14,7 @@
 - **Run** — one operator request or due time carried out on its Nodes under a single ID.
 - **Finding** — a dated problem that a task's check reported about one subject.
 - **Installation** — one use of a recipe on a Node, currently configured or still holding managed items, even offline.
-- **Revision** — the identity of the recipe bundle and the inputs for one installation. A plan revision also covers the verified managed items and all configured group inputs for that recipe.
+- **Revision** — the identity of the recipe bundle and the inputs for one installation. A plan revision also covers the verified managed items and all configured group inputs for that recipe. A run revision covers those group inputs, the recipe settings, the task and its input.
 - **Plan** — a dated preview of one installation's steps bound to its plan revision and observed state.
 - **Adoption** — accepting management of an existing item without installing it again.
 - **Handback** — explicitly ending management while leaving an item in place.

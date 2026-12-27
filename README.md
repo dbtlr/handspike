@@ -35,7 +35,7 @@ Run `handspike inventory --state ./hub --recipe homebrew --refresh` to read inst
 
 ## Review a Homebrew change
 
-On a disposable Node with Homebrew, use the workspace above and replace the example groups with one group naming a real test formula. Use the canonical name from the formula or cask definition, including the tap for third-party packages. For installed packages, check `brew list --formula --full-name` or `brew list --cask --full-name`. An alias can install under another name and leave the outcome uncertain. Keep the same recipe entry and target selector.
+On a disposable Node with Homebrew, use the workspace above and replace the example groups with one group naming a real test formula. Remove the `quick` schedule, which names a group you replaced. Use the canonical name from the formula or cask definition, including the tap for third-party packages. For installed packages, check `brew list --formula --full-name` or `brew list --cask --full-name`. An alias can install under another name and leave the outcome uncertain. Keep the same recipe entry and target selector.
 
 1. Run `handspike plan --state ./hub --recipe homebrew`. With inventory access alone, the preview explains what would happen without issuing an apply ID.
 2. To allow changes, restart the Agent with the same arguments plus `--allow-apply`. Plan again. Check the Node, account, actions, observed versions and selection reasons. Adoption accepts an existing installation without reinstalling it.
@@ -52,6 +52,6 @@ A task upgrades packages that a reviewed plan already adopted or installed. It n
 2. Run the same command without `--preview`. The Agent needs `--allow-apply`. The result lists each upgrade, anything held back and other packages that moved with it.
 3. Run `handspike run --state ./hub --recipe homebrew --task inspect`, then `handspike findings --state ./hub --recipe homebrew` to read lasting warnings about deprecated packages.
 
-The example `fleet.json` also has two schedules. They start nothing on a Node until its Agent has both `--allow-apply` and `--allow-scheduled`. The Hub must be running at the scheduled time. A missed time is recorded in history and does not run later. Setting `"settings": { "vulnerabilityLookup": true }` on the recipe adds a vulnerability check, which sends the names and versions of installed formulae to OSV.dev. See [recipe tasks](docs/tasks.md) for schedules, permissions and outcomes.
+The example `fleet.json` also has two schedules. They start nothing on a Node until its Agent has both `--allow-apply` and `--allow-scheduled`. The Hub must be running at the scheduled time. A missed time is recorded in history and does not run later. Setting `"settings": { "vulnerabilityLookup": true }` on the recipe adds a vulnerability check, which sends the names, source addresses and versions of installed formulae to OSV.dev. See [recipe tasks](docs/tasks.md) for schedules, permissions and outcomes.
 
 See the [principles](docs/principles.md), [architecture](docs/architecture.md), [glossary](docs/glossary.md) and [test rig](packages/test-rig/README.md).

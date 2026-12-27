@@ -201,6 +201,15 @@ async function runTask(
   end(outcomeOf(entry.steps));
 }
 
+const pending = {
+  outcome: 'uncertain',
+  reason: 'The Hub recorded no end for this task. Check the Node.',
+} as const;
+const later = {
+  outcome: 'skipped',
+  reason: 'An earlier task on this Node did not finish successfully.',
+} as const;
+
 /** Carry out one request or due time. Nodes run side by side, and each runs its tasks in order. */
 export async function runTasks(context: RunContext, spec: RunSpec): Promise<Runs> {
   const { calls, fleet, node, preview, recipe, trigger } = spec;
@@ -220,44 +229,46 @@ export async function runTasks(context: RunContext, spec: RunSpec): Promise<Runs
       const entry: Run = {
         account: target.authority.account,
         at,
-        finishedAt: at,
+        finishedAt: index === 0 ? null : at,
         id,
         input,
         kind: 'run',
         node: target.node,
-        outcome: 'skipped',
+        ...(index === 0 ? pending : later),
         quiet: 0,
-        reason: 'An earlier task on this Node did not finish successfully.',
         revision,
         steps: [],
         task,
         trigger,
       };
+      const key = `${id}/${target.node}/${index}`;
       const save = () => {
         if (!preview) {
-          context.runs.save(recipe, `${id}/${target.node}/${index}`, entry);
+          context.runs.save(recipe, [[key, entry]]);
         }
       };
-      return { entry, save };
+      return { entry, key, save };
     });
     return { entries, target };
   });
-  // An interruption must leave every later task on record.
-  for (const { entries } of lists) {
-    for (const { save } of entries) {
-      save();
-    }
+  // An interruption must leave every task on record: the first one uncertain, the later ones skipped.
+  if (!preview) {
+    const all = lists.flatMap(({ entries }) => entries);
+    context.runs.save(
+      recipe,
+      all.map(({ entry, key }) => [key, entry]),
+    );
   }
   spec.onSaved?.();
-  await Promise.all(
+  // Every Node must end before the Hub can start other work, even when one of them cannot be saved.
+  const ended = await Promise.allSettled(
     lists.map(async ({ entries, target }) => {
       for (const task of entries) {
         const { entry, save } = task;
         Object.assign(entry, {
           at: iso(context),
           finishedAt: null,
-          outcome: 'uncertain',
-          reason: 'The Hub recorded no end for this task. Check the Node.',
+          ...pending,
         } satisfies Partial<Run>);
         save();
         // eslint-disable-next-line no-await-in-loop
@@ -270,5 +281,9 @@ export async function runTasks(context: RunContext, spec: RunSpec): Promise<Runs
       }
     }),
   );
+  const failed = ended.find((result) => result.status === 'rejected');
+  if (failed) {
+    throw failed.reason;
+  }
   return { entries: lists.flatMap(({ entries }) => entries.map((e) => e.entry)), recipe };
 }

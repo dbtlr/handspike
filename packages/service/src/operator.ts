@@ -47,7 +47,8 @@ async function operatorRequest(
       headers: { authorization: `Bearer ${operator}` },
       method: post ? 'POST' : 'GET',
       ...(body === undefined ? {} : { body }),
-      ...(timeout === null ? {} : { signal: AbortSignal.timeout(timeout) }),
+      // Bun drops a silent connection after five minutes unless told otherwise.
+      ...(timeout === null ? { timeout: false } : { signal: AbortSignal.timeout(timeout) }),
     });
     if (response.status === 409) {
       throw new ConnectionError(

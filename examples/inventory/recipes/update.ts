@@ -34,7 +34,11 @@ async function listPackages(probe: Brew): Promise<Listing | null> {
   );
 }
 
-function propose(key: string, row: Row | undefined, unmanaged: boolean): Item {
+function propose(
+  key: string,
+  row: Row | undefined,
+  { offers, unmanaged }: { offers: boolean; unmanaged: boolean },
+): Item {
   const base = {
     action: null,
     before: {
@@ -57,8 +61,14 @@ function propose(key: string, row: Row | undefined, unmanaged: boolean): Item {
   if (row.pinned) {
     return hold(`Pinned at ${row.pinned}.`);
   }
+  if (!offers) {
+    return hold('Homebrew could not report available versions.');
+  }
   if (row.offer !== 'available' || !row.candidate) {
-    return hold('Availability unknown. Check that its tap is trusted.');
+    return hold(
+      row.reason ??
+        'Availability unknown. Homebrew did not report it, as for an untrusted tap or a cask without versions.',
+    );
   }
   return { ...base, action: 'upgrade', reason: `Homebrew offers ${row.candidate}.` };
 }
@@ -272,10 +282,11 @@ export function brewTasks(discover: () => Brew | null = findBrew) {
           if (!preview && (await probe.read(['update'])) === undefined) {
             return { blocked: 'Homebrew could not refresh its metadata. Nothing was upgraded.' };
           }
-          const { coverage, note, rows } = await readBrew([], probe, 50_000);
-          if (coverage === 'partial') {
-            return { blocked: note };
+          const reading = await readBrew([], probe, 50_000);
+          if (reading.coverage === 'partial') {
+            return { blocked: reading.note };
           }
+          const { offers, rows } = reading;
           const byKey = new Map(rows.map((row) => [row.key, row]));
           const selected = new Set(
             groups?.flatMap((name) =>
@@ -296,9 +307,12 @@ export function brewTasks(discover: () => Brew | null = findBrew) {
             }
             return groups ? mine.filter((key) => selected.has(key)) : mine;
           };
-          return [...new Set(wanted())]
-            .toSorted()
-            .map((key) => propose(key, byKey.get(key), !all && !Object.hasOwn(managed, key)));
+          return [...new Set(wanted())].toSorted().map((key) =>
+            propose(key, byKey.get(key), {
+              offers,
+              unmanaged: !all && !Object.hasOwn(managed, key),
+            }),
+          );
         },
       },
     },

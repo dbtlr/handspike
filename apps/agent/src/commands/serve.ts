@@ -24,7 +24,7 @@ export const serveCommand = new Command('serve', {
     type: 'boolean',
   })
   .option('allow-apply', {
-    description: 'Allow reviewed changes under the inventory account.',
+    description: 'Allow reviewed changes and requested tasks under the inventory account.',
     type: 'boolean',
   })
   .option('allow-scheduled', {

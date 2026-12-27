@@ -21,10 +21,7 @@
         },
         "morning": {
           "daily": "06:30",
-          "run": [
-            { "task": "update", "input": { "groups": ["common", "build"] } },
-            { "task": "inspect" }
-          ]
+          "run": [{ "task": "update" }, { "task": "inspect" }]
         }
       }
     }

@@ -15,7 +15,7 @@ const selector = z.strictObject({
   tagsAny: z.array(tag).min(1).optional(),
 });
 const group = z.strictObject({ input: z.json(), on: selector.optional() });
-const taskCall = z.strictObject({ input: z.json().default({}), task: tag });
+export const taskCall = z.strictObject({ input: z.json().default({}), task: tag });
 export type TaskCall = z.infer<typeof taskCall>;
 const divides = (every: string) => {
   const count = Number.parseInt(every, 10);

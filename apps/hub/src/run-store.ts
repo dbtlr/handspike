@@ -1,7 +1,9 @@
 import {
   closeSync,
   existsSync,
+  fstatSync,
   fsyncSync,
+  ftruncateSync,
   openSync,
   readFileSync,
   renameSync,
@@ -22,11 +24,16 @@ type Entry = Run | Unstarted;
 /** The Hub's life, distinct from one listener's. Nothing may write once another Hub can start. */
 export type Lifetime = { closed: boolean };
 
-function write(path: string, flag: string, contents: string) {
+/** Write and sync. With `length`, first drop what an earlier failed append left after it. */
+function write(path: string, flag: string, contents: string, length?: number) {
   const file = openSync(path, flag, 0o600);
   try {
+    if (length !== undefined && fstatSync(file).size > length) {
+      ftruncateSync(file, length);
+    }
     writeFileSync(file, contents);
     fsyncSync(file);
+    return fstatSync(file).size;
   } finally {
     closeSync(file);
   }
@@ -35,7 +42,7 @@ function write(path: string, flag: string, contents: string) {
 function load(path: string) {
   const entries = new Map<string, Entry>();
   if (!existsSync(path)) {
-    return entries;
+    return { entries, length: 0 };
   }
   const lines = readFileSync(path, 'utf8').split('\n');
   // Only a crash during the last append can leave text after the final newline.
@@ -45,13 +52,13 @@ function load(path: string) {
     entries.set(key, entry);
   }
   const tmp = `${path}.${crypto.randomUUID()}`;
-  write(
+  const length = write(
     tmp,
     'wx',
     [...entries].map(([key, entry]) => `${JSON.stringify({ entry, key })}\n`).join(''),
   );
   renameSync(tmp, path);
-  return entries;
+  return { entries, length };
 }
 
 /**
@@ -59,23 +66,26 @@ function load(path: string) {
  * version of a key counts, and the first read after a start drops the older ones.
  */
 export function runStore(dir: string, lifetime: Lifetime) {
-  const recipes = new Map<string, Map<string, Entry>>();
+  const recipes = new Map<string, ReturnType<typeof load>>();
   const file = (recipe: string) => join(dir, `runs-${recipe}.jsonl`);
   function open(recipe: string) {
-    const entries = recipes.get(recipe) ?? load(file(recipe));
-    recipes.set(recipe, entries);
-    return entries;
+    const loaded = recipes.get(recipe) ?? load(file(recipe));
+    recipes.set(recipe, loaded);
+    return loaded;
   }
   return {
-    entries: (recipe: string): Entry[] => [...open(recipe).values()],
-    get: (recipe: string, key: string) => open(recipe).get(key),
-    save(recipe: string, key: string, entry: Entry) {
+    entries: (recipe: string): Entry[] => [...open(recipe).entries.values()],
+    /** Save entries together. They all count, or a failure keeps none of them. */
+    save(recipe: string, changed: [key: string, entry: Entry][]) {
       if (lifetime.closed) {
         throw new Error('Hub stopped');
       }
-      const entries = open(recipe);
-      write(file(recipe), 'a', `${JSON.stringify({ entry, key })}\n`);
-      entries.set(key, structuredClone(entry));
+      const loaded = open(recipe);
+      const lines = changed.map(([key, entry]) => `${JSON.stringify({ entry, key })}\n`);
+      loaded.length = write(file(recipe), 'a', lines.join(''), loaded.length);
+      for (const [key, entry] of changed) {
+        loaded.entries.set(key, structuredClone(entry));
+      }
     },
   };
 }

@@ -2,80 +2,14 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { Run } from '@handspike/api/tasks.js';
-import {
-  applyPlan,
-  planChanges,
-  readFindings,
-  readHistory,
-  runTask,
-} from '@handspike/service/operator.js';
+import { applyPlan, planChanges, readFindings } from '@handspike/service/operator.js';
 import { mockProcess } from '@loomcli/testing';
 import { handspike } from 'handspike/src/application.js';
 import { expect, test } from 'vite-plus/test';
 
 import { inventoryRunner } from './inventory.js';
-import { changeSetup } from './loopback.fixture.js';
+import { taskSetup } from './loopback.fixture.js';
 
-// `act` reads its script from a file: one line per item, `key outcome`.
-async function taskSetup() {
-  const w = await changeSetup();
-  const script = join(w.dir, 'script');
-  const log = join(w.dir, 'log');
-  const health = join(w.dir, 'health');
-  writeFileSync(script, 'a verified');
-  writeFileSync(log, '');
-  writeFileSync(health, '{"covered":["a"],"findings":[],"uncovered":[]}');
-  const source = `${w.sourceText}
-import {defineTasks} from '@handspike/api/recipe.js'
-import {appendFileSync, existsSync, readFileSync} from 'node:fs'
-const lines=()=>readFileSync(${JSON.stringify(script)},'utf8').split('\\n').map(l=>l.split(' '))
-const log=text=>appendFileSync(${JSON.stringify(log)},text+'\\n')
-export const tasks=defineTasks({
- input:z.strictObject({label:z.string()}), state:z.string(), settings:z.strictObject({x:z.number().default(1)}),
- tasks:{
-  act:{ input:z.strictObject({tag:z.string().default('')}),
-   async plan(c,i){ log('plan '+i.tag+c.preview); if(lines()[0][0]==='blocked') return {blocked:'Not today.'}
-     return lines().map(([key,o])=>o==='held'||o==='quiet'?{key,action:null,before:1,reason:o,...(o==='held'?{held:true}:{})}:{key,action:'go',before:1,reason:o})},
-   async apply(item,c){ log('go '+item.key+' '+JSON.stringify(c.managed))
-     while(item.reason==='wait'&&!existsSync(${JSON.stringify(join(w.dir, 'go'))})) await Bun.sleep(20)
-     if(item.reason==='throw') throw new Error('private')
-     if(item.reason==='failed') return {outcome:'failed',reason:'No.',also:[{key:'dep',before:1,after:2}]}
-     return {outcome:'verified',after:2,...(c.managed[item.key]?{state:'owned-'+item.key}:{})}}},
-  look:{ input:z.strictObject({}), async inspect(c){ log('look '+(c.known.health??[]).join())
-     const raw=JSON.parse(readFileSync(${JSON.stringify(health)},'utf8'))
-     return {health: raw.reason?{outcome:'failed',...raw}:{outcome:'complete',...raw}}}}
- }})`;
-  writeFileSync(w.source, source);
-  const run = async (task = 'act', input: Run['input'] = {}, preview = false) =>
-    (await runTask(w.state, 'sample', { input, preview, task })).entries[0]!;
-  const entries = async () => (await readHistory(w.state, 'sample')).entries;
-  const schedule = (schedules: object) => {
-    Object.assign(w.config, { timeZone: 'UTC' });
-    Object.assign(w.config.recipes.sample, { schedules });
-    w.save();
-  };
-  const settled = async (count: number) =>
-    expect
-      .poll(
-        async () => {
-          const runs = (await entries()).filter((e): e is Run => e.kind === 'run');
-          return runs.filter((r) => r.finishedAt).length;
-        },
-        { timeout: 10_000 },
-      )
-      .toBe(count);
-  return {
-    ...w,
-    entries,
-    go: () => writeFileSync(join(w.dir, 'go'), ''),
-    log: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
-    run,
-    schedule,
-    script: (...lines: string[]) => writeFileSync(script, lines.join('\n')),
-    setHealth: (value: object) => writeFileSync(health, JSON.stringify(value)),
-    settled,
-  };
-}
 const act = { run: { task: 'act' } };
 
 test('a request runs each item, keeps going after a failure and shares history with plans', async () => {
@@ -245,7 +179,7 @@ test('time missed by a stopped, sleeping or misconfigured Hub is recorded and ne
   writeFileSync(join(w.fleet, 'fleet.json'), valid);
   await w.checkAt('2027-01-10T14:40:00Z');
   expect(await w.entries()).toMatchObject([
-    { count: 3, outcome: 'missed', reason: 'The Hub was stopped.' },
+    { count: 3, outcome: 'missed', reason: expect.stringContaining('The Hub was stopped') },
     { count: 1, outcome: 'missed', reason: expect.stringContaining('too late') },
     { count: 1, outcome: 'missed', reason: expect.stringContaining('workspace was invalid') },
   ]);

@@ -88,11 +88,16 @@ const artifact = z.object({ app: z.unknown().optional() });
 const caskDetails = z.object({
   artifacts: z.array(artifact),
   auto_updates: z.boolean().nullish(),
+  disabled: z.boolean().nullish(),
   outdated: z.boolean(),
   token: z.string(),
   version: z.string().nullish(),
 });
-const formulaDetails = z.object({ full_name: z.string(), outdated: z.boolean() });
+const formulaDetails = z.object({
+  disabled: z.boolean().nullish(),
+  full_name: z.string(),
+  outdated: z.boolean(),
+});
 const details = z.object({ casks: z.array(caskDetails), formulae: z.array(formulaDetails) });
 function parse<T>(schema: z.ZodType<T>, text: string | undefined): T | undefined {
   if (!text) {
@@ -261,11 +266,11 @@ export async function readBrew(
             detail.auto_updates &&
             !detail.outdated &&
             detail.artifacts.some((a) => a.app)));
-      const unreported =
-        kind === 'formula' &&
-        !match &&
-        info?.formulae.find((f) => f.full_name === name)?.outdated !== false;
-      const known = applicable && updates && !uncertain && !unreported;
+      const formula = info?.formulae.find((f) => f.full_name === name);
+      const unreported = kind === 'formula' && !match && formula?.outdated !== false;
+      // Homebrew never calls a disabled package outdated, whatever version exists.
+      const disabled = kind !== 'tap' && Boolean((kind === 'cask' ? detail : formula)?.disabled);
+      const known = applicable && updates && !uncertain && !unreported && !disabled;
       const availability = () => {
         if (!applicable) {
           return 'not-applicable' as const;
@@ -274,6 +279,12 @@ export async function readBrew(
           return 'unknown' as const;
         }
         return match ? ('available' as const) : ('current' as const);
+      };
+      const reason = () => {
+        if (applicable && (match?.pinned || pin)) {
+          return 'Homebrew pin';
+        }
+        return disabled ? 'Disabled by Homebrew, which no longer upgrades it.' : undefined;
       };
       return {
         candidate: known ? (match?.current_version ?? undefined) : undefined,
@@ -285,7 +296,7 @@ export async function readBrew(
         offer: availability(),
         offerCheckedAt: known ? checked : undefined,
         pinned: applicable ? (match?.pinned_version ?? pin) : undefined,
-        reason: applicable && (match?.pinned || pin) ? 'Homebrew pin' : undefined,
+        reason: reason(),
         selected: wanted.has(name),
         versions: versions ?? [],
       };
@@ -294,5 +305,5 @@ export async function readBrew(
   if (lists.some((list) => !list.items)) {
     return { coverage: 'partial' as const, note: 'Incomplete Homebrew listing.', observedAt, rows };
   }
-  return { coverage: 'complete' as const, observedAt, rows };
+  return { coverage: 'complete' as const, observedAt, offers: Boolean(updates), rows };
 }

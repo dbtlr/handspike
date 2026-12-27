@@ -3,7 +3,13 @@ import { expect, test } from 'vite-plus/test';
 
 import { brewTasks } from '../../../examples/inventory/recipes/update.js';
 
-type Package = { deprecated?: string; offer?: string; pinned?: boolean; versions: string[] };
+type Package = {
+  deprecated?: string;
+  disabled?: boolean;
+  offer?: string;
+  pinned?: boolean;
+  versions: string[];
+};
 const short = (name: string) => name.split('/').at(-1)!;
 const offer = () => ({ offer: '2', versions: ['1'] });
 function fixture(formulae: Record<string, Package>, casks: Record<string, Package> = {}) {
@@ -13,6 +19,7 @@ function fixture(formulae: Record<string, Package>, casks: Record<string, Packag
     list: true,
     moves: {} as Record<string, string>,
     ok: true,
+    outdated: true,
     update: true,
     vulns: '',
   };
@@ -21,7 +28,7 @@ function fixture(formulae: Record<string, Package>, casks: Record<string, Packag
     Object.entries(table(kind)).filter(([name]) => !flags.hidden.has(name));
   const outdated = (kind: string) =>
     visible(kind)
-      .filter(([, p]) => p.offer && !p.versions.includes(p.offer))
+      .filter(([, p]) => p.offer && !p.disabled && !p.versions.includes(p.offer))
       .map(([name, p]) => ({
         current_version: p.offer,
         name,
@@ -38,12 +45,15 @@ function fixture(formulae: Record<string, Package>, casks: Record<string, Packag
       return '';
     }
     if (args[0] === 'outdated') {
-      return JSON.stringify({ casks: outdated('cask'), formulae: outdated('formula') });
+      return !flags.outdated
+        ? undefined
+        : JSON.stringify({ casks: outdated('cask'), formulae: outdated('formula') });
     }
     if (args[0] === 'info') {
       return JSON.stringify({
         casks: visible('cask').map(([name, p]) => ({
           artifacts: [],
+          disabled: p.disabled,
           full_token: name,
           outdated: false,
           token: short(name),
@@ -52,8 +62,9 @@ function fixture(formulae: Record<string, Package>, casks: Record<string, Packag
         formulae: visible('formula').map(([name, p]) => ({
           deprecated: Boolean(p.deprecated),
           deprecation_reason: p.deprecated,
+          disabled: p.disabled,
           full_name: name,
-          outdated: Boolean(p.offer),
+          outdated: Boolean(p.offer) && !p.disabled,
         })),
       });
     }
@@ -291,4 +302,22 @@ test('the vulnerability lookup needs its setting and leaves unscanned formulae u
   });
   const quiet = await run({}, { ...inspect, settings: {} });
   expect(quiet.kind === 'checks' && Object.keys(quiet.checks)).toEqual(['lifecycle']);
+});
+
+test('a disabled package is held with that reason, never called current', async () => {
+  const gone = { disabled: true, offer: '2', versions: ['1'] };
+  const { run } = fixture({ gh: gone }, { app: gone });
+  expect(await plan(run, { input: { casks: ['app'], formulae: ['gh'] } })).toEqual({
+    'cask:app': expect.stringContaining('Disabled'),
+    'formula:gh': expect.stringContaining('Disabled'),
+  });
+});
+
+test('a failed version lookup is named as the reason, not tap trust', async () => {
+  const { flags, run } = fixture({ gh: offer(), jq: offer() });
+  flags.outdated = false;
+  expect(Object.values(await plan(run, {}))).toEqual([
+    'Homebrew could not report available versions.',
+    'Homebrew could not report available versions.',
+  ]);
 });

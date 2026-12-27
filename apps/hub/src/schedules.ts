@@ -5,7 +5,7 @@ import type { Unstarted } from '@handspike/api/tasks.js';
 import { z } from 'zod';
 
 import { dueTimes } from './due.js';
-import { readSchedules, resolveFleet } from './fleet.js';
+import { readSchedules, resolveFleet, taskCall } from './fleet.js';
 import type { ConfiguredSchedule, Workspace } from './fleet.js';
 import { runTasks } from './runs.js';
 import type { RunContext } from './runs.js';
@@ -13,6 +13,7 @@ import type { WorkSlot } from './slot.js';
 
 const time = z.number().int();
 const cursor = z.strictObject({
+  calls: z.array(taskCall),
   definition: z.string(),
   name: z.string(),
   recipe: z.string(),
@@ -58,6 +59,7 @@ export function scheduler({
   const saved = existsSync(path) ? stored.parse(JSON.parse(readFileSync(path, 'utf8'))) : [];
   const cursors = new Map(saved.map((c) => [keyOf(c), c]));
   const running = new Set<string>();
+  const unsaved = new Map<string, number>();
   let invalid = false;
   let ticking: Promise<void> | undefined;
 
@@ -79,19 +81,23 @@ export function scheduler({
       return;
     }
     const first = iso(times[0]!);
-    runs.save(recipe, `schedule/${name}/${first}`, {
-      at: iso(clock.now()),
-      count: times.length,
-      first,
-      kind: 'schedule',
-      last: iso(times.at(-1)!),
-      outcome,
-      reason,
-      schedule: name,
-    });
+    runs.save(recipe, [
+      [
+        `schedule/${name}/${first}`,
+        {
+          at: iso(clock.now()),
+          count: times.length,
+          first,
+          kind: 'schedule',
+          last: iso(times.at(-1)!),
+          outcome,
+          reason,
+          schedule: name,
+        },
+      ],
+    ]);
   }
-  // A run saves its entries before its cursor. A crash between the two is not a miss.
-  const began = ({ name, recipe, waiting }: Cursor) =>
+  const began = ({ name, recipe }: Cursor, due: number) =>
     runs
       .entries(recipe)
       .some(
@@ -99,49 +105,54 @@ export function scheduler({
           e.kind === 'run' &&
           e.trigger.kind === 'schedule' &&
           e.trigger.name === name &&
-          Date.parse(e.trigger.due) === waiting,
+          Date.parse(e.trigger.due) === due,
       );
 
   function recordStoppedTime() {
     const now = clock.now();
     for (const c of cursors.values()) {
-      const waited = c.waiting !== null && !began(c) ? [c.waiting] : [];
-      note(c, 'missed', [...waited, ...passed(c, now)], 'The Hub was stopped.');
+      // A run saves its entries before its cursor. A crash between the two is not a miss.
+      const waited = c.waiting !== null && !began(c, c.waiting) ? [c.waiting] : [];
+      const reason = 'The Hub was stopped or had no valid workspace.';
+      note(c, 'missed', [...waited, ...passed(c, now)], reason);
       c.waiting = null;
-      c.through = Math.max(c.through, now);
+      c.through = now;
     }
     if (cursors.size) {
       save();
     }
   }
 
-  async function start(key: string, due: number) {
-    // An edit since the last tick can drop this run.
-    await tick();
+  function settle(key: string, due: number) {
     const c = cursors.get(key);
-    if (lifetime.closed || c?.waiting !== due) {
-      return;
-    }
-    const settle = () => {
+    if (c?.waiting === due) {
       c.waiting = null;
       save();
-    };
-    const [schedules, fleet] = await Promise.all([
-      readSchedules(workspace).catch(() => []),
-      resolveFleet(workspace, c.recipe).catch(() => null),
-    ]);
-    const configured = schedules.find((s) => keyOf(s) === key && define(s) === c.definition);
-    if (!fleet || !configured) {
+    }
+  }
+  async function start(key: string, due: number) {
+    const waits = () => !lifetime.closed && cursors.get(key)?.waiting === due;
+    const c = cursors.get(key);
+    if (!c || !waits()) {
+      return;
+    }
+    const fleet = await resolveFleet(workspace, c.recipe).catch(() => null);
+    // Check again after the build. An edit in the meantime drops this run.
+    await tick();
+    if (!waits()) {
+      return;
+    }
+    if (!fleet || invalid) {
       note(c, 'missed', [due], 'The workspace was invalid when this run could start.');
-      settle();
+      settle(key, due);
       return;
     }
     running.add(key);
     try {
       await runTasks(context, {
-        calls: configured.calls,
+        calls: c.calls,
         fleet,
-        onSaved: settle,
+        onSaved: () => settle(key, due),
         preview: false,
         recipe: c.recipe,
         trigger: { due: iso(due), kind: 'schedule', name: c.name },
@@ -150,10 +161,33 @@ export function scheduler({
       running.delete(key);
     }
   }
+  async function startGuarded(key: string, due: number) {
+    try {
+      await start(key, due);
+    } catch {
+      if (!lifetime.closed) {
+        warn('Cannot save a scheduled run. Check Hub storage.');
+        unsaved.set(key, due);
+      }
+    }
+  }
+  // Storage may work again. Until this succeeds, the time stays on disk as waiting.
+  function recordUnsaved() {
+    for (const [key, due] of unsaved) {
+      const c = cursors.get(key);
+      if (c?.waiting === due) {
+        note(c, 'missed', [due], 'The Hub could not save this run.');
+        settle(key, due);
+      }
+      unsaved.delete(key);
+    }
+  }
 
-  function advance(c: Cursor, now: number, queue: { due: number; key: string }[]) {
-    const key = keyOf(c);
-    const times = passed(c, now);
+  /** Record the times that came too late, and return the ones that can still run. */
+  function recordLate(c: Cursor, now: number) {
+    // After a clock correction, a time can come round again. It never runs twice.
+    c.through = Math.min(c.through, now);
+    const times = passed(c, now).filter((due) => !began(c, due));
     const late = times.filter((due) => now - due > lateAfter);
     note(
       c,
@@ -163,16 +197,7 @@ export function scheduler({
         ? 'The workspace was invalid at this time.'
         : 'The Hub noticed this time too late. Its machine may have been asleep.',
     );
-    for (const due of times.slice(late.length)) {
-      if (c.waiting !== null || running.has(key)) {
-        note(c, 'skipped', [due], 'The previous run of this schedule had not finished.');
-      } else {
-        c.waiting = due;
-        queue.push({ due, key });
-      }
-    }
-    c.through = Math.max(c.through, now);
-    return times.length > 0;
+    return times.slice(late.length);
   }
 
   async function check() {
@@ -191,47 +216,64 @@ export function scheduler({
     if (lifetime.closed) {
       return;
     }
-    const now = clock.now();
+    recordUnsaved();
+    const before = structuredClone([...cursors]);
     const queue: { due: number; key: string }[] = [];
+    try {
+      if (advance(configured, clock.now(), queue)) {
+        save();
+      }
+    } catch (error) {
+      // Decide these times again at the next check.
+      cursors.clear();
+      for (const [key, c] of before) {
+        cursors.set(key, c);
+      }
+      throw error;
+    }
+    invalid = false;
+    for (const { due, key } of queue.toSorted((a, b) => a.due - b.due)) {
+      slot.wait(async () => startGuarded(key, due));
+    }
+  }
+  function advance(
+    configured: ConfiguredSchedule[],
+    now: number,
+    queue: { due: number; key: string }[],
+  ) {
     const wanted = new Map(configured.map((s) => [keyOf(s), s]));
     let changed = false;
     for (const [key, c] of cursors) {
       const next = wanted.get(key);
-      if (next && define(next) === c.definition) {
-        changed = advance(c, now, queue) || changed;
-      } else {
+      const { through } = c;
+      const times = recordLate(c, now);
+      if (!next || define(next) !== c.definition) {
         const waited = c.waiting === null ? [] : [c.waiting];
-        note(
-          c,
-          'skipped',
-          [...waited, ...passed(c, now)],
-          'The schedule changed before it started.',
-        );
+        note(c, 'skipped', [...waited, ...times], 'The schedule changed before it started.');
         cursors.delete(key);
         changed = true;
+        continue;
       }
+      for (const due of times) {
+        if (c.waiting !== null || running.has(key)) {
+          note(c, 'skipped', [due], 'The previous run of this schedule had not finished.');
+        } else {
+          c.waiting = due;
+          queue.push({ due, key });
+        }
+      }
+      changed ||= through > now || passed(c, now).length > 0;
+      c.through = now;
     }
     for (const [key, s] of wanted) {
       if (!cursors.has(key)) {
-        const { name, recipe, timing } = s;
-        cursors.set(key, {
-          definition: define(s),
-          name,
-          recipe,
-          through: now,
-          timing,
-          waiting: null,
-        });
+        const { calls, name, recipe, timing } = s;
+        const definition = define(s);
+        cursors.set(key, { calls, definition, name, recipe, through: now, timing, waiting: null });
         changed = true;
       }
     }
-    invalid = false;
-    if (changed) {
-      save();
-    }
-    for (const { due, key } of queue.toSorted((a, b) => a.due - b.due)) {
-      slot.wait(async () => start(key, due));
-    }
+    return changed;
   }
   /** Compare the clock with the workspace. Concurrent calls share one check. */
   async function tick() {
