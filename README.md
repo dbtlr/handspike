@@ -58,4 +58,13 @@ The example `fleet.json` also has two schedules. They start nothing on a Node un
 
 List your devices' public keys and each Node's login accounts in `fleet.json`. Then preview and apply the change from the Hub machine, using an SSH login you already have. See [device access](docs/access.md) for the declaration, the sudo password and what happens when a login breaks.
 
+The same declaration opens a session on a Node by its name, or runs one command there, while the Hub service or the Agent is stopped:
+
+```sh
+handspike ssh node-b --state ./hub --fleet ./fleet
+handspike ssh node-b --state ./hub --fleet ./fleet -- uptime
+```
+
+See [open a session](docs/access.md#open-a-session) for the accounts, the exit status and the session record.
+
 See the [principles](docs/principles.md), [architecture](docs/architecture.md), [glossary](docs/glossary.md) and [test rig](packages/test-rig/README.md).

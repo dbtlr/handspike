@@ -192,6 +192,8 @@ test('a schedule that could not run runs once when it can, not once per missed t
     await expect
       .poll(async () => (await w.entries()).filter((e) => e.kind === 'run').length)
       .toBe(count);
+    // eslint-disable-next-line no-await-in-loop
+    await w.idle();
   }
   await w.connect(true, true, true);
   await w.settled(4);

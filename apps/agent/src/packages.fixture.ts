@@ -62,14 +62,16 @@ export const tasks=defineTasks({input,state,settings:z.strictObject({}),tasks:{u
   const history = async () => (await readHistory(w.state, 'sample')).entries;
   const attempts = async () => (await history()).filter((e): e is Attempt => e.kind === 'apply');
   const runs = async () => (await history()).filter((e): e is Run => e.kind === 'run');
-  const settledAll = async (timeout = 8000) =>
-    expect
+  const settledAll = async (timeout = 8000) => {
+    await expect
       .poll(
         async () =>
           [...(await attempts()), ...(await runs())].filter((e) => e.outcome === 'owed').length,
         { timeout },
       )
       .toBe(0);
+    await w.idle();
+  };
   return {
     ...w,
     actions: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),

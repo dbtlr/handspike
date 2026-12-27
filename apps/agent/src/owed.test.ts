@@ -14,6 +14,7 @@ const ended = async (w: Setup) => {
   await expect
     .poll(async () => (await runs(w)).every((r) => r.outcome !== 'owed'), { timeout: 5000 })
     .toBe(true);
+  await w.idle();
   return runs(w);
 };
 
