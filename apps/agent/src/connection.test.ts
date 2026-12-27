@@ -82,6 +82,8 @@ test('the Agent credential cannot read status, pair another Node or authorize a 
   const peer = verifiedHub(pair.origin, pair.anchor);
   const headers = { authorization: `Bearer ${pair.token}` };
   expect((await peer.fetch('/status', { headers })).status).toBe(401);
+  expect((await peer.fetch('/inventory/sample', { headers })).status).toBe(401);
+  expect((await peer.fetch('/inventory/sample', { headers, method: 'POST' })).status).toBe(401);
   expect((await peer.fetch('/pair/node-b', { headers, method: 'POST' })).status).toBe(401);
   const res = await peer.fetch('/agent/node-a', {
     headers: { authorization: `Bearer ${'0'.repeat(64)}` },

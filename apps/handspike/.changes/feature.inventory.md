@@ -1,0 +1,1 @@
+- Read dated recipe inventory through `handspike inventory` or MCP and request a fresh reading from connected Nodes that opted in.

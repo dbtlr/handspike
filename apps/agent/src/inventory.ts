@@ -1,0 +1,98 @@
+import {
+  authority,
+  command,
+  inventoryLimit,
+  observation,
+  readTimeout,
+} from '@handspike/api/inventory.js';
+import type { Observation } from '@handspike/api/inventory.js';
+import type { Host } from '@loomcli/core';
+
+// The child checks its real identity before loading the trusted module. Keep the
+// bundle and inputs on stdin, out of process listings. No task runs in the Agent.
+const worker = `
+import {userInfo} from 'node:os'
+const task = await Bun.stdin.json()
+const user = userInfo()
+const name = Bun.spawnSync(['/usr/bin/id', '-un'])
+process.env.HOME = user.homedir
+if (!process.geteuid() || !name.success || name.stdout.toString().trim() !== task.authority.account || process.platform !== task.authority.os)
+  throw new Error('Wrong execution identity')
+const url = 'data:text/javascript;base64,' + Buffer.from(task.code).toString('base64')
+const read = (await import(url)).default
+const result = await read(task.groups)
+await Bun.write(Bun.stdout, JSON.stringify(result))
+`;
+
+export function inventoryRunner(
+  host: Pick<Host, 'platform' | 'program' | 'spawn'>,
+  account: string,
+  sudo: boolean,
+) {
+  const permit = authority.parse({ account, os: host.platform });
+  let active = false;
+  async function run(raw: unknown, signal: AbortSignal) {
+    const task = command.parse(raw);
+    async function invoke(): Promise<Observation | null> {
+      if (
+        active ||
+        signal.aborted ||
+        permit.os !== task.authority.os ||
+        permit.account !== task.authority.account
+      ) {
+        return null;
+      }
+      const binary = host.program[0];
+      if (!binary) {
+        return null;
+      }
+      const runtime = [binary, '--no-install', '--no-macros', '--no-env-file', '-e', worker];
+      const [program, ...args] = sudo
+        ? [
+            '/usr/bin/sudo',
+            '-n',
+            '-H',
+            '-u',
+            account,
+            '--',
+            '/usr/bin/env',
+            'BUN_BE_BUN=1',
+            ...runtime,
+          ]
+        : runtime;
+      active = true;
+      try {
+        const stop = AbortSignal.any([signal, AbortSignal.timeout(readTimeout - 1000)]);
+        const proc = host.spawn(program!, args, {
+          cwd: '/',
+          env: { BUN_BE_BUN: '1', PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+          input: JSON.stringify(task),
+          processGroup: true,
+          signal: stop,
+          stderr: 'ignore',
+        });
+        const result = await proc.exited;
+        if (
+          result.kind !== 'exited' ||
+          result.code !== 0 ||
+          result.stdout.bytes.length > inventoryLimit
+        ) {
+          return null;
+        }
+        return observation.parse(JSON.parse(result.stdout.text));
+      } catch {
+        return null;
+      } finally {
+        active = false;
+      }
+    }
+    const result = await invoke();
+    const { id, revision } = task;
+    const answer = JSON.stringify({ id, result, revision });
+    return Buffer.byteLength(answer) > inventoryLimit
+      ? JSON.stringify({ id, result: null, revision })
+      : answer;
+  }
+  return { permit, run };
+}
+export type InventoryRunner = ReturnType<typeof inventoryRunner>;
