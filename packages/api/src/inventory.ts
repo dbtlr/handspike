@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { changeRequest, changeReply } from './changes.js';
 import { nodeName } from './connection.js';
+import { taskReply, taskRequest } from './tasks.js';
 
 export const accountName = z
   .string()
@@ -9,7 +10,10 @@ export const accountName = z
   .refine((value) => value.toLowerCase() !== 'root');
 export const platform = z.enum(['darwin', 'linux']);
 export const authority = z.strictObject({ account: accountName, os: platform });
-export const permission = authority.extend({ allowApply: z.boolean().optional() });
+export const permission = authority.extend({
+  allowApply: z.boolean().optional(),
+  allowScheduled: z.boolean().optional(),
+});
 export type Permission = z.infer<typeof permission>;
 export type Authority = z.infer<typeof authority>;
 
@@ -58,11 +62,12 @@ export const command = z.strictObject({
   groups,
   id: z.uuid(),
   revision: field,
+  task: taskRequest.optional(),
 });
 export type InventoryCommand = z.infer<typeof command>;
 export const reply = z.strictObject({
   id: z.uuid(),
-  result: z.union([observation, changeReply]).nullable(),
+  result: z.union([observation, changeReply, taskReply]).nullable(),
   revision: field,
 });
 export const reading = observation.safeExtend({ receivedAt: z.iso.datetime(), revision: field });

@@ -9,12 +9,12 @@ const tap = z.string().regex(/^[a-z0-9_][a-z0-9_.-]*\/[a-z0-9_][a-z0-9_.-]*$/u);
 const token = z
   .string()
   .regex(/^(?:[a-z0-9_][a-z0-9_.-]*\/[a-z0-9_][a-z0-9_.-]*\/)?[a-z0-9_][a-z0-9_+@.-]*$/u);
-const input = z.strictObject({
+export const input = z.strictObject({
   casks: z.array(token).optional(),
   formulae: z.array(token).optional(),
   taps: z.array(tap).optional(),
 });
-const state = z.strictObject({
+export const state = z.strictObject({
   adopted: z.boolean(),
   sources: z.array(z.string()),
   versions: z.array(z.string()),

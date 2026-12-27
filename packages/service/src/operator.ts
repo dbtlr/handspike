@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { plans, history, attempt, changeTimeout } from '@handspike/api/changes.js';
+import { plans, attempt, changeTimeout } from '@handspike/api/changes.js';
 import { credential, endpoint, statusRows } from '@handspike/api/connection.js';
 import { inventoryAnswer } from '@handspike/api/inventory.js';
+import { findings, history, runs } from '@handspike/api/tasks.js';
+import type { RunRequest } from '@handspike/api/tasks.js';
 import { EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 
 import { verifiedHub } from './verified-hub.js';
@@ -30,7 +32,13 @@ export async function readInventory(state: string, recipe: string, refresh: bool
   return inventoryAnswer.parse(await response.json());
 }
 
-async function operatorRequest(state: string, route: string, post: boolean, timeout: number) {
+async function operatorRequest(
+  state: string,
+  route: string,
+  post: boolean,
+  timeout: number | null,
+  body?: string,
+) {
   try {
     const path = join(state, 'operator.json');
     const { origin, anchor, operator } = operatorFile.parse(JSON.parse(readFileSync(path, 'utf8')));
@@ -38,7 +46,8 @@ async function operatorRequest(state: string, route: string, post: boolean, time
     const response = await peer.fetch(route, {
       headers: { authorization: `Bearer ${operator}` },
       method: post ? 'POST' : 'GET',
-      signal: AbortSignal.timeout(timeout),
+      ...(body === undefined ? {} : { body }),
+      ...(timeout === null ? {} : { signal: AbortSignal.timeout(timeout) }),
     });
     if (response.status === 409) {
       throw new ConnectionError(
@@ -48,6 +57,11 @@ async function operatorRequest(state: string, route: string, post: boolean, time
     if (response.status === 422 && route.startsWith('/apply/')) {
       throw new ConnectionError(
         'Check history for this plan. Use a fresh plan if it was consumed or replaced.',
+      );
+    }
+    if (response.status === 422 && route.startsWith('/run/')) {
+      throw new ConnectionError(
+        'Check the recipe name, --node, and the Hub --fleet directory. History shows a run that started.',
       );
     }
     if (response.status === 422 || response.status === 400) {
@@ -112,4 +126,14 @@ export async function readHistory(state: string, recipe: string, node?: string) 
     5000,
   );
   return history.parse(await response.json());
+}
+/** Waits as long as the run takes. The Hub finishes it even if this caller goes away. */
+export async function runTask(state: string, recipe: string, call: RunRequest) {
+  const body = JSON.stringify(call);
+  const response = await operatorRequest(state, `/run/${recipe}`, true, null, body);
+  return runs.parse(await response.json());
+}
+export async function readFindings(state: string, recipe: string) {
+  const response = await operatorRequest(state, `/findings/${recipe}`, false, 5000);
+  return findings.parse(await response.json());
 }

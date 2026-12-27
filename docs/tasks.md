@@ -93,7 +93,7 @@ The Hub saves the planned actions as `unattempted`. It then sends each one separ
 
 - After a failed action the remaining items on that Node still run.
 - After an uncertain action, or when the Node’s connection is lost between actions, the rest of that Node’s items are unattempted.
-- Each start, inspection and action has 30 minutes.
+- Each start, inspection and action has 30 minutes. An action already sent keeps running if the connection drops, so a brief loss never kills an upgrade halfway. Its result is then uncertain.
 
 An inspection reports one or more named checks. `covered` lists every subject the check examined, including subjects it established are absent. `uncovered` lists subjects it could not examine. `known` gives the subjects of the stored findings of each check. A completed check lists every one of its known subjects as covered or uncovered, so a warning about a package that is gone can clear. A finding’s subject must be covered, and its ID is unique within the check. Reasons and messages are limited to 512 characters. Keep raw output, credentials and private state out of all of these values.
 
@@ -157,7 +157,7 @@ An operator run on a disconnected Node is `refused`. A scheduled one is `missed`
 
 Before a task starts the Hub saves its entry as `uncertain` with no finish time, then replaces it as results arrive. An interrupted run stays uncertain, with the results already verified. Nothing resumes or repeats it. A preview returns the same entries and is not saved. Its `steps` list every planner item, including those that `quiet` counts, all `unattempted`. An inspection has no preview, so that request is refused and changes no findings. A run does not spend a pending plan. The plan becomes stale if the run changed what it was reviewed against.
 
-`handspike run` returns `{ recipe, entries: Run[] }`. History returns previews, attempts, runs and unstarted schedules in journal order. A `--node` filter keeps schedule entries, because they concern every Node.
+`handspike run` returns `{ recipe, entries: Run[] }`. History returns previews, attempts, runs and unstarted schedules in the order they were recorded or started. A `--node` filter keeps schedule entries, because they concern every Node.
 
 ## Due, waiting and missed
 

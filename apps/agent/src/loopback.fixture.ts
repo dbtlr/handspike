@@ -73,7 +73,14 @@ export async function setup() {
   const w = workspace();
   writeFileSync(w.source, example);
   const { state, fleet, account, host } = w;
-  const start = (listen: string) => startHub(state, listen, runOpenssl, () => {}, { fleet, host });
+  // Tests move this clock and check schedules themselves.
+  const clock = {
+    everyMs: 3_600_000,
+    now: () => clock.time,
+    time: Date.parse('2027-01-10T12:00:00Z'),
+  };
+  const start = (listen: string) =>
+    startHub(state, listen, runOpenssl, () => {}, { fleet, host }, clock);
   let hub = await start('127.0.0.1:0');
   const listen = new URL(hub.origin).host;
   let control = new AbortController();
@@ -84,14 +91,14 @@ export async function setup() {
   await request(state, 'node-a');
   const file = join(state, 'pairings/node-a.json');
   const pair = pairing.parse(JSON.parse(readFileSync(file, 'utf8')));
-  const connect = async (optIn = true, allowApply = false) => {
+  const connect = async (optIn = true, allowApply = false, allowScheduled = false) => {
     control.abort();
     control = new AbortController();
     connectAgent(
       pair,
       control.signal,
       () => {},
-      optIn ? inventoryRunner(host, account, false, allowApply) : undefined,
+      optIn ? inventoryRunner(host, account, false, allowApply, allowScheduled) : undefined,
     );
     await expect.poll(async () => (await readStatus(state))[0]?.status).toBe('connected');
   };
@@ -102,7 +109,25 @@ export async function setup() {
   };
   const read = async (refresh = false) =>
     (await readInventory(state, 'sample', refresh)).entries[0]!;
-  return { ...w, connect, pair, read, restart };
+  const stop = async () => {
+    control.abort();
+    await hub.stop();
+  };
+  const checkAt = async (time: string) => {
+    clock.time = Date.parse(time);
+    await hub.checkSchedules();
+  };
+  return {
+    ...w,
+    checkAt,
+    clock,
+    connect,
+    disconnect: () => control.abort(),
+    pair,
+    read,
+    restart,
+    stop,
+  };
 }
 
 export async function changeSetup() {

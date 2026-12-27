@@ -1,7 +1,8 @@
 import { resolve } from 'node:path';
 
-import type { Attempt, History, Plans } from '@handspike/api/changes.js';
+import type { Attempt, Plans } from '@handspike/api/changes.js';
 import { nodeName } from '@handspike/api/connection.js';
+import type { History } from '@handspike/api/tasks.js';
 import { applyPlan, planChanges, readHistory } from '@handspike/service/operator.js';
 import { Command } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';
@@ -61,7 +62,8 @@ export const applyCommand = new Command('apply', {
   });
 
 export const historyCommand = new Command('history', {
-  description: 'Read dated previews and apply attempts, including interrupted work.',
+  description:
+    'Read dated plans, apply attempts and task runs, including interrupted or missed work.',
   extensions: [
     mcpCommand({ annotations: { destructive: false, openWorld: false, readOnly: true } }),
   ],

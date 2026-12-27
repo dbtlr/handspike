@@ -6,9 +6,35 @@ type Group = {
   taps?: string[] | undefined;
 };
 export type Probe = { read: (args: string[], signal?: AbortSignal) => Promise<string | undefined> };
+/** Upgrades use other settings, and a report can matter even when Homebrew exits with an error. */
+export type Brew = Probe & {
+  report: (args: string[]) => Promise<string>;
+  upgrade: (args: string[]) => Promise<boolean>;
+};
 export type Kind = 'formula' | 'cask' | 'tap';
 
-export function findBrew(): Probe | null {
+const quietEnv = {
+  HOMEBREW_NO_ANALYTICS: '1',
+  HOMEBREW_NO_AUTOREMOVE: '1',
+  HOMEBREW_NO_AUTO_UPDATE: '1',
+  HOMEBREW_NO_ENV_HINTS: '1',
+  NONINTERACTIVE: '1',
+};
+const readEnv = {
+  ...quietEnv,
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1',
+  HOMEBREW_NO_INSTALL_CLEANUP: '1',
+  HOMEBREW_NO_INSTALL_UPGRADE: '1',
+};
+// Homebrew keeps dependents working and removes the old version of what it upgraded. The long
+// period keeps its cleanup of every other package from running.
+const upgradeEnv = {
+  ...quietEnv,
+  HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS: '36500',
+  HOMEBREW_NO_ASK: '1',
+};
+
+export function findBrew(): Brew | null {
   const mac = process.platform === 'darwin';
   const path = mac
     ? '/opt/homebrew/bin:/usr/local/bin'
@@ -17,41 +43,37 @@ export function findBrew(): Probe | null {
   if (!brew) {
     return null;
   }
+  async function invoke(args: string[], env: Record<string, string>, signal?: AbortSignal) {
+    const child = Bun.spawn([brew!, ...args], {
+      cwd: '/',
+      detached: Boolean(signal),
+      env: { ...Bun.env, ...env },
+      stderr: 'ignore',
+      stdout: 'pipe',
+    });
+    // Brew may leave a descendant holding stdout. End the whole optional lookup.
+    function stop() {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        /* Already exited. */
+      }
+    }
+    signal?.addEventListener('abort', stop, { once: true });
+    try {
+      const [text, exit] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      return { ok: exit === 0, text: text.trim() };
+    } finally {
+      signal?.removeEventListener('abort', stop);
+    }
+  }
   return {
     async read(args, signal) {
-      const child = Bun.spawn([brew, ...args], {
-        cwd: '/',
-        detached: Boolean(signal),
-        env: {
-          ...Bun.env,
-          HOMEBREW_NO_ANALYTICS: '1',
-          HOMEBREW_NO_AUTOREMOVE: '1',
-          HOMEBREW_NO_AUTO_UPDATE: '1',
-          HOMEBREW_NO_ENV_HINTS: '1',
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1',
-          HOMEBREW_NO_INSTALL_CLEANUP: '1',
-          HOMEBREW_NO_INSTALL_UPGRADE: '1',
-          NONINTERACTIVE: '1',
-        },
-        stderr: 'ignore',
-        stdout: 'pipe',
-      });
-      // Brew may leave a descendant holding stdout. End the whole optional lookup.
-      function stop() {
-        try {
-          process.kill(-child.pid, 'SIGKILL');
-        } catch {
-          /* Already exited. */
-        }
-      }
-      signal?.addEventListener('abort', stop, { once: true });
-      try {
-        const [text, exit] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-        return exit === 0 ? text.trim() : undefined;
-      } finally {
-        signal?.removeEventListener('abort', stop);
-      }
+      const { ok, text } = await invoke(args, readEnv, signal);
+      return ok ? text : undefined;
     },
+    report: async (args) => (await invoke(args, readEnv)).text,
+    upgrade: async (args) => (await invoke(args, upgradeEnv)).ok,
   };
 }
 
@@ -83,7 +105,7 @@ function parse<T>(schema: z.ZodType<T>, text: string | undefined): T | undefined
   }
 }
 const lines = (text: string) => text.split(/\r?\n/u).filter(Boolean);
-const short = (name: string) => name.slice(name.lastIndexOf('/') + 1);
+export const short = (name: string) => name.slice(name.lastIndexOf('/') + 1);
 const now = () => new Date().toISOString();
 
 // Brew reports full names and installed versions in mutually exclusive modes.
@@ -188,7 +210,11 @@ async function metadata(probe: Probe, ms: number, hasPackages: boolean) {
   }
 }
 
-export async function readBrew(groups: Group[], probe = findBrew(), lookupMs = 15000) {
+export async function readBrew(
+  groups: Group[],
+  probe: Probe | null = findBrew(),
+  lookupMs = 15000,
+) {
   const started = performance.now();
   if (!probe) {
     return {

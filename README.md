@@ -44,4 +44,14 @@ On a disposable Node with Homebrew, use the workspace above and replace the exam
 
 Removing the last selection of a managed package proposes an uninstall, including for an adopted package. To leave it installed, generate a separate plan with `--node node-a --hand-back` instead. Review that plan before applying. An inventory refresh never approves changes. See [reviewed changes](docs/changes.md) for withdrawal, verification and failure handling. The same three commands are available over operator MCP.
 
+## Update on request or on a schedule
+
+A task upgrades packages that a reviewed plan already adopted or installed. It never adds or removes one.
+
+1. Preview with `handspike run --state ./hub --recipe homebrew --task update --input '{"formulae":["gh"]}' --preview`. Leave out `--input` to cover every managed formula.
+2. Run the same command without `--preview`. The Agent needs `--allow-apply`. The result lists each upgrade, anything held back and other packages that moved with it.
+3. Run `handspike run --state ./hub --recipe homebrew --task inspect`, then `handspike findings --state ./hub --recipe homebrew` to read lasting warnings about deprecated packages.
+
+The example `fleet.json` also has two schedules. They start nothing on a Node until its Agent has both `--allow-apply` and `--allow-scheduled`. The Hub must be running at the scheduled time. A missed time is recorded in history and does not run later. Setting `"settings": { "vulnerabilityLookup": true }` on the recipe adds a vulnerability check, which sends the names and versions of installed formulae to OSV.dev. See [recipe tasks](docs/tasks.md) for schedules, permissions and outcomes.
+
 See the [principles](docs/principles.md), [architecture](docs/architecture.md), [glossary](docs/glossary.md) and [test rig](packages/test-rig/README.md).

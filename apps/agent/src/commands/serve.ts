@@ -27,7 +27,12 @@ export const serveCommand = new Command('serve', {
     description: 'Allow reviewed changes under the inventory account.',
     type: 'boolean',
   })
+  .option('allow-scheduled', {
+    description: 'Also allow tasks that a Hub schedule starts, without a request.',
+    type: 'boolean',
+  })
   .requires('allow-apply', 'inventory-as')
+  .requires('allow-scheduled', 'allow-apply')
   .requires('inventory-sudo', 'inventory-as')
   .action(async ({ host, options, signal, out }) => {
     const path = resolve(host.cwd, options.pairing);
@@ -43,6 +48,7 @@ export const serveCommand = new Command('serve', {
             options['inventory-as'],
             options['inventory-sudo'],
             options['allow-apply'],
+            options['allow-scheduled'],
           )
         : undefined;
       connectAgent(
