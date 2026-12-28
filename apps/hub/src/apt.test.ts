@@ -16,6 +16,7 @@ function fixture(records = listing) {
   const calls: string[][] = [];
   const replies = new Map<string, string>([
     ['dpkg', 'arm64'],
+    ['1:2.0-1 gt 1:1.0-1', ''],
     ['dpkg-query', records],
   ]);
   const files = new Map([['/var/lib/dpkg/status', 10]]);
@@ -26,6 +27,12 @@ function fixture(records = listing) {
     },
     async read(args) {
       calls.push(args);
+      if (args.includes('Optional: yes') && args.includes('Architecture: all')) {
+        return replies.get('optional') ?? '';
+      }
+      if (args[1] === '--compare-versions') {
+        return replies.get(args.slice(2).join(' '));
+      }
       return replies.get(args.includes('--no-release-info') ? 'expected' : args[0]!);
     },
     async release(file: string) {
@@ -343,4 +350,100 @@ test('omit a foreign target only when the source excludes that architecture', as
     status: 'present',
   });
   expect(rows.find((r) => r.key === 'tool:arm64')).toMatchObject({ offer: 'available' });
+});
+
+test('Debian equality needs an indexed candidate and a successful comparison', async () => {
+  const { inventory, files, replies } = fixture('tool\tarm64\tinstall ok installed\t1.01');
+  replies.set('expected', '/lists/main');
+  replies.set('apt-get', '/lists/main');
+  files.set('/lists/main', 10);
+  replies.set(
+    'apt-cache',
+    `tool:
+  Installed: 1.1
+  Candidate: 1.1
+  Version table:
+ *** 1.1 500
+        500 https://example.com/debian stable/main arm64 Packages
+        100 /var/lib/dpkg/status`,
+  );
+  const read = async () => (await inventory({})).rows.find((row) => row.key === 'tool:arm64');
+  expect(await read()).toMatchObject({ offer: 'unknown' });
+  replies.set('1.1 eq 1.01', '');
+  expect(await read()).toMatchObject({ candidate: '1.1', offer: 'current', version: '1.01' });
+  files.delete('/lists/main');
+  expect(await read()).toMatchObject({ offer: 'unknown' });
+});
+
+test('every apt read disables both writable binary caches', async () => {
+  const { calls, inventory } = fixture();
+  await inventory({});
+  for (const program of ['apt-get', 'apt-cache']) {
+    const commands = calls.filter((args) => args[0] === program);
+    expect(commands.length).toBeGreaterThan(0);
+    for (const args of commands) {
+      expect(args.join(' ')).toContain('-o Dir::Cache::pkgcache=');
+      expect(args.join(' ')).toContain('-o Dir::Cache::srcpkgcache=');
+    }
+  }
+});
+
+test('an omitted component index needs positive Release evidence before it can be skipped', async () => {
+  const { inventory, releases, path, name } = suite('contrib', 'arm64');
+  const arch = 'Architectures: arm64\n';
+  const components = 'Components: main updates/contrib\n';
+  const sums = `SHA256:\n ${'a'.repeat(64)} 24 main/binary-arm64/Packages\n`;
+  const read = async (text: string) => {
+    releases.set(`${path}Release`, text);
+    return (await inventory({})).rows.find((row) => row.key === 'indexes');
+  };
+  const missing = { expected: 2, present: 1, status: 'missing' };
+  expect(await read(arch + components)).toMatchObject(missing);
+  expect(await read(components + sums)).toMatchObject(missing);
+  expect(await read(`${arch}Components: main\n${sums}`)).toMatchObject(missing);
+  expect(
+    await read(`${arch + components}SHA256:\n abc 13 main/binary-arm64/Packages\n`),
+  ).toMatchObject(missing);
+  expect(await read(`${arch + components + sums} ${'b'.repeat(64)} 18 ${name}.xz\n`)).toMatchObject(
+    missing,
+  );
+  expect(await read(arch + components + sums)).toMatchObject({
+    expected: 1,
+    present: 1,
+    status: 'present',
+  });
+});
+
+test('a separate binary-all index affects both completeness and the observed date range', async () => {
+  const { replies, inventory, files, releases } = fixture();
+  const prefix = '/lists/example_dists_stable_';
+  const native = `${prefix}main_binary-arm64_Packages`;
+  const shared = `${prefix}main_binary-all_Packages`;
+  replies.set('expected', `${native}\tmain/binary-arm64/Packages\tarm64`);
+  replies.set('optional', `${shared}\tmain/binary-all/Packages\tall`);
+  replies.set('apt-get', native);
+  replies.set('apt-cache', policy);
+  files.set(native, Date.parse('2026-01-01T00:00:00Z'));
+  const read = async (text: string) => {
+    releases.set(`${prefix}InRelease`, text);
+    return (await inventory({})).rows.find((row) => row.key === 'indexes');
+  };
+  const main = 'Architectures: arm64 all\nComponents: main\n';
+  const sums = `SHA256:\n ${'a'.repeat(64)} 24 main/binary-all/Packages\n`;
+  const inline = { expected: 1, present: 1, status: 'present' };
+  expect(await read('')).toMatchObject(inline);
+  expect(await read(main)).toMatchObject(inline);
+  expect(await read(`Architectures: arm64\n${sums}`)).toMatchObject(inline);
+  expect(await read(`${main}No-Support-for-Architecture-all: Packages\n${sums}`)).toMatchObject(
+    inline,
+  );
+  expect(await read(main + sums)).toMatchObject({ expected: 2, present: 1, status: 'missing' });
+  expect((await inventory({})).rows.find((row) => row.key === 'tool:arm64')).toMatchObject({
+    offer: 'unknown',
+  });
+  replies.set('apt-get', `${native}\n${shared}.lz4`);
+  files.set(`${shared}.lz4`, Date.parse('2024-12-01T00:00:00Z'));
+  const both = { expected: 2, oldest: '2024-12-01T00:00:00.000Z', present: 2, status: 'present' };
+  expect(await read(main + sums)).toMatchObject(both);
+  expect(await read(`Architectures: arm64\n${sums}`)).toMatchObject(both);
 });

@@ -33,6 +33,9 @@ const local: Reader = {
   },
 };
 
+// Even indextargets may regenerate apt's binary caches when the account can write them.
+const memoryOnly = ['-o', 'Dir::Cache::pkgcache=', '-o', 'Dir::Cache::srcpkgcache='];
+
 const selector = z
   .string()
   .regex(/^[a-z0-9][a-z0-9+.-]+(?::(?!(?:all|native)$)[a-z0-9]+(?:-[a-z0-9]+)*)?$/u)
@@ -71,27 +74,83 @@ const indexes = z.strictObject({
   status: z.enum(['unknown', 'missing', 'present']),
 });
 
-// A missing file alone cannot distinguish a skipped target from a failed fetch.
-// Match only the Release belonging to this suite and the exact uncompressed index.
-async function skipped(reader: Reader, file: string, meta: string, arch: string) {
-  const suffix = meta.replaceAll('/', '_');
-  if (!file.endsWith(`_${suffix}`)) {
+// A Release can describe a suite with no packages for one of its components.
+// Only infer that omission from a usable checksum table and explicit coverage.
+function releaseInfo(text: string) {
+  const sizes = new Map<string, number>();
+  let width = 0;
+  for (const line of text.split(/\r?\n/u)) {
+    if (!/^[ \t]/u.test(line)) {
+      width = line === 'SHA256:' ? 64 : 0;
+      if (line === 'SHA512:') {
+        width = 128;
+      }
+    } else if (width) {
+      const [, digest, size, path] = /^\s+([a-f\d]+)\s+(\d+)\s+(\S+)\s*$/iu.exec(line) ?? [];
+      if (digest?.length === width && path) {
+        sizes.set(path, Number(size));
+      }
+    }
+  }
+  const architectures = /^Architectures:[ \t]+(.+)$/mu.exec(text)?.[1]?.trim().split(/\s+/u) ?? [];
+  const components = /^Components:[ \t]+(.+)$/mu.exec(text)?.[1]?.trim().split(/\s+/u) ?? [];
+  const inline =
+    /^No-Support-for-Architecture-all:[ \t]+(.+)$/mu.exec(text)?.[1]?.trim().split(/\s+/u) ?? [];
+  return { architectures, components, inline, sizes };
+}
+
+// Several targets can share a suite, and a Release can be hundreds of KB.
+function releaseReader(reader: Reader) {
+  const cache = new Map<string, Promise<ReturnType<typeof releaseInfo> | undefined>>();
+  async function load(prefix: string) {
+    const text =
+      (await reader.release(`${prefix}InRelease`)) ?? (await reader.release(`${prefix}Release`));
+    return text ? releaseInfo(text) : undefined;
+  }
+  return (file: string, meta: string) => {
+    const suffix = meta.replaceAll('/', '_');
+    if (!file.endsWith(`_${suffix}`)) {
+      return undefined;
+    }
+    const prefix = file.slice(0, -suffix.length);
+    const result = cache.get(prefix) ?? load(prefix);
+    cache.set(prefix, result);
+    return result;
+  };
+}
+
+function skipped(
+  info: ReturnType<typeof releaseInfo> | undefined,
+  meta: string,
+  arch: string,
+  implicit: boolean,
+) {
+  if (!info) {
+    return implicit;
+  }
+  const { architectures, components, inline, sizes } = info;
+  const size = sizes.get(meta);
+  // Debian stable lists binary-all but ships those packages in the native index.
+  if (implicit) {
+    return !architectures.includes('all') || inline.includes('Packages') || !size;
+  }
+  if (size !== undefined) {
+    return size === 0;
+  }
+  if (architectures.length === 0) {
     return false;
   }
-  const prefix = file.slice(0, -suffix.length);
-  const release =
-    (await reader.release(`${prefix}InRelease`)) ?? (await reader.release(`${prefix}Release`));
-  if (!release) {
+  if (!architectures.includes(arch)) {
+    return true;
+  }
+  const component = /^(.+)\/binary-[^/]+\/Packages$/u.exec(meta)?.[1];
+  if (
+    !component ||
+    !components.some((entry) => entry === component || entry.split('/').at(-1) === component)
+  ) {
     return false;
   }
-  const architectures = /^Architectures:[ \t]+(.+)$/mu.exec(release)?.[1]?.trim();
-  const size = release
-    .split('\n')
-    .find((line) => line.endsWith(` ${meta}`) && /^\s+[\da-f]+\s+\d+\s+/iu.test(line));
-  if (size) {
-    return size.trim().split(/\s+/u)[1] === '0';
-  }
-  return Boolean(architectures && !architectures.split(/\s+/u).includes(arch));
+  return sizes.size > 0 && ![...sizes.keys()].some((key) => key.startsWith(`${meta}.`));
 }
 
 async function readIndexes(reader: Reader): Promise<z.infer<typeof indexes>> {
@@ -101,29 +160,40 @@ async function readIndexes(reader: Reader): Promise<z.infer<typeof indexes>> {
     name: 'Package indexes',
   };
   // Without --no-release-info apt may silently omit sources it has never fetched.
-  const args = ['apt-get', 'indextargets', 'Created-By: Packages', 'Optional: no'];
-  const required = await reader.read([
+  const args = ['apt-get', ...memoryOnly, 'indextargets', 'Created-By: Packages'];
+  const configured = [
     ...args,
     '--no-release-info',
     '--format',
     '$(FILENAME)\t$(METAKEY)\t$(ARCHITECTURE)',
-  ]);
+  ];
+  const required = await reader.read([...configured, 'Optional: no']);
+  const optional = await reader.read([...configured, 'Optional: yes', 'Architecture: all']);
   const actual = await reader.read([...args, '--format', '$(FILENAME)']);
-  if (required === undefined || actual === undefined) {
+  if (required === undefined || optional === undefined || actual === undefined) {
     return { ...base, status: 'unknown' };
   }
   const targets = new Set(required.split('\n').filter(Boolean));
+  const implicit = new Set(
+    optional.split('\n').filter((target) => target.endsWith('\tall') && !targets.has(target)),
+  );
+  const release = releaseReader(reader);
   const paths = new Map(
     actual.split('\n').map((path) => [path.replace(/\.(?:lz4|zst|xz|gz|bz2|lzma)$/u, ''), path]),
   );
   const readings = await Promise.all(
-    [...targets].map(async (target) => {
+    [...targets, ...implicit].map(async (target) => {
       const [path, meta, arch] = target.split('\t');
       if (!path) {
         return undefined;
       }
       const time = await reader.modified(paths.get(path) ?? path);
-      if (time === undefined && meta && arch && (await skipped(reader, path, meta, arch))) {
+      if (
+        time === undefined &&
+        meta &&
+        arch &&
+        skipped(await release(path, meta), meta, arch, implicit.has(target))
+      ) {
         return 'skipped';
       }
       return time;
@@ -223,13 +293,35 @@ function candidates(text: string, native: string) {
   return offers;
 }
 
+async function compare(
+  reader: Reader,
+  candidate: string,
+  installed: string,
+): Promise<Package['offer']> {
+  if (candidate === installed) {
+    return 'current';
+  }
+  const matches = async (op: string) =>
+    (await reader.read(['dpkg', '--compare-versions', candidate, op, installed])) !== undefined;
+  if (await matches('gt')) {
+    return 'available';
+  }
+  // Different spellings can compare equal. A failed comparison proves neither relation.
+  return (await matches('eq')) ? 'current' : 'unknown';
+}
+
 async function addOffers(reader: Reader, packages: Package[], native: string, complete: boolean) {
   // Bound argv and the size of each native report on development Nodes.
   for (let offset = 0; offset < packages.length; offset += 256) {
     const batch = packages.slice(offset, offset + 256);
     // Read one batch at a time to keep only one apt cache process resident.
     // eslint-disable-next-line no-await-in-loop
-    const output = await reader.read(['apt-cache', 'policy', ...batch.map((row) => row.key)]);
+    const output = await reader.read([
+      'apt-cache',
+      ...memoryOnly,
+      'policy',
+      ...batch.map((row) => row.key),
+    ]);
     if (!output) {
       continue;
     }
@@ -243,16 +335,9 @@ async function addOffers(reader: Reader, packages: Package[], native: string, co
       if (!row.installed || !row.version || !complete || !candidate.indexed) {
         continue;
       }
-      if (candidate.version === row.version) {
-        row.offer = 'current';
-      } else {
-        const args = ['dpkg', '--compare-versions', candidate.version, 'gt', row.version];
-        // Avoid spawning hundreds of dpkg processes on a Node with many upgrades.
-        // eslint-disable-next-line no-await-in-loop
-        if ((await reader.read(args)) !== undefined) {
-          row.offer = 'available';
-        }
-      }
+      // Keep dpkg processes serial on Nodes with many upgrade candidates.
+      // eslint-disable-next-line no-await-in-loop
+      row.offer = await compare(reader, candidate.version, row.version);
     }
   }
 }
