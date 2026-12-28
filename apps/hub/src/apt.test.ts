@@ -89,6 +89,11 @@ test('the recipe rejects invalid group data before running commands', async () =
   const names = [
     '--help',
     'tool:any',
+    'tool:linux-any',
+    'tool:any-amd64',
+    'tool:any-any',
+    'tool:gnu-any-any',
+    'tool:gnu-any-amd64',
     'tool:all',
     'tool:native',
     'ab:',
@@ -100,6 +105,26 @@ test('the recipe rejects invalid group data before running commands', async () =
     names.map((name) => expect(inventory({ base: { packages: [name] } })).rejects.toThrow()),
   );
   expect(calls).toEqual([]);
+});
+
+test('concrete multi-part architectures and package names containing any remain valid', async () => {
+  const { inventory } = fixture();
+  const { rows } = await inventory({
+    base: {
+      packages: [
+        'tool:hurd-i386',
+        'tool:musl-linux-amd64',
+        'libany-moose-perl',
+        'libany-moose-perl:amd64',
+      ],
+    },
+  });
+  expect(rows.filter((row) => row.selected).map((row) => row.key)).toEqual([
+    'tool:hurd-i386',
+    'tool:musl-linux-amd64',
+    'libany-moose-perl:arm64',
+    'libany-moose-perl:amd64',
+  ]);
 });
 
 test('an explicitly selected foreign package does not select a native package of the same name', async () => {

@@ -35,7 +35,8 @@ const local: Reader = {
 
 const selector = z
   .string()
-  .regex(/^[a-z0-9][a-z0-9+.-]+(?::(?!(?:any|all|native)$)[a-z0-9][a-z0-9-]*)?$/u);
+  .regex(/^[a-z0-9][a-z0-9+.-]+(?::(?!(?:all|native)$)[a-z0-9]+(?:-[a-z0-9]+)*)?$/u)
+  .refine((name) => !name.split(':')[1]?.split('-').includes('any'));
 const state = z.enum([
   'installed',
   'config-files',
