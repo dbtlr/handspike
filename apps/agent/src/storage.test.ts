@@ -122,7 +122,13 @@ export const tasks=defineTasks({input:group,state:z.string(),settings:z.strictOb
   onTestFinished(() => stop.abort());
   const pair = readFileSync(join(w.state, 'pairings/node-b.json'), 'utf8');
   const runner = inventoryRunner(w.host, w.account, false, true);
-  connectAgent(pairing.parse(JSON.parse(pair)), stop.signal, () => {}, runner);
+  const answers: string[] = [];
+  const run: typeof runner.run = async (...command) => {
+    const answer = await runner.run(...command);
+    answers.push(answer);
+    return answer;
+  };
+  connectAgent(pairing.parse(JSON.parse(pair)), stop.signal, () => {}, { ...runner, run });
   await expect
     .poll(async () => (await readStatus(w.state)).every((s) => s.status === 'connected'))
     .toBe(true);
@@ -138,6 +144,10 @@ export const tasks=defineTasks({input:group,state:z.string(),settings:z.strictOb
     .toBe(3);
   const unlock = lock(w.state);
   writeFileSync(gate('b'), '');
+  // A busy machine delays the answer. The pause after it lets the Hub fail to save it.
+  await expect
+    .poll(() => answers.some((answer) => answer.includes('updated')), { timeout: 10_000 })
+    .toBe(true);
   await Bun.sleep(300);
   unlock();
   await expect(planChanges(w.state, 'sample', 'node-b')).rejects.toThrow(/Another refresh/u);
