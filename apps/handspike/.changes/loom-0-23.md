@@ -1,2 +1,3 @@
 - Change the error for `--http` on `handspike mcp install`, `handspike mcp uninstall` and `handspike mcp config` to say that only `handspike mcp` takes it. It used to call the option unknown.
 - Fix `handspike mcp install` and `handspike mcp config` on Linux when the path of the `handspike` program is not UTF-8. They wrote a command that named a path that does not exist. They now fail with exit 1 and change nothing.
+- Fix `handspike`, `handspike-hub` and `handspike-agent` started in a folder that holds a `.env` or `bunfig.toml` file. They no longer read either file. Its values reached `handspike access`, and a `bunfig.toml` that Bun could not load stopped the program from starting.

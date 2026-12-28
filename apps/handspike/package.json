@@ -20,7 +20,7 @@
   "devDependencies": {
     "@handspike/test-rig": "workspace:*",
     "@handspike/testing": "workspace:*",
-    "@loomcli/loom": "0.22.0",
+    "@loomcli/loom": "0.23.0",
     "@loomcli/testing": "0.23.0",
     "vite-plus": "catalog:"
   }
