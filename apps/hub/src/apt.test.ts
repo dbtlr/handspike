@@ -447,3 +447,38 @@ test('a separate binary-all index affects both completeness and the observed dat
   expect(await read(main + sums)).toMatchObject(both);
   expect(await read(`Architectures: arm64\n${sums}`)).toMatchObject(both);
 });
+
+test('Release field names ignore case while component names and checksum paths keep it', async () => {
+  const { inventory, path, releases, name } = suite('contrib', 'arm64');
+  const read = async (text: string) => {
+    releases.set(`${path}Release`, text);
+    return (await inventory({})).rows.find((row) => row.key === 'indexes')?.status;
+  };
+  const header = 'Architectures: arm64\ncomponents: main contrib\n';
+  const sums = `sha512:\n ${'a'.repeat(128)} 20 main/binary-arm64/Packages\n`;
+  expect(await read(header + sums)).toBe('present');
+  expect(await read(header.replace('contrib', 'Contrib') + sums)).toBe('missing');
+  expect(await read(`${header + sums} ${'b'.repeat(128)} 32 ${name}\n`)).toBe('missing');
+  expect(await read(`${header + sums} ${'b'.repeat(128)} 32 ${name.toLowerCase()}\n`)).toBe(
+    'present',
+  );
+});
+
+test('mixed-case Release fields retain the exact binary-all architecture and opt-out values', async () => {
+  const { inventory, replies, releases, files } = fixture();
+  const prefix = '/lists/example_dists_stable_';
+  replies.set('expected', '/lists/base');
+  replies.set('apt-get', '/lists/base');
+  files.set('/lists/base', 10);
+  replies.set('optional', `${prefix}main_binary-all_Packages\tmain/binary-all/Packages\tall`);
+  const read = async (arch: string, inline: string) => {
+    releases.set(
+      `${prefix}InRelease`,
+      `architectures: arm64 ${arch}\nno-support-for-architecture-all: ${inline}\nsha256:\n ${'a'.repeat(64)} 24 main/binary-all/Packages\n`,
+    );
+    return (await inventory({})).rows.find((row) => row.key === 'indexes')?.status;
+  };
+  expect(await read('all', 'packages')).toBe('missing');
+  expect(await read('all', 'Packages')).toBe('present');
+  expect(await read('ALL', 'packages')).toBe('present');
+});

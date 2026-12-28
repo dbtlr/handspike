@@ -81,8 +81,8 @@ function releaseInfo(text: string) {
   let width = 0;
   for (const line of text.split(/\r?\n/u)) {
     if (!/^[ \t]/u.test(line)) {
-      width = line === 'SHA256:' ? 64 : 0;
-      if (line === 'SHA512:') {
+      width = /^SHA256:[ \t]*$/iu.test(line) ? 64 : 0;
+      if (/^SHA512:[ \t]*$/iu.test(line)) {
         width = 128;
       }
     } else if (width) {
@@ -92,10 +92,10 @@ function releaseInfo(text: string) {
       }
     }
   }
-  const architectures = /^Architectures:[ \t]+(.+)$/mu.exec(text)?.[1]?.trim().split(/\s+/u) ?? [];
-  const components = /^Components:[ \t]+(.+)$/mu.exec(text)?.[1]?.trim().split(/\s+/u) ?? [];
+  const architectures = /^Architectures:[ \t]+(.+)$/imu.exec(text)?.[1]?.trim().split(/\s+/u) ?? [];
+  const components = /^Components:[ \t]+(.+)$/imu.exec(text)?.[1]?.trim().split(/\s+/u) ?? [];
   const inline =
-    /^No-Support-for-Architecture-all:[ \t]+(.+)$/mu.exec(text)?.[1]?.trim().split(/\s+/u) ?? [];
+    /^No-Support-for-Architecture-all:[ \t]+(.+)$/imu.exec(text)?.[1]?.trim().split(/\s+/u) ?? [];
   return { architectures, components, inline, sizes };
 }
 
