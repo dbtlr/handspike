@@ -8,6 +8,7 @@ import { describe, expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
 import { attached } from './client.js';
+import { parsePublicKey } from './keys.js';
 import { attempt, forgotten, plan } from './record.js';
 import type { Attempt, Plan } from './record.js';
 import { proveForget, proveRecord } from './record.rig.js';
@@ -142,6 +143,7 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
   }
 
   return {
+    address: machine.address,
     async apply(from: Plan, config = trusting): Promise<Attempt> {
       const args = ['apply', '--plan', from.planId ?? 'none'];
       const { stderr, stdout } = await access(args, password, config);
@@ -290,12 +292,19 @@ async function operatorOf(rig: Rig, machine: Machine, root: string) {
         .map((key) => `${[machine.address, ...key.split(' ').slice(0, 2)].join(' ')}\n`);
       appendFileSync(rig.knownHostsFile, lines.join(''));
     },
+    /** Settings that trust only these lines of known_hosts. */
+    trustingLines(name: string, lines: readonly string[]) {
+      const path = join(folder, `hosts-${name}`);
+      writeFileSync(path, lines.map((line) => `${line}\n`).join(''));
+      return settings(`settings-${name}`, path);
+    },
     /** Settings that trust only the host key of this type. */
     trustingOnly(type: string) {
-      const path = join(folder, `hosts-${type}`);
       const trusted = machine.hostKeys.filter((key) => key.startsWith(`${type} `));
-      writeFileSync(path, trusted.map((key) => `${machine.address} ${key}\n`).join(''));
-      return settings(`settings-${type}`, path);
+      return this.trustingLines(
+        type,
+        trusted.map((key) => `${machine.address} ${key}`),
+      );
     },
   };
 }
@@ -318,6 +327,58 @@ async function prove(rig: Rig, machine: Machine, root: string) {
   } finally {
     node.stop();
   }
+}
+
+const fingerprintOf = (key: string) => parsePublicKey(key)?.fingerprint ?? '';
+
+/** The Node presents a certificate for its host key, and claims to have another one. */
+async function proveCertificate(node: Awaited<ReturnType<typeof operatorOf>>, machine: Machine) {
+  const { address, folder } = node;
+  const authority = join(folder, 'authority');
+  const signed = join(folder, 'signed');
+  const [own = '', claimed = ''] = ['ssh-ed25519', 'ecdsa-sha2-nistp256'].map(
+    (type) => machine.hostKeys.find((key) => key.startsWith(`${type} `)) ?? '',
+  );
+  await run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', authority]);
+  writeFileSync(`${signed}.pub`, `${own}\n`);
+  await run([
+    'ssh-keygen',
+    '-q',
+    '-s',
+    authority,
+    '-I',
+    'node',
+    '-h',
+    '-n',
+    address,
+    `${signed}.pub`,
+  ]);
+  const certificate = readFileSync(`${signed}-cert.pub`, 'utf8').trim();
+  const reload = machine.kind === 'macos' ? 'true' : 'systemctl reload ssh';
+  const settings = '/etc/ssh/sshd_config.d/001-node.conf';
+  const lines = [
+    'HostCertificate /etc/ssh/node-cert.pub',
+    `VersionAddendum Server host key: x ${fingerprintOf(claimed)}`,
+  ];
+  await node.root(
+    `echo "${certificate}" > /etc/ssh/node-cert.pub && printf "%s\\n" ${lines.map((line) => `"${line}"`).join(' ')} > ${settings} && chmod 644 /etc/ssh/node-cert.pub ${settings} && ${reload}`,
+  );
+  const signer = readFileSync(`${authority}.pub`, 'utf8').trim();
+  for (const [name, line] of [
+    ['authority', `@cert-authority ${address} ${signer}`],
+    ['certified', `${address} ${own}`],
+  ] as const) {
+    const config = node.trustingLines(name, [line]);
+    // eslint-disable-next-line no-await-in-loop
+    const planned = await node.plan(null, config);
+    expect([name, planned.hostKey]).toEqual([name, fingerprintOf(own)]);
+    // eslint-disable-next-line no-await-in-loop
+    const proved = results(await node.apply(planned, config));
+    expect([name, ...proved]).toEqual([name, `${machine.user}/hub verified works`]);
+    // eslint-disable-next-line no-await-in-loop
+    await node.forget();
+  }
+  await node.root(`rm ${settings} /etc/ssh/node-cert.pub && ${reload}`);
 }
 
 async function proveWith(node: Awaited<ReturnType<typeof operatorOf>>, machine: Machine) {
@@ -345,6 +406,8 @@ async function proveWith(node: Awaited<ReturnType<typeof operatorOf>>, machine: 
     // eslint-disable-next-line no-await-in-loop
     await node.forget();
   }
+
+  await proveCertificate(node, machine);
 
   // One account and no sudo.
   node.declare({ [user]: ['hub', 'laptop'] });

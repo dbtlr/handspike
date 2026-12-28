@@ -79,7 +79,34 @@ const listen = (heard: (text: string) => void) =>
     },
   });
 
-/** What ssh wrote to its log about the Node. A jump host's own connection logs elsewhere. */
+const keyFileOf = (log: string) => `${log}-key`;
+
+/**
+ * Logs a connection to a file, and has ssh name the host key that it checks in another one beside it.
+ * The Node can put lines of its own in the log, also ones that look like ssh's. The command prints
+ * nothing, because ssh trusts every key that it prints. ssh takes the first value of an option, so
+ * this comes before the settings that every connection gets.
+ */
+function logTo(path: string) {
+  // The two characters that ssh reads an escape for in double quotes, and the one that starts a token.
+  const keyFile = keyFileOf(path)
+    .replaceAll(/["\\]/gu, String.raw`\$&`)
+    .replaceAll('%', '%%');
+  // A shell can inherit a function that replaces echo.
+  const command = `/bin/sh -c 'command echo "$1" >> "$0"' "${keyFile}" %f`;
+  return [...options({ KnownHostsCommand: command }), '-v', '-E', path];
+}
+
+/** The fingerprint of the one host key that ssh checked, which for a certificate is its key's. */
+function checkedHostKey(log: string): string | null {
+  const path = keyFileOf(log);
+  const named = existsSync(path) ? readFileSync(path, 'utf8').split('\n') : [];
+  // ssh also asks before it has a key, and then names none.
+  const [hostKey = null, ...others] = new Set(named.filter((name) => name.startsWith('SHA256:')));
+  return others.length ? null : hostKey;
+}
+
+/** What ssh wrote about the Node. A jump host's own connection logs elsewhere. */
 function readLog(path: string) {
   const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
   // A certificate is logged with the fingerprint of its key, and only its type tells them apart.
@@ -87,20 +114,22 @@ function readLog(path: string) {
     [...text.matchAll(pattern)].map(([, type = '', fingerprint = '']) =>
       type.endsWith('-CERT') ? 'certificate' : fingerprint,
     );
-  const accepted = keys(/Server accepts key: .*?(\S+) (SHA256:\S+)/gu).at(-1) ?? null;
+  const accepted = keys(/^debug1: Server accepts key: .*?(\S+) (SHA256:\S+)/gmu).at(-1) ?? null;
   return {
     accepted,
-    hostKey: /Server host key: \S+ (SHA256:\S+)/u.exec(text)?.[1] ?? null,
+    hostKey: checkedHostKey(path),
     hostKeyAlgorithm: /^debug1: kex: host key algorithm: (\S+)/mu.exec(text)?.[1] ?? null,
-    offered: new Set(keys(/Offering public key: .*?(\S+) (SHA256:\S+)/gu)),
+    offered: new Set(keys(/^debug1: Offering public key: .*?(\S+) (SHA256:\S+)/gmu)),
     text,
-    usedKey: /Authenticated to .* using "publickey"/u.test(text) ? accepted : null,
+    usedKey: /^Authenticated to .* using "publickey"/mu.test(text) ? accepted : null,
   };
 }
 
 /** What to do about a host key that known_hosts does not trust, or null when that is not why. */
 export function trustProblem(node: string, address: string, log: string): string | null {
-  return /Host key verification failed|IDENTIFICATION HAS CHANGED|host key is known/u.test(log)
+  return /^(?:Host key verification failed|@.*IDENTIFICATION HAS CHANGED|No .*host key is known)/mu.test(
+    log,
+  )
     ? `SSH on this machine does not trust the host key of ${node}, so nothing was sent. Compare that key with the one on the machine itself, then add or correct it in known_hosts. To see what is trusted now, run ssh-keygen -F ${address}.`
     : null;
 }
@@ -278,13 +307,11 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     await host.spawn(
       'ssh',
       [
+        ...logTo(path),
         ...trust,
         ...attached,
         ...alive,
         ...options({ BatchMode: 'yes', ControlMaster: 'no', PreferredAuthentications: 'none' }),
-        '-v',
-        '-E',
-        path,
         '-S',
         'none',
         '-T',
@@ -307,7 +334,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
   try {
     if (expected !== null) {
       const { hostKey, text } = await readHostKey();
-      if (hostKey === null || /Host key verification failed/u.test(text)) {
+      if (hostKey === null || /^Host key verification failed/mu.test(text)) {
         throw new AccessError(connectionProblem(node, address, text));
       }
       if (hostKey !== expected) {
@@ -320,12 +347,10 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     const opened = await host.spawn(
       'ssh',
       [
+        ...logTo(log),
         ...trust,
         ...alive,
         ...options({ ControlPersist: '600' }),
-        '-v',
-        '-E',
-        log,
         '-M',
         '-S',
         socket,
@@ -366,6 +391,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
       const result = await host.spawn(
         'ssh',
         [
+          ...logTo(path),
           ...trust,
           ...attached,
           ...alive,
@@ -381,9 +407,6 @@ export async function connect({ accounts, declared, expected, host, node, passwo
           }),
           '-F',
           settings,
-          '-v',
-          '-E',
-          path,
           '-S',
           'none',
           '-T',

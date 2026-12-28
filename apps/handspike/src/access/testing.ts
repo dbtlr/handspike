@@ -65,6 +65,30 @@ export const tunnels = {
   StdinNull: 'yes',
 };
 
+/** The value that ssh uses for an option of its command line, which is the first one given. */
+const optionOf = (args: readonly string[], name: string) =>
+  args.find((value) => value.startsWith(`${name}=`))?.slice(name.length + 1);
+
+/** Tells KnownHostsCommand which host key is being checked, split and filled in as ssh does it. */
+function tellHostKey(args: readonly string[], fingerprint: string) {
+  const command = optionOf(args, 'KnownHostsCommand') ?? 'none';
+  if (command === 'none') {
+    return;
+  }
+  const words = [...command.matchAll(/"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/gu)].map(
+    ([, double, single, bare]) => double?.replaceAll(/\\(["'\\ ])/gu, '$1') ?? single ?? bare ?? '',
+  );
+  // First to put the algorithms in order, when no key is known yet.
+  for (const key of ['NONE', fingerprint]) {
+    const told = Bun.spawnSync(
+      words.map((word) => word.replaceAll(/%(.)/gu, (_, token) => (token === 'f' ? key : token))),
+    );
+    if (told.exitCode !== 0 || told.stdout.length > 0) {
+      throw new Error('KnownHostsCommand failed, or named a key to trust.');
+    }
+  }
+}
+
 const valueAfter = (args: readonly string[], option: string) =>
   args[args.indexOf(option) + 1] ?? '';
 
@@ -83,7 +107,8 @@ export function makeNode() {
   const homes = folder('homes');
   const hub = folder('hub');
   const fleet = folder('fleet');
-  const tmpdir = folder('tmp');
+  // A name that needs care on ssh's command line.
+  const tmpdir = folder('tmp "of\\a\tnode');
   for (const [name, script] of Object.entries(commands)) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
   }
@@ -127,6 +152,8 @@ export function makeNode() {
     fingerprints: 'SHA256',
     /** Accounts that now have the home directory of another one. */
     homes: {} as Record<string, string>,
+    /** Whether the Node presents a certificate for its host key. */
+    hostCertificate: false,
     hostKey: `SHA256:${'a'.repeat(43)}`,
     /** The host key algorithms of the server that an account's settings lead to. */
     hostKeyAlgorithms: (_account: string) => algorithms,
@@ -149,6 +176,8 @@ export function makeNode() {
     received: [] as string[],
     /** Whether the Node refuses a login although the key file allows it. */
     refuses: (_account: string, _key: string) => false,
+    /** What the Node makes ssh log before ssh logs its host key. */
+    says: [] as string[],
     /** The first line that each script's shell read. */
     scriptStarts: [] as string[],
     scripts: 0,
@@ -276,9 +305,13 @@ export function makeNode() {
     const type = keyTypeOf(algorithm);
     const trusted = node.trusted && type === node.hostKeyType;
     const fingerprint = type === node.hostKeyType ? node.hostKey : `SHA256:${'z'.repeat(43)}`;
+    tellHostKey(args, fingerprint);
     const log = [
+      ...node.says,
       `debug1: kex: host key algorithm: ${algorithm}`,
-      `debug1: Server host key: ${type} ${fingerprint}`,
+      node.hostCertificate
+        ? `debug1: Server host certificate: ${type}-cert-v01@openssh.com ${fingerprint}, serial 0 ID "node" CA ssh-ed25519 SHA256:${'c'.repeat(43)} valid forever`
+        : `debug1: Server host key: ${type} ${fingerprint}`,
       ...(trusted ? [] : ['Host key verification failed.']),
     ];
     return { log, trusted };

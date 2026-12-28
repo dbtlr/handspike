@@ -57,6 +57,35 @@ test('another trusted machine stops the plan, and after a reset nobody loses a k
   expect((await node.plan()).planId).toBeNull();
 });
 
+test.each([
+  [
+    'its version',
+    (line: string) => [`debug1: Remote protocol version 2.0, remote software version x ${line}`],
+  ],
+  [
+    'a message on a line of its own',
+    (line: string) => ['debug1: Remote: hello', `debug1: ${line}`],
+  ],
+])(
+  'another trusted machine that names the old host key in %s still stops the plan',
+  async (_, say) => {
+    await install();
+    withdraw();
+    node.says = say(`Server host key: ssh-ed25519 ${node.hostKey}`);
+    node.hostKey = other;
+    expect(await stop()).toContain(other);
+  },
+);
+
+test('a machine that starts to present a certificate for its host key stays the same one', async () => {
+  await install();
+  withdraw();
+  node.hostCertificate = true;
+  const plan = await node.plan();
+  expect(actions(plan)).toEqual({ dev: ['remove'], web: ['remove'] });
+  expect((await node.apply(plan)).outcome).toBe('verified');
+});
+
 test('a stopped plan leaves the keys on record and the Node alone, and asks again', async () => {
   await install();
   withdraw();
