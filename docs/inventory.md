@@ -124,7 +124,7 @@ Compare consecutive reads to observe a local change. No actor is inferred. Keep 
 
 ## Debian 13 packages
 
-Use the `apt` recipe in `examples/inventory` on Debian 13. Put a `packages` array in each group's input, for example `"base": {"input":{"packages":["curl","libc6:amd64"]}}`. Use a bare Debian package name or add a concrete architecture. The example rejects the qualifiers `:any`, `:native` and `:all`. The recipe reads the local dpkg database and apt indexes as the opted-in non-root account. It never refreshes package lists, installs software or calls sudo. It has no change or upgrade commands.
+Use the `apt` recipe in `examples/inventory` on Debian 13. Put a `packages` array in each group's input, for example `"base": {"input":{"packages":["curl","libc6:amd64"]}}`. Use a bare Debian package name or add a concrete architecture. The example rejects `:native`, `:all` and architecture wildcards such as `:any`, `:linux-any` and `:any-amd64`. The recipe reads the local dpkg database and apt indexes as the opted-in non-root account. It never refreshes package lists, installs software or calls sudo. It has no change or upgrade commands.
 
 Run `handspike inventory --state ./hub --recipe apt --refresh` to observe the Node. Omit `--refresh` to read the saved result. The MCP inventory tool takes the same recipe name. Check the latest attempt, the age of the last complete observation and the index dates separately.
 
@@ -146,7 +146,7 @@ The `candidate` is apt's local policy choice when known. The recipe compares it 
 
 ### Check the indexes
 
-The `indexes` row shows the time checked and the oldest and newest available binary index file modification times. Its status is `present` when every required active binary index is present, `missing` when any are absent or none are configured, and `unknown` when the check fails. Ignore disabled sources and unrelated files. When local Release metadata identifies an empty index or an unsupported architecture, apt skips that target and the recipe excludes it from the required count. A missing file without that evidence still counts as missing. Repository addresses, native errors and local paths stay private.
+The `indexes` row shows the time checked and the oldest and newest available binary index file modification times. Its status is `present` when every required active binary index is present, `missing` when any are absent or none are configured, and `unknown` when the check fails. Ignore disabled sources and unrelated files. If a local index file is absent, the recipe excludes its target only when local Release metadata identifies an empty index or an unsupported architecture. A missing file without that evidence still counts as missing. Apt can still read a retained index for an architecture the source no longer supports, so the recipe counts that file and shows its age in the date range. Repository addresses, native errors and local paths stay private.
 
 Old file dates are normal for unchanged suites on Debian stable. The dates describe the local files. They cannot establish when a refresh last succeeded or whether a remote source is reachable. Neither a heartbeat nor an inventory request updates the files.
 
