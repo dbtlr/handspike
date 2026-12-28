@@ -114,6 +114,8 @@ export function scheduler({
   /**
    * Tell which times history already accounts for. A time that ran never runs again. A missed or
    * skipped time counts only for the definition that recorded it, because an edit starts afresh.
+   * A run has an entry for each Node and task, and one with another outcome is enough. Work
+   * that was dropped before it sent an action ends like a task that never started.
    */
   function recorded({ from, name, recipe }: Cursor) {
     const ran = new Set<number>();
@@ -124,7 +126,9 @@ export function scheduler({
           spans.push([Date.parse(e.first), Date.parse(e.last)]);
         }
       } else if (e.kind === 'run' && e.trigger.kind === 'schedule' && e.trigger.name === name) {
-        ran.add(Date.parse(e.trigger.due));
+        if (index >= from || (e.outcome !== 'missed' && e.outcome !== 'skipped')) {
+          ran.add(Date.parse(e.trigger.due));
+        }
       }
     }
     return (due: number) =>
