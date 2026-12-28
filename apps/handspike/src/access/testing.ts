@@ -69,24 +69,39 @@ export const tunnels = {
 const optionOf = (args: readonly string[], name: string) =>
   args.find((value) => value.startsWith(`${name}=`))?.slice(name.length + 1);
 
-/** Tells KnownHostsCommand which host key is being checked, split and filled in as ssh does it. */
-function tellHostKey(args: readonly string[], fingerprint: string) {
+/**
+ * Tells KnownHostsCommand which host key is being checked, split and filled in as ssh does it. Gives
+ * what ssh logs when the command fails, which ends the connection before ssh says whether
+ * known_hosts trusts the key.
+ */
+function tellHostKey(args: readonly string[], fingerprint: string): string[] {
   const command = optionOf(args, 'KnownHostsCommand') ?? 'none';
   if (command === 'none') {
-    return;
+    return [];
   }
   const words = [...command.matchAll(/"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/gu)].map(
     ([, double, single, bare]) => double?.replaceAll(/\\(["'\\ ])/gu, '$1') ?? single ?? bare ?? '',
   );
   // First to put the algorithms in order, when no key is known yet.
-  for (const key of ['NONE', fingerprint]) {
-    const told = Bun.spawnSync(
-      words.map((word) => word.replaceAll(/%(.)/gu, (_, token) => (token === 'f' ? key : token))),
+  for (const [purpose, key] of [
+    ['ORDER', 'NONE'],
+    ['HOSTNAME', fingerprint],
+  ] as const) {
+    const filled = words.map((word) =>
+      word.replaceAll(/%(.)/gu, (_, token) => (token === 'f' ? key : token)),
     );
-    if (told.exitCode !== 0 || told.stdout.length > 0) {
-      throw new Error('KnownHostsCommand failed, or named a key to trust.');
+    const told = Bun.spawnSync(filled);
+    if (told.stdout.length > 0) {
+      throw new Error('KnownHostsCommand named a key to trust.');
+    }
+    if (told.exitCode !== 0) {
+      return [
+        `KnownHostsCommand-${purpose} ${filled.join(' ')} failed, status ${String(told.exitCode)}`,
+        'KnownHostsCommand failed',
+      ];
     }
   }
+  return [];
 }
 
 const valueAfter = (args: readonly string[], option: string) =>
@@ -137,6 +152,11 @@ export function makeNode() {
     beforeClose: undefined as (() => void) | undefined,
     /** Runs before each write, as another program on the Node would. */
     beforeWrite: undefined as ((account: string) => void) | undefined,
+    /**
+     * What the Node does on its next connections, one on each: show a trusted host key that it cannot
+     * prove, close before it shows any for null, or show its own.
+     */
+    bluffs: [] as (string | null | undefined)[],
     calls: [] as string[][],
     /** Whether the Node trusts a certificate that this machine has for every key. */
     certified: false,
@@ -297,22 +317,35 @@ export function makeNode() {
 
   /** What ssh logs about the host key, and whether it then trusts the Node. */
   function greet(args: readonly string[]) {
+    const bluff = node.bluffs.shift();
+    if (bluff === null) {
+      return { log: ['Connection closed by 192.0.2.10 port 22'], trusted: false };
+    }
     const offered = node.hostKeyAlgorithms(valueAfter(args, '-l'));
     const algorithm = wanted(args).find((name) => offered.includes(name));
     if (algorithm === undefined) {
       return { log: ['debug1: kex: host key algorithm: (no match)'], trusted: false };
     }
     const type = keyTypeOf(algorithm);
-    const trusted = node.trusted && type === node.hostKeyType;
-    const fingerprint = type === node.hostKeyType ? node.hostKey : `SHA256:${'z'.repeat(43)}`;
-    tellHostKey(args, fingerprint);
+    const known = node.trusted && type === node.hostKeyType;
+    const own = type === node.hostKeyType ? node.hostKey : `SHA256:${'z'.repeat(43)}`;
+    const fingerprint = bluff ?? own;
+    // ssh checks a key first, and only then the proof that the Node holds it.
+    const problem = tellHostKey(args, fingerprint);
+    if (!problem.length && !known && bluff === undefined) {
+      problem.push('Host key verification failed.');
+    }
+    if (!problem.length && bluff !== undefined) {
+      problem.push('ssh_dispatch_run_fatal: Connection to 192.0.2.10 port 22: incorrect signature');
+    }
+    const trusted = !problem.length;
     const log = [
       ...node.says,
       `debug1: kex: host key algorithm: ${algorithm}`,
       node.hostCertificate
         ? `debug1: Server host certificate: ${type}-cert-v01@openssh.com ${fingerprint}, serial 0 ID "node" CA ssh-ed25519 SHA256:${'c'.repeat(43)} valid forever`
         : `debug1: Server host key: ${type} ${fingerprint}`,
-      ...(trusted ? [] : ['Host key verification failed.']),
+      ...(trusted ? ['debug1: SSH2_MSG_NEWKEYS sent'] : problem),
     ];
     return { log, trusted };
   }

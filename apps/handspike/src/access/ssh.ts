@@ -84,16 +84,20 @@ const keyFileOf = (log: string) => `${log}-key`;
 /**
  * Logs a connection to a file, and has ssh name the host key that it checks in another one beside it.
  * The Node can put lines of its own in the log, also ones that look like ssh's. The command prints
- * nothing, because ssh trusts every key that it prints. ssh takes the first value of an option, so
- * this comes before the settings that every connection gets.
+ * nothing, because ssh trusts every key that it prints. It fails for any key but the `only` one, and
+ * ssh then ends the connection before it logs in, and before it says whether known_hosts trusts that
+ * key. ssh takes the first value of an option, so this comes before the settings that every
+ * connection gets.
  */
-function logTo(path: string) {
+function logTo(path: string, only: string | null = null) {
   // The two characters that ssh reads an escape for in double quotes, and the one that starts a token.
   const keyFile = keyFileOf(path)
     .replaceAll(/["\\]/gu, String.raw`\$&`)
     .replaceAll('%', '%%');
-  // A shell can inherit a function that replaces echo.
-  const command = `/bin/sh -c 'command echo "$1" >> "$0"' "${keyFile}" %f`;
+  // A shell can inherit a function that replaces echo. ssh also asks before it has a key, and then
+  // names it NONE. Without an `only` key, each key is compared with itself.
+  const script = 'command echo "$1" >> "$0" && case "$1" in NONE|"$2") ;; *) exit 1 ;; esac';
+  const command = `/bin/sh -c '${script}' "${keyFile}" %f ${only ?? '%f'}`;
   return [...options({ KnownHostsCommand: command }), '-v', '-E', path];
 }
 
@@ -124,6 +128,8 @@ function readLog(path: string) {
     usedKey: /^Authenticated to .* using "publickey"/mu.test(text) ? accepted : null,
   };
 }
+
+const refusedHostKey = (log: string) => /^Host key verification failed/mu.test(log);
 
 /** What to do about a host key that known_hosts does not trust, or null when that is not why. */
 export function trustProblem(node: string, address: string, log: string): string | null {
@@ -301,7 +307,10 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     return { kind: 'refused', reason };
   }
 
-  /** Reads the host key over a connection that offers no way to log in, so it sends no secret. */
+  /**
+   * Reads the host key that the Node presents, over a connection that offers no password or key. The
+   * Node need not have proved that it holds this host key.
+   */
   async function readHostKey() {
     const path = nextLog();
     await host.spawn(
@@ -334,7 +343,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
   try {
     if (expected !== null) {
       const { hostKey, text } = await readHostKey();
-      if (hostKey === null || /^Host key verification failed/mu.test(text)) {
+      if (hostKey === null || refusedHostKey(text)) {
         throw new AccessError(connectionProblem(node, address, text));
       }
       if (hostKey !== expected) {
@@ -347,7 +356,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     const opened = await host.spawn(
       'ssh',
       [
-        ...logTo(log),
+        ...logTo(log, expected),
         ...trust,
         ...alive,
         ...options({ ControlPersist: '600' }),
@@ -368,10 +377,15 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     if (opened.kind !== 'exited' || opened.code !== 0 || hostKey === null) {
       // An ssh that was stopped gave no reason. Its last line can be what the Node asked for.
       const stopped = opened.kind === 'exited' && opened.signal;
+      if (!stopped && expected !== null && hostKey !== null && hostKey !== expected) {
+        // The Node presented the planned key first and this one now. Only another connection tells
+        // whether known_hosts trusts what it presents.
+        const { text: verdict } = await readHostKey();
+        throw refusedHostKey(verdict)
+          ? new AccessError(connectionProblem(node, address, verdict))
+          : new HostKeyChangedError();
+      }
       throw new AccessError(connectionProblem(node, address, stopped ? '' : text));
-    }
-    if (expected !== null && hostKey !== expected) {
-      throw new HostKeyChangedError();
     }
     const identities = await findIdentities(host, folder, {
       accounts: [connectAs, ...accounts],
