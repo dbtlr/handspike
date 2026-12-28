@@ -146,7 +146,11 @@ The `candidate` is apt's local policy choice when known. The recipe compares it 
 
 ### Check the indexes
 
-The `indexes` row shows the time checked and the oldest and newest available binary index file modification times. Its status is `present` when every required active binary index is present, `missing` when any are absent or none are configured, and `unknown` when the check fails. Ignore disabled sources and unrelated files. If a local index file is absent, the recipe excludes its target only when local Release metadata identifies an empty index or an unsupported architecture. A missing file without that evidence still counts as missing. Apt can still read a retained index for an architecture the source no longer supports, so the recipe counts that file and shows its age in the date range. Repository addresses, native errors and local paths stay private.
+The `indexes` row shows the time checked and the oldest and newest available binary index file modification times. Its status is `present` when every required active binary index is present, `missing` when any are absent or none are required, and `unknown` when the check fails. The recipe ignores disabled sources and unrelated files. Repository addresses, native errors and local paths stay private.
+
+- A missing index counts against coverage unless the local Release metadata shows that apt skips it. This includes unsupported architectures and zero-byte indexes. If the Release names both architecture and component and supplies checksums but omits the index entirely, apt treats it as empty. A listed nonempty index still counts as required.
+- Some repositories publish a separate `binary-all` index for architecture-independent packages. The recipe expects that file when the Release advertises `all`, lists a nonempty index and does not opt out of separate `Packages` files through `No-Support-for-Architecture-all`. Debian stable normally includes those packages in each architecture's index.
+- Apt can still read a retained index for an architecture the source no longer supports. The recipe counts a file apt uses and includes its date in the range.
 
 Old file dates are normal for unchanged suites on Debian stable. The dates describe the local files. They cannot establish when a refresh last succeeded or whether a remote source is reachable. Neither a heartbeat nor an inventory request updates the files.
 
