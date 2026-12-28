@@ -4,6 +4,7 @@ import { z } from 'zod';
 export type Reader = {
   modified: (file: string) => Promise<number | undefined>;
   read: (args: string[]) => Promise<string | undefined>;
+  release: (path: string) => Promise<string | undefined>;
 };
 
 const local: Reader = {
@@ -24,6 +25,11 @@ const local: Reader = {
     } catch {
       return undefined;
     }
+  },
+  async release(path) {
+    return Bun.file(path)
+      .text()
+      .catch(() => undefined);
   },
 };
 
@@ -64,6 +70,29 @@ const indexes = z.strictObject({
   status: z.enum(['unknown', 'missing', 'present']),
 });
 
+// A missing file alone cannot distinguish a skipped target from a failed fetch.
+// Match only the Release belonging to this suite and the exact uncompressed index.
+async function skipped(reader: Reader, file: string, meta: string, arch: string) {
+  const suffix = meta.replaceAll('/', '_');
+  if (!file.endsWith(`_${suffix}`)) {
+    return false;
+  }
+  const prefix = file.slice(0, -suffix.length);
+  const release =
+    (await reader.release(`${prefix}InRelease`)) ?? (await reader.release(`${prefix}Release`));
+  if (!release) {
+    return false;
+  }
+  const architectures = /^Architectures:[ \t]+(.+)$/mu.exec(release)?.[1]?.trim();
+  const size = release
+    .split('\n')
+    .find((line) => line.endsWith(` ${meta}`) && /^\s+[\da-f]+\s+\d+\s+/iu.test(line));
+  if (size) {
+    return size.trim().split(/\s+/u)[1] === '0';
+  }
+  return Boolean(architectures && !architectures.split(/\s+/u).includes(arch));
+}
+
 async function readIndexes(reader: Reader): Promise<z.infer<typeof indexes>> {
   const base = {
     checkedAt: new Date().toISOString(),
@@ -71,16 +100,14 @@ async function readIndexes(reader: Reader): Promise<z.infer<typeof indexes>> {
     name: 'Package indexes',
   };
   // Without --no-release-info apt may silently omit sources it has never fetched.
-  const args = [
-    'apt-get',
-    'indextargets',
+  const args = ['apt-get', 'indextargets', 'Created-By: Packages', 'Optional: no'];
+  const required = await reader.read([
+    ...args,
+    '--no-release-info',
     '--format',
-    '$(FILENAME)',
-    'Created-By: Packages',
-    'Optional: no',
-  ];
-  const required = await reader.read([...args, '--no-release-info']);
-  const actual = await reader.read(args);
+    '$(FILENAME)\t$(METAKEY)\t$(ARCHITECTURE)',
+  ]);
+  const actual = await reader.read([...args, '--format', '$(FILENAME)']);
   if (required === undefined || actual === undefined) {
     return { ...base, status: 'unknown' };
   }
@@ -88,13 +115,25 @@ async function readIndexes(reader: Reader): Promise<z.infer<typeof indexes>> {
   const paths = new Map(
     actual.split('\n').map((path) => [path.replace(/\.(?:lz4|zst|xz|gz|bz2|lzma)$/u, ''), path]),
   );
-  const dates = (
-    await Promise.all([...targets].map((path) => reader.modified(paths.get(path) ?? path)))
-  ).filter((time) => time !== undefined);
-  const status = dates.length && dates.length === targets.size ? 'present' : 'missing';
+  const readings = await Promise.all(
+    [...targets].map(async (target) => {
+      const [path, meta, arch] = target.split('\t');
+      if (!path) {
+        return undefined;
+      }
+      const time = await reader.modified(paths.get(path) ?? path);
+      if (time === undefined && meta && arch && (await skipped(reader, path, meta, arch))) {
+        return 'skipped';
+      }
+      return time;
+    }),
+  );
+  const dates = readings.filter((time) => typeof time === 'number');
+  const expected = readings.filter((value) => value !== 'skipped').length;
+  const status = dates.length && dates.length === expected ? 'present' : 'missing';
   return {
     ...base,
-    expected: targets.size,
+    expected,
     present: dates.length,
     status,
     ...(dates.length
@@ -116,7 +155,12 @@ function enumerate(records: string, native: string, selections: string[]) {
   );
   const rows: Package[] = [];
   for (const line of records.split('\n')) {
-    const [name, architecture, status, version] = line.split('\t');
+    const [name, recorded, status, version] = line.split('\t');
+    // '*' includes holds on absent packages, but also names known only as dependencies.
+    if (status === 'unknown ok not-installed' && !version) {
+      continue;
+    }
+    const architecture = !recorded && status === 'hold ok not-installed' ? native : recorded;
     if (!name || !architecture || !status) {
       return undefined;
     }
@@ -221,7 +265,7 @@ export function aptInventory(reader: Reader) {
       // dpkg-query can succeed with no records when the status database is missing.
       const database = await reader.modified('/var/lib/dpkg/status');
       const native = await reader.read(['dpkg', '--print-architecture']);
-      const records = await reader.read(['dpkg-query', '-W', `-f=${format}`]);
+      const records = await reader.read(['dpkg-query', '-W', `-f=${format}`, '*']);
       const packages =
         database !== undefined &&
         native &&

@@ -19,6 +19,7 @@ function fixture(records = listing) {
     ['dpkg-query', records],
   ]);
   const files = new Map([['/var/lib/dpkg/status', 10]]);
+  const releases = new Map<string, string>();
   const reader: Reader = {
     async modified(file) {
       return files.get(file);
@@ -27,8 +28,11 @@ function fixture(records = listing) {
       calls.push(args);
       return replies.get(args.includes('--no-release-info') ? 'expected' : args[0]!);
     },
+    async release(file: string) {
+      return releases.get(file);
+    },
   };
-  return { calls, files, inventory: aptInventory(reader), replies };
+  return { calls, files, inventory: aptInventory(reader), releases, replies };
 }
 
 test('native and all selections share stable keys while foreign and unfinished records stay visible', async () => {
@@ -234,4 +238,84 @@ test('a different indexed version cannot turn a status-only candidate into a cur
     candidate: '2',
     offer: 'unknown',
   });
+});
+
+test('include holds on absent packages, excluding dependency placeholders from the wildcard listing', async () => {
+  const { calls, inventory } = fixture(
+    [
+      listing,
+      'absent\tarm64\thold ok not-installed\t1',
+      'unqualified\t\thold ok not-installed\t',
+      'virtual\t\tunknown ok not-installed\t',
+      'other\t\tunknown ok not-installed\t',
+    ].join('\n'),
+  );
+  const { coverage, rows } = await inventory({
+    base: { packages: ['absent', 'virtual', 'unqualified'] },
+  });
+  expect(calls.find((args) => args[0] === 'dpkg-query')).toContain('*');
+  expect(coverage).toBe('complete');
+  const packages = new Map(rows.map((row) => [row.key, row]));
+  for (const name of ['absent', 'unqualified']) {
+    expect(packages.get(`${name}:arm64`)).toMatchObject({
+      held: true,
+      installed: false,
+      selected: true,
+      status: 'not-installed',
+    });
+  }
+  expect(packages.get('virtual:arm64')).toMatchObject({ held: false, status: 'missing' });
+  expect(packages.has('other:arm64')).toBe(false);
+});
+
+function suite(component: string, architecture: string) {
+  const f = fixture();
+  const path = '/lists/example_dists_stable_';
+  const actual = `${path}main_binary-arm64_Packages`;
+  const name = `${component}/binary-${architecture}/Packages`;
+  f.replies.set(
+    'expected',
+    `${actual}\tmain/binary-arm64/Packages\tarm64\n${path}${name.replaceAll('/', '_')}\t${name}\t${
+      architecture
+    }`,
+  );
+  f.replies.set('apt-get', actual);
+  f.replies.set('apt-cache', policy);
+  f.files.set(actual, 10);
+  return { ...f, name, path };
+}
+
+test('a Release-listed empty component does not suppress offers from the main index', async () => {
+  const { inventory, releases, path, name } = suite('non-free-firmware', 'arm64');
+  const read = async () => (await inventory({})).rows;
+  expect((await read()).find((r) => r.key === 'indexes')).toMatchObject({ status: 'missing' });
+  releases.set(
+    `${path}InRelease`,
+    `Architectures: arm64\nSHA256:\n ${'a'.repeat(64)} 30 ${name}\n`,
+  );
+  expect((await read()).find((r) => r.key === 'indexes')).toMatchObject({ status: 'missing' });
+  releases.set(`${path}InRelease`, `Architectures: arm64\nSHA256:\n ${'b'.repeat(64)} 0 ${name}\n`);
+  const rows = await read();
+  expect(rows.find((r) => r.key === 'indexes')).toMatchObject({
+    expected: 1,
+    present: 1,
+    status: 'present',
+  });
+  expect(rows.find((r) => r.key === 'tool:arm64')).toMatchObject({ offer: 'available' });
+});
+
+test('omit a foreign target only when the source excludes that architecture', async () => {
+  const { inventory, releases, path } = suite('main', 'i386');
+  releases.set(`${path}Release`, 'Architectures: arm64 i386\n');
+  expect((await inventory({})).rows.find((r) => r.key === 'indexes')).toMatchObject({
+    status: 'missing',
+  });
+  releases.set(`${path}Release`, 'Architectures: arm64\n');
+  const { rows } = await inventory({});
+  expect(rows.find((r) => r.key === 'indexes')).toMatchObject({
+    expected: 1,
+    present: 1,
+    status: 'present',
+  });
+  expect(rows.find((r) => r.key === 'tool:arm64')).toMatchObject({ offer: 'available' });
 });
