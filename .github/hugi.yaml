@@ -1,0 +1,5 @@
+# Hugi runs this job in a macOS virtual machine on its own host and posts a commit status for it.
+# GitHub never runs the job's file. A declared job may not have needs. See dbtlr/hugi.
+lanes:
+  - workflow: .github/hugi/ci.yml
+    jobs: [verify]

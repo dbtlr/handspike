@@ -25,6 +25,8 @@ The pre-commit hook runs `vp check --fix` on the staged files only, and rejects 
 
 CI runs `bun run verify` on every pull request and every push to `main`, as the `verify` check in `.github/workflows/ci.yml`. It takes Bun and Node.js from `mise.toml`, so a version bump there reaches CI too. A GitHub ruleset on `main` refuses a merge or a direct push of a commit whose `verify` check has not passed, for administrators too. The ruleset names the check, so rename the job in `ci.yml` only together with the ruleset; otherwise no pull request can merge.
 
+Hugi, a runner outside GitHub, also runs `bun run verify` on macOS for each pull request that the repository owner opens, and posts the result as the `hugi / verify` status. The status is advisory: the ruleset does not require it, so a missing or failed one does not block a merge. Read the cause of a failure before you merge, because it can be a defect that only macOS shows. `.github/hugi.yaml` selects the job, and `.github/hugi/ci.yml` repeats the steps of `ci.yml`, so change both workflow files together. To run it by hand on a Mac with Hugi, use `hugi run ./ <commit> .github/hugi/ci.yml:verify --ref-name <branch>`, which posts nothing. A run holds one of the two macOS virtual machines that a Mac allows, so do not start one while a rig test needs the macOS test machine.
+
 ## Layout
 
 - `apps/`: the programs. `apps/handspike` is the CLI, the command-line tool handspike starts from. `apps/hub` is the Hub and `apps/agent` is the Agent.
@@ -52,7 +54,7 @@ A test keeps its files in a folder from `makeScratchDirectory(prefix)` of `@hand
 
 A test never reaches the machine's own `sudo`; use a stand-in. CI's runner allows every `sudo` command without a password, so such a test would pass or fail by the machine.
 
-Run a changed test that drives `openssl` twice before pushing: with macOS's `/usr/bin/openssl`, which is LibreSSL, and with OpenSSL 3 or later first on `PATH`. CI has only OpenSSL.
+Run a changed test that drives `openssl` twice before pushing: with macOS's `/usr/bin/openssl`, which is LibreSSL, and with OpenSSL 3 or later first on `PATH`. CI has only OpenSSL, and the macOS run finds OpenSSL first too.
 
 Use real scratch directories for state. Exercise the connection on loopback with disposable credentials. Keep all machine changes inside the disposable rig.
 
