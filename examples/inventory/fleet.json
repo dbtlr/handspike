@@ -2,10 +2,17 @@
   "timeZone": "America/New_York",
   "nodes": {
     "node-a": { "os": "darwin", "tags": ["dev"], "account": "user" },
-    "node-b": { "os": "linux", "tags": ["dev"], "account": "builder" },
-    "node-c": { "os": "linux", "tags": ["service"], "account": "service" }
+    "node-b": { "os": "linux", "tags": ["dev", "debian"], "account": "builder" },
+    "node-c": { "os": "linux", "tags": ["service", "debian"], "account": "service" }
   },
   "recipes": {
+    "apt": {
+      "on": { "os": "linux", "tagsAny": ["debian"] },
+      "groups": {
+        "base": { "input": { "packages": ["curl"] } },
+        "development": { "on": { "tagsAny": ["dev"] }, "input": { "packages": ["git"] } }
+      }
+    },
     "homebrew": {
       "on": { "tagsAny": ["dev"] },
       "groups": {
