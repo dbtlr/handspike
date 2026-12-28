@@ -76,7 +76,7 @@ function tellHostKey(args: readonly string[], fingerprint: string) {
     return;
   }
   const words = [...command.matchAll(/"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/gu)].map(
-    ([, double, single, bare]) => double?.replaceAll(/\\(.)/gu, '$1') ?? single ?? bare ?? '',
+    ([, double, single, bare]) => double?.replaceAll(/\\(["'\\ ])/gu, '$1') ?? single ?? bare ?? '',
   );
   // First to put the algorithms in order, when no key is known yet.
   for (const key of ['NONE', fingerprint]) {
@@ -107,7 +107,8 @@ export function makeNode() {
   const homes = folder('homes');
   const hub = folder('hub');
   const fleet = folder('fleet');
-  const tmpdir = folder('tmp');
+  // A name that needs care on ssh's command line.
+  const tmpdir = folder('tmp "of\\a\tnode');
   for (const [name, script] of Object.entries(commands)) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
   }

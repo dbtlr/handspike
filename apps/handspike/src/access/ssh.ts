@@ -87,14 +87,15 @@ const keyFileOf = (log: string) => `${log}-key`;
  * nothing, because ssh trusts every key that it prints. ssh takes the first value of an option, so
  * this comes before the settings that every connection gets.
  */
-const logTo = (path: string) => [
-  ...options({
-    KnownHostsCommand: `/bin/sh -c 'echo "$1" >> "$0"' ${JSON.stringify(keyFileOf(path)).replaceAll('%', '%%')} %f`,
-  }),
-  '-v',
-  '-E',
-  path,
-];
+function logTo(path: string) {
+  // The two characters that ssh reads an escape for in double quotes, and the one that starts a token.
+  const keyFile = keyFileOf(path)
+    .replaceAll(/["\\]/gu, String.raw`\$&`)
+    .replaceAll('%', '%%');
+  // A shell can inherit a function that replaces echo.
+  const command = `/bin/sh -c 'command echo "$1" >> "$0"' "${keyFile}" %f`;
+  return [...options({ KnownHostsCommand: command }), '-v', '-E', path];
+}
 
 /** The fingerprint of the one host key that ssh checked, which for a certificate is its key's. */
 function checkedHostKey(log: string): string | null {
