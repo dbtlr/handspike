@@ -156,9 +156,18 @@ test('a login is tested where the trusted RSA key signs with another algorithm',
   });
 });
 
+test('a login is tested on a machine that presents a certificate for its host key', async () => {
+  node.hostCertificate = true;
+  expect(results(await node.apply(await node.plan()))).toMatchObject({
+    'dev/hub': ['verified', 'works'],
+    'ops/hub': ['verified', 'works'],
+  });
+});
+
 test('a login that meets another host key than the first connection proves nothing', async () => {
   const plan = await node.plan();
   node.beforeWrite = () => {
+    node.says = [`debug1: Server host key: ssh-ed25519 ${node.hostKey}`];
     node.hostKey = `SHA256:${'b'.repeat(43)}`;
   };
   expect(results(await node.apply(plan))).toMatchObject({ 'dev/hub': ['verified', 'no-answer'] });
@@ -245,6 +254,14 @@ test.each([
     ['Connection closed by UNKNOWN port 65535', 'debug1: the last line can be one for debugging'],
     'Check its address',
     'Connection closed by UNKNOWN port 65535',
+  ],
+  [
+    [
+      'debug1: Remote protocol version 2.0, remote software version x Host key verification failed',
+      'Connection closed by 192.0.2.10 port 22',
+    ],
+    'Check its address',
+    'Connection closed by 192.0.2.10 port 22',
   ],
 ])('a connection that fails with %j says what to check and why', async (log, check, reason) => {
   const stderr = await failed(log);
