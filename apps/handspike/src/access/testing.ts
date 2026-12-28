@@ -119,6 +119,7 @@ export function makeNode() {
     return path;
   };
   const bin = folder('bin');
+  const shellBin = folder('shell-bin');
   const homes = folder('homes');
   const hub = folder('hub');
   const fleet = folder('fleet');
@@ -127,6 +128,9 @@ export function makeNode() {
   for (const [name, script] of Object.entries(commands)) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
   }
+  writeFileSync(join(shellBin, 'ssh'), `#!/bin/sh\nprintf '%s\\0' "$@" > "$HEARD"\n`, {
+    mode: 0o700,
+  });
   for (const name of Object.keys(uids)) {
     mkdirSync(join(homes, name), { mode: 0o700 });
   }
@@ -164,7 +168,11 @@ export function makeNode() {
     configured: (_account: string): string[] => [identity, '~/.ssh/absent'],
     /** The os in the fleet file, when it is not the Node's own. */
     declaredOs: undefined as string | undefined,
+    /** How many programs the command started that go on after it ends. */
+    detached: 0,
     devices: { hub: hubKey, laptop } as Record<string, string>,
+    /** The signal that ended the command's process, if one did. */
+    endedBy: (): string | undefined => undefined,
     env: {} as Record<string, string>,
     /** What ssh logs, line by line, when the first connection fails. */
     failure: undefined as { killed?: boolean; log: string[] } | undefined,
@@ -201,6 +209,8 @@ export function makeNode() {
     /** The first line that each script's shell read. */
     scriptStarts: [] as string[],
     scripts: 0,
+    /** Sends a signal to the running command. */
+    signal: undefined as ReturnType<typeof mockProcess>['signals']['raise'] | undefined,
     /** How many of the next logins the Node drops before it says who it is. */
     silent: 0,
     ssh: {
@@ -221,6 +231,11 @@ export function makeNode() {
     tunnel: undefined as keyof typeof tunnels | undefined,
     /** User IDs that differ from the usual ones. */
     uids: {} as Record<string, number>,
+    /**
+     * Runs while a command connects: on a connection that only reads the host key, before the main
+     * one has logged in, and once that one is open and the command has not heard of it yet.
+     */
+    whileConnecting: undefined as ((stage: 'host-key' | 'login' | 'open') => void) | undefined,
   };
   const keyFile = (account: string) => join(homes, account, '.ssh', 'authorized_keys');
 
@@ -456,6 +471,15 @@ export function makeNode() {
       appendFileSync(valueAfter(args, '-E'), `${node.failure.log.join('\r\n')}\r\n`);
       return node.failure.killed ? { signal: 'SIGINT' as const } : { code: 255 };
     }
+    if (args.includes('PreferredAuthentications=none')) {
+      node.whileConnecting?.('host-key');
+    }
+    if (args.includes('-M')) {
+      node.whileConnecting?.('login');
+      if (call.signal.aborted) {
+        return { signal: 'SIGTERM' as const };
+      }
+    }
     if (args.includes('-M') || args.includes('PreferredAuthentications=none')) {
       const { log, trusted } = greet(args);
       const opens = trusted && args.includes('-M');
@@ -468,6 +492,9 @@ export function makeNode() {
         );
       }
       appendFileSync(valueAfter(args, '-E'), print(args, `${log.join('\n')}\n`));
+      if (opens) {
+        node.whileConnecting?.('open');
+      }
       return { code: opens ? 0 : 255 };
     }
     if (node.lost) {
@@ -493,6 +520,25 @@ export function makeNode() {
     return await runScript(call, account);
   }
 
+  /** Runs a real shell, and passes on to the stand-in what it calls ssh with. */
+  async function shell(call: Call) {
+    node.detached += Number(call.detached);
+    const heard = join(root, `shell-${String(node.detached)}`);
+    const child = Bun.spawn([call.command, ...call.args], {
+      cwd: call.cwd,
+      env: { HEARD: heard, PATH: [shellBin, '/usr/bin', '/bin'].join(delimiter) },
+      stderr: 'ignore',
+      stdin: 'ignore',
+      stdout: 'ignore',
+    });
+    const code = await child.exited;
+    if (existsSync(heard)) {
+      const args = readFileSync(heard, 'utf8').split('\0').slice(0, -1);
+      await ssh({ ...call, args, command: 'ssh' });
+    }
+    return { code };
+  }
+
   async function run(args: string[], password?: string, signal?: AbortSignal) {
     const definition = { account: 'dev', os: node.declaredOs ?? node.os, ssh: node.ssh, tags: [] };
     const contents = { devices: node.devices, nodes: { 'node-b': definition }, recipes: {} };
@@ -511,9 +557,14 @@ export function makeNode() {
       env: node.env,
       home: join(root, 'operator'),
       programs: {
+        '/bin/sh': shell,
         hostname: () => ({ stdout: 'hub.local\n' }),
         id: () => ({ stdout: 'operator\n' }),
-        ssh,
+        // A process that a signal ended starts nothing more, and only what it detached goes on.
+        ssh: async (call) =>
+          mock.endedBy === undefined
+            ? await ssh(call)
+            : await Promise.withResolvers<never>().promise,
         'ssh-add': () => ({
           stdout: node.agent.map((name) => `${node.keys[name]} ${name}\n`).join(''),
         }),
@@ -525,6 +576,10 @@ export function makeNode() {
       stdin: password === undefined ? '' : `${password}\nnot the password\n`,
       tmpdir,
     });
+    node.endedBy = () => mock.endedBy;
+    node.signal = (name) => {
+      mock.signals.raise(name);
+    };
     const code = await handspike.run({ process: mock, ...(signal ? { signal } : {}) });
     return { code, stderr: mock.stderr.text, stdout: mock.stdout.text };
   }

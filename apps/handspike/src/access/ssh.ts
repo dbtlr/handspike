@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 
-import type { Host } from '@loomcli/core';
+import type { Child, Host, OnShutdown } from '@loomcli/core';
 
 import { attached, lastWords, options } from './client.js';
 import { AccessError } from './declaration.js';
@@ -175,8 +175,13 @@ type Request = {
   expected: string | null;
   host: Pick<Host, 'env' | 'home' | 'spawn' | 'tmpdir' | 'uid' | 'wait'>;
   node: string;
+  onShutdown: OnShutdown;
   password: string | null;
 };
+
+// Ends the connection as `close` does, for a shell that goes on after the command has ended. That
+// shell can inherit a function that replaces ssh or rm.
+const closeAndRemove = 'command ssh -F none -S "$1" -O exit -- "$2"; command rm -rf "$0"';
 
 /** The Node now presents another host key than the one the plan was made with. */
 export class HostKeyChangedError extends Error {
@@ -184,14 +189,35 @@ export class HostKeyChangedError extends Error {
 }
 
 /** Opens the one connection that every read and write of a command goes over. */
-export async function connect({ accounts, declared, expected, host, node, password }: Request) {
+export async function connect({
+  accounts,
+  declared,
+  expected,
+  host,
+  node,
+  onShutdown,
+  password,
+}: Request) {
   const { address, connectAs } = declared;
   const trust = await strictFor(host);
   // A short name, because the path of the socket in it has a small limit.
   const folder = mkdtempSync(join(host.tmpdir, 'hs-'));
   const socket = join(folder, 's');
   let logs = 0;
+  let opening: Child | undefined;
   let passwordRefused = false;
+
+  // A command that is ended at once cannot wait for `close`. ssh listens on its socket before it
+  // goes to the background, so either this signal still ends it or the socket reaches it. SIGTERM
+  // also lets an ssh that asks for a password turn the terminal's echo on again. The folder that the
+  // command was started in can be gone, and then no program starts there.
+  const removeHandler = onShutdown(() => {
+    opening?.kill('SIGTERM');
+    host.spawn('/bin/sh', ['-c', closeAndRemove, folder, socket, address], {
+      cwd: '/',
+      detached: true,
+    });
+  });
 
   function nextLog() {
     logs += 1;
@@ -206,7 +232,11 @@ export async function connect({ accounts, declared, expected, host, node, passwo
       stderr: 'ignore',
       stdout: 'ignore',
     }).exited;
+    // First, because ssh may still be removing it, and a file that vanishes ends the walk of the
+    // folder early without an error.
+    rmSync(socket, { force: true });
     rmSync(folder, { force: true, recursive: true });
+    removeHandler();
   }
 
   /** Runs a script as an account of the Node, through sudo unless it is the starting login. */
@@ -353,7 +383,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     const log = nextLog();
     // Detached on purpose once it has logged in, and it runs nothing. ssh refuses -N beside the
     // SessionType that the other connections set.
-    const opened = await host.spawn(
+    opening = host.spawn(
       'ssh',
       [
         ...logTo(log, expected),
@@ -372,7 +402,8 @@ export async function connect({ accounts, declared, expected, host, node, passwo
         address,
       ],
       { stderr: 'ignore', stdout: 'ignore' },
-    ).exited;
+    );
+    const opened = await opening.exited;
     const { hostKey, hostKeyAlgorithm, text, usedKey } = readLog(log);
     if (opened.kind !== 'exited' || opened.code !== 0 || hostKey === null) {
       // An ssh that was stopped gave no reason. Its last line can be what the Node asked for.
