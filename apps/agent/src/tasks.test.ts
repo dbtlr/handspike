@@ -118,6 +118,36 @@ test('a warning survives failed and incomplete checks and clears once its subjec
   expect(w.log().at(-1)).toBe('look a');
 });
 
+const about = (subject: string) => ({
+  id: 'old',
+  message: `Old ${subject}.`,
+  severity: 'warning',
+  subject,
+});
+
+test('a finding ID that a recipe reuses for another subject leaves the older finding in place', async () => {
+  const w = await taskSetup();
+  await w.connect();
+  const stored = async () => (await readFindings(w.state, 'sample')).entries[0]!.findings;
+  w.setHealth({ covered: ['a'], findings: [about('a')], uncovered: [] });
+  await w.run('look');
+  const [first] = await stored();
+  w.clock.time += 60_000;
+  w.setHealth({ covered: ['b'], findings: [about('b')], uncovered: ['a'] });
+  const second = await w.run('look');
+  expect(second).toMatchObject({ checks: { health: { cleared: [], opened: ['old'] } } });
+  const [kept, added] = await stored();
+  expect(kept).toEqual(first);
+  const at = '2027-01-10T12:01:00.000Z';
+  expect(added).toMatchObject({ firstSeen: at, lastSeen: at, subject: 'b' });
+  w.clock.time += 60_000;
+  w.setHealth({ covered: ['a', 'b'], findings: [about('b')], uncovered: [] });
+  expect(await w.run('look')).toMatchObject({
+    checks: { health: { cleared: ['old'], opened: [] } },
+  });
+  expect(await stored()).toMatchObject([{ firstSeen: at, subject: 'b' }]);
+});
+
 test('two schedules run the same task in order, and only on a Node that opted in', async () => {
   const w = await taskSetup();
   w.schedule({

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 
-import type { Host } from '@loomcli/core';
+import type { Child, Host, OnShutdown } from '@loomcli/core';
 
 import { attached, lastWords, options } from './client.js';
 import { AccessError } from './declaration.js';
@@ -84,16 +84,20 @@ const keyFileOf = (log: string) => `${log}-key`;
 /**
  * Logs a connection to a file, and has ssh name the host key that it checks in another one beside it.
  * The Node can put lines of its own in the log, also ones that look like ssh's. The command prints
- * nothing, because ssh trusts every key that it prints. ssh takes the first value of an option, so
- * this comes before the settings that every connection gets.
+ * nothing, because ssh trusts every key that it prints. It fails for any key but the `only` one, and
+ * ssh then ends the connection before it logs in, and before it says whether known_hosts trusts that
+ * key. ssh takes the first value of an option, so this comes before the settings that every
+ * connection gets.
  */
-function logTo(path: string) {
+function logTo(path: string, only: string | null = null) {
   // The two characters that ssh reads an escape for in double quotes, and the one that starts a token.
   const keyFile = keyFileOf(path)
     .replaceAll(/["\\]/gu, String.raw`\$&`)
     .replaceAll('%', '%%');
-  // A shell can inherit a function that replaces echo.
-  const command = `/bin/sh -c 'command echo "$1" >> "$0"' "${keyFile}" %f`;
+  // A shell can inherit a function that replaces echo. ssh also asks before it has a key, and then
+  // names it NONE. Without an `only` key, each key is compared with itself.
+  const script = 'command echo "$1" >> "$0" && case "$1" in NONE|"$2") ;; *) exit 1 ;; esac';
+  const command = `/bin/sh -c '${script}' "${keyFile}" %f ${only ?? '%f'}`;
   return [...options({ KnownHostsCommand: command }), '-v', '-E', path];
 }
 
@@ -124,6 +128,8 @@ function readLog(path: string) {
     usedKey: /^Authenticated to .* using "publickey"/mu.test(text) ? accepted : null,
   };
 }
+
+const refusedHostKey = (log: string) => /^Host key verification failed/mu.test(log);
 
 /** What to do about a host key that known_hosts does not trust, or null when that is not why. */
 export function trustProblem(node: string, address: string, log: string): string | null {
@@ -169,8 +175,13 @@ type Request = {
   expected: string | null;
   host: Pick<Host, 'env' | 'home' | 'spawn' | 'tmpdir' | 'uid' | 'wait'>;
   node: string;
+  onShutdown: OnShutdown;
   password: string | null;
 };
+
+// Ends the connection as `close` does, for a shell that goes on after the command has ended. That
+// shell can inherit a function that replaces ssh or rm.
+const closeAndRemove = 'command ssh -F none -S "$1" -O exit -- "$2"; command rm -rf "$0"';
 
 /** The Node now presents another host key than the one the plan was made with. */
 export class HostKeyChangedError extends Error {
@@ -178,14 +189,35 @@ export class HostKeyChangedError extends Error {
 }
 
 /** Opens the one connection that every read and write of a command goes over. */
-export async function connect({ accounts, declared, expected, host, node, password }: Request) {
+export async function connect({
+  accounts,
+  declared,
+  expected,
+  host,
+  node,
+  onShutdown,
+  password,
+}: Request) {
   const { address, connectAs } = declared;
   const trust = await strictFor(host);
   // A short name, because the path of the socket in it has a small limit.
   const folder = mkdtempSync(join(host.tmpdir, 'hs-'));
   const socket = join(folder, 's');
   let logs = 0;
+  let opening: Child | undefined;
   let passwordRefused = false;
+
+  // A command that is ended at once cannot wait for `close`. ssh listens on its socket before it
+  // goes to the background, so either this signal still ends it or the socket reaches it. SIGTERM
+  // also lets an ssh that asks for a password turn the terminal's echo on again. The folder that the
+  // command was started in can be gone, and then no program starts there.
+  const removeHandler = onShutdown(() => {
+    opening?.kill('SIGTERM');
+    host.spawn('/bin/sh', ['-c', closeAndRemove, folder, socket, address], {
+      cwd: '/',
+      detached: true,
+    });
+  });
 
   function nextLog() {
     logs += 1;
@@ -200,7 +232,11 @@ export async function connect({ accounts, declared, expected, host, node, passwo
       stderr: 'ignore',
       stdout: 'ignore',
     }).exited;
+    // First, because ssh may still be removing it, and a file that vanishes ends the walk of the
+    // folder early without an error.
+    rmSync(socket, { force: true });
     rmSync(folder, { force: true, recursive: true });
+    removeHandler();
   }
 
   /** Runs a script as an account of the Node, through sudo unless it is the starting login. */
@@ -301,7 +337,10 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     return { kind: 'refused', reason };
   }
 
-  /** Reads the host key over a connection that offers no way to log in, so it sends no secret. */
+  /**
+   * Reads the host key that the Node presents, over a connection that offers no password or key. The
+   * Node need not have proved that it holds this host key.
+   */
   async function readHostKey() {
     const path = nextLog();
     await host.spawn(
@@ -334,7 +373,7 @@ export async function connect({ accounts, declared, expected, host, node, passwo
   try {
     if (expected !== null) {
       const { hostKey, text } = await readHostKey();
-      if (hostKey === null || /^Host key verification failed/mu.test(text)) {
+      if (hostKey === null || refusedHostKey(text)) {
         throw new AccessError(connectionProblem(node, address, text));
       }
       if (hostKey !== expected) {
@@ -344,10 +383,10 @@ export async function connect({ accounts, declared, expected, host, node, passwo
     const log = nextLog();
     // Detached on purpose once it has logged in, and it runs nothing. ssh refuses -N beside the
     // SessionType that the other connections set.
-    const opened = await host.spawn(
+    opening = host.spawn(
       'ssh',
       [
-        ...logTo(log),
+        ...logTo(log, expected),
         ...trust,
         ...alive,
         ...options({ ControlPersist: '600' }),
@@ -363,15 +402,21 @@ export async function connect({ accounts, declared, expected, host, node, passwo
         address,
       ],
       { stderr: 'ignore', stdout: 'ignore' },
-    ).exited;
+    );
+    const opened = await opening.exited;
     const { hostKey, hostKeyAlgorithm, text, usedKey } = readLog(log);
     if (opened.kind !== 'exited' || opened.code !== 0 || hostKey === null) {
       // An ssh that was stopped gave no reason. Its last line can be what the Node asked for.
       const stopped = opened.kind === 'exited' && opened.signal;
+      if (!stopped && expected !== null && hostKey !== null && hostKey !== expected) {
+        // The Node presented the planned key first and this one now. Only another connection tells
+        // whether known_hosts trusts what it presents.
+        const { text: verdict } = await readHostKey();
+        throw refusedHostKey(verdict)
+          ? new AccessError(connectionProblem(node, address, verdict))
+          : new HostKeyChangedError();
+      }
       throw new AccessError(connectionProblem(node, address, stopped ? '' : text));
-    }
-    if (expected !== null && hostKey !== expected) {
-      throw new HostKeyChangedError();
     }
     const identities = await findIdentities(host, folder, {
       accounts: [connectAs, ...accounts],

@@ -100,7 +100,7 @@ An inspection reports one or more named checks. `covered` lists every subject th
 
 ## Runs and history
 
-One request or due time is one run with one ID on every Node and task. Nodes run at the same time. Each Node works through the ordered list on its own. When a task there ends in anything other than `verified` or `unchanged`, the later tasks are recorded as `skipped` on that Node. Until then the later tasks are `owed`. Each task uses the workspace as it stands when that task runs on the Node.
+One request or due time is one run with one ID on every Node and task. A due time gets a second run only when the schedule [changed](#due-and-missed-times) since the first one was recorded, and every entry of the first one ended as `skipped` or `missed`. Nodes run at the same time. Each Node works through the ordered list on its own. When a task there ends in anything other than `verified` or `unchanged`, the later tasks are recorded as `skipped` on that Node. Until then the later tasks are `owed`. Each task uses the workspace as it stands when that task runs on the Node.
 
 The history of a recipe gains two entry kinds.
 
@@ -147,7 +147,7 @@ The outcome of an entry is the first of these that applies:
 
 1. `owed`: the task has not ended. [Work owed to a Node](owed.md) says when it continues.
 2. `cancelled`: it was [withdrawn](owed.md#withdraw-owed-work), and the result of every action sent is known.
-3. `skipped` or `missed`: the task did not start, as described above, under [due and missed times](#due-and-missed-times) and in [work owed to a Node](owed.md).
+3. `skipped` or `missed`: the task did not start, or was dropped before any action was sent, as described above, under [due and missed times](#due-and-missed-times) and in [work owed to a Node](owed.md).
 4. `refused`: the Node declined before any action of the entry was sent, for example because the planner was blocked or a permission is missing. [Work that ends early](owed.md#when-work-ends-early) covers a later refusal.
 5. `uncertain`: the result of an action could not be established.
 6. `planned`: a preview found at least one action.
@@ -168,11 +168,11 @@ A schedule that could not run runs once when it can. When no run was waiting and
 
 One entry covers consecutive missed times of a schedule. The Hub looks back at most 31 days. A schedule starts counting when the Hub first reads it. If a clock correction brings back a time at or before that moment, the time runs only when the Hub reaches it within two minutes, and is otherwise recorded as `missed`. Changing its time, zone or tasks starts it again from that moment and drops a waiting run, which is recorded as `skipped`. Removing it does the same. This includes a change made while the Hub was stopped. The same change ends the runs of that schedule still [owed](owed.md#end-a-schedules-authority) to Nodes.
 
-A time is never decided twice. If the Hub’s clock was ahead and is corrected, the times it already ran or recorded as missed do not run when they come round. Runs still owed or waiting for a time that the corrected clock has not reached are [withdrawn](owed.md#end-a-schedules-authority).
+A time is never decided twice for the same definition of a schedule. If the Hub’s clock was ahead and is corrected, the times it already ran or recorded as missed or skipped do not run when they come round. A change to the schedule starts it again, so a time that has only `missed` or `skipped` entries from before the change runs when it comes round. A time with any other outcome on any Node, also `refused` or `cancelled`, still never runs again. Runs still owed or waiting for a time that the corrected clock has not reached are [withdrawn](owed.md#end-a-schedules-authority).
 
 ## Findings
 
-The Hub keeps findings per Node, task and check. A completed check adds what it found. It clears a stored finding only when the finding’s subject is covered and the finding is no longer reported. An uncovered subject, a failed check, a disabled check and a failed run all leave stored findings in place.
+The Hub keeps findings per Node, task and check, and tells them apart by subject and ID together. An ID is unique within one check, and a later check may use it for another subject. A completed check adds what it found. It clears a stored finding only when the finding’s subject is covered and the finding is no longer reported. An uncovered subject, a failed check, a disabled check and a failed run all leave stored findings in place.
 
 ```ts
 type Findings = {

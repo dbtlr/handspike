@@ -69,24 +69,39 @@ export const tunnels = {
 const optionOf = (args: readonly string[], name: string) =>
   args.find((value) => value.startsWith(`${name}=`))?.slice(name.length + 1);
 
-/** Tells KnownHostsCommand which host key is being checked, split and filled in as ssh does it. */
-function tellHostKey(args: readonly string[], fingerprint: string) {
+/**
+ * Tells KnownHostsCommand which host key is being checked, split and filled in as ssh does it. Gives
+ * what ssh logs when the command fails, which ends the connection before ssh says whether
+ * known_hosts trusts the key.
+ */
+function tellHostKey(args: readonly string[], fingerprint: string): string[] {
   const command = optionOf(args, 'KnownHostsCommand') ?? 'none';
   if (command === 'none') {
-    return;
+    return [];
   }
   const words = [...command.matchAll(/"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/gu)].map(
     ([, double, single, bare]) => double?.replaceAll(/\\(["'\\ ])/gu, '$1') ?? single ?? bare ?? '',
   );
   // First to put the algorithms in order, when no key is known yet.
-  for (const key of ['NONE', fingerprint]) {
-    const told = Bun.spawnSync(
-      words.map((word) => word.replaceAll(/%(.)/gu, (_, token) => (token === 'f' ? key : token))),
+  for (const [purpose, key] of [
+    ['ORDER', 'NONE'],
+    ['HOSTNAME', fingerprint],
+  ] as const) {
+    const filled = words.map((word) =>
+      word.replaceAll(/%(.)/gu, (_, token) => (token === 'f' ? key : token)),
     );
-    if (told.exitCode !== 0 || told.stdout.length > 0) {
-      throw new Error('KnownHostsCommand failed, or named a key to trust.');
+    const told = Bun.spawnSync(filled);
+    if (told.stdout.length > 0) {
+      throw new Error('KnownHostsCommand named a key to trust.');
+    }
+    if (told.exitCode !== 0) {
+      return [
+        `KnownHostsCommand-${purpose} ${filled.join(' ')} failed, status ${String(told.exitCode)}`,
+        'KnownHostsCommand failed',
+      ];
     }
   }
+  return [];
 }
 
 const valueAfter = (args: readonly string[], option: string) =>
@@ -104,6 +119,7 @@ export function makeNode() {
     return path;
   };
   const bin = folder('bin');
+  const shellBin = folder('shell-bin');
   const homes = folder('homes');
   const hub = folder('hub');
   const fleet = folder('fleet');
@@ -112,6 +128,9 @@ export function makeNode() {
   for (const [name, script] of Object.entries(commands)) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
   }
+  writeFileSync(join(shellBin, 'ssh'), `#!/bin/sh\nprintf '%s\\0' "$@" > "$HEARD"\n`, {
+    mode: 0o700,
+  });
   for (const name of Object.keys(uids)) {
     mkdirSync(join(homes, name), { mode: 0o700 });
   }
@@ -137,6 +156,11 @@ export function makeNode() {
     beforeClose: undefined as (() => void) | undefined,
     /** Runs before each write, as another program on the Node would. */
     beforeWrite: undefined as ((account: string) => void) | undefined,
+    /**
+     * What the Node does on its next connections, one on each: show a trusted host key that it cannot
+     * prove, close before it shows any for null, or show its own.
+     */
+    bluffs: [] as (string | null | undefined)[],
     calls: [] as string[][],
     /** Whether the Node trusts a certificate that this machine has for every key. */
     certified: false,
@@ -144,7 +168,11 @@ export function makeNode() {
     configured: (_account: string): string[] => [identity, '~/.ssh/absent'],
     /** The os in the fleet file, when it is not the Node's own. */
     declaredOs: undefined as string | undefined,
+    /** How many programs the command started that go on after it ends. */
+    detached: 0,
     devices: { hub: hubKey, laptop } as Record<string, string>,
+    /** The signal that ended the command's process, if one did. */
+    endedBy: (): string | undefined => undefined,
     env: {} as Record<string, string>,
     /** What ssh logs, line by line, when the first connection fails. */
     failure: undefined as { killed?: boolean; log: string[] } | undefined,
@@ -181,6 +209,8 @@ export function makeNode() {
     /** The first line that each script's shell read. */
     scriptStarts: [] as string[],
     scripts: 0,
+    /** Sends a signal to the running command. */
+    signal: undefined as ReturnType<typeof mockProcess>['signals']['raise'] | undefined,
     /** How many of the next logins the Node drops before it says who it is. */
     silent: 0,
     ssh: {
@@ -201,6 +231,11 @@ export function makeNode() {
     tunnel: undefined as keyof typeof tunnels | undefined,
     /** User IDs that differ from the usual ones. */
     uids: {} as Record<string, number>,
+    /**
+     * Runs while a command connects: on a connection that only reads the host key, before the main
+     * one has logged in, and once that one is open and the command has not heard of it yet.
+     */
+    whileConnecting: undefined as ((stage: 'host-key' | 'login' | 'open') => void) | undefined,
   };
   const keyFile = (account: string) => join(homes, account, '.ssh', 'authorized_keys');
 
@@ -297,22 +332,35 @@ export function makeNode() {
 
   /** What ssh logs about the host key, and whether it then trusts the Node. */
   function greet(args: readonly string[]) {
+    const bluff = node.bluffs.shift();
+    if (bluff === null) {
+      return { log: ['Connection closed by 192.0.2.10 port 22'], trusted: false };
+    }
     const offered = node.hostKeyAlgorithms(valueAfter(args, '-l'));
     const algorithm = wanted(args).find((name) => offered.includes(name));
     if (algorithm === undefined) {
       return { log: ['debug1: kex: host key algorithm: (no match)'], trusted: false };
     }
     const type = keyTypeOf(algorithm);
-    const trusted = node.trusted && type === node.hostKeyType;
-    const fingerprint = type === node.hostKeyType ? node.hostKey : `SHA256:${'z'.repeat(43)}`;
-    tellHostKey(args, fingerprint);
+    const known = node.trusted && type === node.hostKeyType;
+    const own = type === node.hostKeyType ? node.hostKey : `SHA256:${'z'.repeat(43)}`;
+    const fingerprint = bluff ?? own;
+    // ssh checks a key first, and only then the proof that the Node holds it.
+    const problem = tellHostKey(args, fingerprint);
+    if (!problem.length && !known && bluff === undefined) {
+      problem.push('Host key verification failed.');
+    }
+    if (!problem.length && bluff !== undefined) {
+      problem.push('ssh_dispatch_run_fatal: Connection to 192.0.2.10 port 22: incorrect signature');
+    }
+    const trusted = !problem.length;
     const log = [
       ...node.says,
       `debug1: kex: host key algorithm: ${algorithm}`,
       node.hostCertificate
         ? `debug1: Server host certificate: ${type}-cert-v01@openssh.com ${fingerprint}, serial 0 ID "node" CA ssh-ed25519 SHA256:${'c'.repeat(43)} valid forever`
         : `debug1: Server host key: ${type} ${fingerprint}`,
-      ...(trusted ? [] : ['Host key verification failed.']),
+      ...(trusted ? ['debug1: SSH2_MSG_NEWKEYS sent'] : problem),
     ];
     return { log, trusted };
   }
@@ -423,6 +471,15 @@ export function makeNode() {
       appendFileSync(valueAfter(args, '-E'), `${node.failure.log.join('\r\n')}\r\n`);
       return node.failure.killed ? { signal: 'SIGINT' as const } : { code: 255 };
     }
+    if (args.includes('PreferredAuthentications=none')) {
+      node.whileConnecting?.('host-key');
+    }
+    if (args.includes('-M')) {
+      node.whileConnecting?.('login');
+      if (call.signal.aborted) {
+        return { signal: 'SIGTERM' as const };
+      }
+    }
     if (args.includes('-M') || args.includes('PreferredAuthentications=none')) {
       const { log, trusted } = greet(args);
       const opens = trusted && args.includes('-M');
@@ -435,6 +492,9 @@ export function makeNode() {
         );
       }
       appendFileSync(valueAfter(args, '-E'), print(args, `${log.join('\n')}\n`));
+      if (opens) {
+        node.whileConnecting?.('open');
+      }
       return { code: opens ? 0 : 255 };
     }
     if (node.lost) {
@@ -460,6 +520,25 @@ export function makeNode() {
     return await runScript(call, account);
   }
 
+  /** Runs a real shell, and passes on to the stand-in what it calls ssh with. */
+  async function shell(call: Call) {
+    node.detached += Number(call.detached);
+    const heard = join(root, `shell-${String(node.detached)}`);
+    const child = Bun.spawn([call.command, ...call.args], {
+      cwd: call.cwd,
+      env: { HEARD: heard, PATH: [shellBin, '/usr/bin', '/bin'].join(delimiter) },
+      stderr: 'ignore',
+      stdin: 'ignore',
+      stdout: 'ignore',
+    });
+    const code = await child.exited;
+    if (existsSync(heard)) {
+      const args = readFileSync(heard, 'utf8').split('\0').slice(0, -1);
+      await ssh({ ...call, args, command: 'ssh' });
+    }
+    return { code };
+  }
+
   async function run(args: string[], password?: string, signal?: AbortSignal) {
     const definition = { account: 'dev', os: node.declaredOs ?? node.os, ssh: node.ssh, tags: [] };
     const contents = { devices: node.devices, nodes: { 'node-b': definition }, recipes: {} };
@@ -478,9 +557,14 @@ export function makeNode() {
       env: node.env,
       home: join(root, 'operator'),
       programs: {
+        '/bin/sh': shell,
         hostname: () => ({ stdout: 'hub.local\n' }),
         id: () => ({ stdout: 'operator\n' }),
-        ssh,
+        // A process that a signal ended starts nothing more, and only what it detached goes on.
+        ssh: async (call) =>
+          mock.endedBy === undefined
+            ? await ssh(call)
+            : await Promise.withResolvers<never>().promise,
         'ssh-add': () => ({
           stdout: node.agent.map((name) => `${node.keys[name]} ${name}\n`).join(''),
         }),
@@ -492,6 +576,10 @@ export function makeNode() {
       stdin: password === undefined ? '' : `${password}\nnot the password\n`,
       tmpdir,
     });
+    node.endedBy = () => mock.endedBy;
+    node.signal = (name) => {
+      mock.signals.raise(name);
+    };
     const code = await handspike.run({ process: mock, ...(signal ? { signal } : {}) });
     return { code, stderr: mock.stderr.text, stdout: mock.stdout.text };
   }

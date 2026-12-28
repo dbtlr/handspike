@@ -217,6 +217,50 @@ test('work owed for a time that the corrected clock has not reached does not run
   expect(w.log()).toEqual([]);
 });
 
+test('an edited schedule runs at a time that the old one decided too early and never started', async () => {
+  const w = await taskSetup();
+  w.schedule(often);
+  await w.checkAt('2027-01-10T12:05:00Z');
+  await w.checkAt('2027-01-10T13:00:01Z'); // A wrong clock,
+  await expect.poll(async () => (await runs(w)).length).toBe(2);
+  await w.checkAt('2027-01-10T12:06:00Z'); // corrected.
+  w.schedule({ often: { every: '20m', run: { task: 'act' } } });
+  await w.checkAt('2027-01-10T12:06:05Z');
+  await w.connect(true, true, true);
+  for (const [time, count] of [
+    ['12:20', 1],
+    ['12:40', 2],
+    ['13:00', 3],
+    ['13:20', 4],
+  ] as const) {
+    // eslint-disable-next-line no-await-in-loop
+    await w.checkAt(`2027-01-10T${time}:01Z`);
+    // eslint-disable-next-line no-await-in-loop
+    await expect.poll(() => goes(w)).toHaveLength(count);
+    // eslint-disable-next-line no-await-in-loop
+    await w.idle();
+  }
+});
+
+test('a time that ran under the old schedule does not run again for an edited one', async () => {
+  const w = await taskSetup();
+  w.schedule(often);
+  await w.connect(true, true, true);
+  await w.checkAt('2027-01-10T12:05:00Z');
+  w.script('a failed');
+  await w.checkAt('2027-01-10T13:00:01Z'); // A wrong clock,
+  await w.settled(2);
+  expect((await runs(w)).map((r) => r.outcome)).toEqual(['failed', 'skipped']);
+  await w.checkAt('2027-01-10T12:41:00Z'); // corrected.
+  w.schedule({ often: { every: '20m', run: { task: 'act' } } });
+  await w.checkAt('2027-01-10T12:41:05Z');
+  await w.checkAt('2027-01-10T13:00:01Z');
+  await w.idle();
+  expect(goes(w)).toHaveLength(1);
+  await w.checkAt('2027-01-10T13:20:01Z');
+  await expect.poll(() => goes(w)).toHaveLength(2);
+});
+
 test('a recipe that does not build keeps its own work owed and holds up no other', async () => {
   const w = await taskSetup();
   const valid = readFileSync(w.source, 'utf8');

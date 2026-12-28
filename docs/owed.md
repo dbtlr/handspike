@@ -83,4 +83,4 @@ A newer time of a schedule replaces what an older time of it still owes to that 
 
 A schedule is authority only while the workspace holds it. If its time, zone or tasks change, or it is removed, the runs it still owes are withdrawn. An invalid workspace changes nothing until it is repaired.
 
-A due time more than two minutes ahead of the Hub’s clock was decided while the clock was wrong. A run owed or waiting for such a time is withdrawn, and ends as `missed` if no action was sent.
+A due time more than two minutes ahead of the Hub’s clock was decided while the clock was wrong. A run owed or waiting for such a time is withdrawn, and ends as `missed` if no action was sent. If the Hub had already started a run for that time, that run replaced an older one that a Node was owed, and the older one stays withdrawn. That Node can therefore lose a run that it was rightly owed. Due times that the Hub recorded while its clock was ahead [do not run](tasks.md#due-and-missed-times) when they come round, so the Node next runs the schedule at the first due time after them, or earlier if the schedule changes.

@@ -614,6 +614,83 @@ test('another trusted machine is noticed before the operator could log in to it'
 });
 
 test.each([
+  ['shows the planned key without proving it, then another trusted one', [true]],
+  ['shows another trusted key, then the planned one without proving it', [false, true]],
+])('a machine that %s gets no login, and the plan is stale', async (_, bluffs) => {
+  const plan = await node.plan();
+  const other = `SHA256:${'b'.repeat(43)}`;
+  const before = [node.scripts, node.read('dev'), node.read('ops')];
+  node.opened = 0;
+  node.bluffs = bluffs.map((planned) => (planned ? plan.hostKey : other));
+  node.hostKey = other;
+  const attempt = await node.apply(plan);
+  expect([attempt.outcome, attempt.reason]).toEqual([
+    'stale',
+    'The host key is not the one the plan was made with. Plan again.',
+  ]);
+  expect(node.opened).toBe(0);
+  expect([node.scripts, node.read('dev'), node.read('ops')]).toEqual(before);
+});
+
+test.each([true, false])(
+  'a machine with another key cannot hide it behind a line in the log (trusted: %s)',
+  async (trusted) => {
+    const plan = await node.plan();
+    node.opened = 0;
+    node.trusted = trusted;
+    node.says = ['debug1: SSH2_MSG_NEWKEYS sent'];
+    node.hostKey = `SHA256:${'b'.repeat(43)}`;
+    const { stderr, stdout } = await node.run(['apply', '--plan', plan.planId ?? '']);
+    expect(node.opened).toBe(0);
+    expect(trusted ? stdout : stderr).toContain(
+      trusted ? 'The host key is not the one the plan was made with.' : 'ssh-keygen -F',
+    );
+  },
+);
+
+test('an untrusted key is named as such although the machine shows it only once', async () => {
+  const plan = await node.plan();
+  node.opened = 0;
+  node.trusted = false;
+  node.hostKey = `SHA256:${'b'.repeat(43)}`;
+  node.bluffs = [undefined, null];
+  const { code, stderr } = await node.run(['apply', '--plan', plan.planId ?? '']);
+  expect([code === 0, node.opened]).toEqual([false, 0]);
+  expect(stderr).toContain('ssh-keygen -F node-b.example.com');
+});
+
+test('a machine that never proves the planned key it shows gets no login, and no other key is claimed', async () => {
+  const plan = await node.plan();
+  node.opened = 0;
+  node.bluffs = Array.from({ length: 5 }, () => plan.hostKey);
+  const { code, stderr, stdout } = await node.run(['apply', '--plan', plan.planId ?? '']);
+  expect([code === 0, stdout, node.opened]).toEqual([false, '', 0]);
+  expect(stderr).toContain('Cannot open an SSH connection to node-b');
+  expect(stderr).toMatch(/incorrect signature\s*$/u);
+  node.bluffs = [];
+  expect((await node.apply(plan)).outcome).toBe('verified');
+});
+
+test.each([
+  ['the planned key, no longer trusted', 'a', 0],
+  ['another key', 'b', 0],
+  ['another key, after it showed the planned one', 'b', 1],
+])(
+  'an apply that meets an untrusted machine with %s says how to check it',
+  async (_, key, shown) => {
+    const plan = await node.plan();
+    node.opened = 0;
+    node.trusted = false;
+    node.bluffs = Array.from({ length: shown }, () => plan.hostKey);
+    node.hostKey = `SHA256:${key.repeat(43)}`;
+    const { code, stderr, stdout } = await node.run(['apply', '--plan', plan.planId ?? '']);
+    expect([code === 0, stdout, node.opened]).toEqual([false, '', 0]);
+    expect(stderr).toContain('ssh-keygen -F node-b.example.com');
+    expect(stderr).toMatch(/SSH said: Host key verification failed\.\s*$/u);
+  },
+);
+
+test.each([
   ['its ssh part is gone', { ssh: undefined }],
   ['its os is different', { declaredOs: 'darwin' }],
   ['a device is unknown', { devices: {} }],
@@ -648,6 +725,85 @@ test('a cancelled apply finishes the change it is making, and its undo, and star
     'web/laptop': ['unattempted', null],
   });
   expect(node.leftBehind().temporary).toEqual([]);
+});
+
+const endings = [
+  ['a second Ctrl-C', ['SIGINT', 'SIGINT'], 'SIGINT'],
+  ['a second SIGTERM', ['SIGTERM', 'SIGTERM'], 'SIGTERM'],
+  ['a shutdown without time to finish', ['SIGQUIT'], 'SIGQUIT'],
+] as const;
+
+/** Waits for a command that a signal ends, and for what it leaves to finish without it. */
+async function expectNothingLeft(endedBy: string) {
+  await expect.poll(() => node.endedBy()).toBe(endedBy);
+  await expect.poll(() => [...node.open]).toEqual([]);
+  await expect.poll(() => node.leftBehind().temporary).toEqual([]);
+}
+
+test.each(endings)(
+  '%s leaves no connection that is still logging in',
+  async (_, signals, endedBy) => {
+    node.whileConnecting = (stage) => {
+      if (stage === 'login') {
+        signals.forEach((name) => node.signal?.(name));
+      }
+    };
+    void node.run(['plan', '--node', 'node-b']);
+    await expectNothingLeft(endedBy);
+    expect(node.opened).toBe(0);
+  },
+);
+
+test.each(endings)(
+  '%s leaves no connection that opened just before it',
+  async (_, signals, endedBy) => {
+    node.whileConnecting = (stage) => {
+      if (stage === 'open') {
+        signals.forEach((name) => node.signal?.(name));
+      }
+    };
+    void node.run(['plan', '--node', 'node-b']);
+    await expectNothingLeft(endedBy);
+    expect(node.opened).toBe(1);
+  },
+);
+
+test.each(endings)('%s during a write leaves no connection', async (_, signals, endedBy) => {
+  const plan = await node.plan();
+  node.beforeWrite = () => {
+    signals.forEach((name) => node.signal?.(name));
+  };
+  void node.run(['apply', '--plan', plan.planId ?? '']);
+  await expectNothingLeft(endedBy);
+});
+
+test.each(endings)(
+  '%s while the host key is read leaves nothing behind',
+  async (_, signals, endedBy) => {
+    const plan = await node.plan();
+    const { opened } = node;
+    node.hostKey = `SHA256:${'b'.repeat(43)}`;
+    node.whileConnecting = (stage) => {
+      if (stage === 'host-key') {
+        signals.forEach((name) => node.signal?.(name));
+      }
+    };
+    void node.run(['apply', '--plan', plan.planId ?? '']);
+    await expectNothingLeft(endedBy);
+    expect(node.opened).toBe(opened);
+  },
+);
+
+test('one Ctrl-C closes the connection once, as an ordinary end does', async () => {
+  node.whileConnecting = (stage) => {
+    if (stage === 'open') {
+      node.signal?.('SIGINT');
+    }
+  };
+  expect((await node.run(['plan', '--node', 'node-b'])).code).toBe(130);
+  await expectNothingLeft('SIGINT');
+  expect(node.calls.filter((args) => args.includes('-O'))).toHaveLength(1);
+  expect(node.detached).toBe(0);
 });
 
 test('an account named like a built-in property is kept on record', async () => {
