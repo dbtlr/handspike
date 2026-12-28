@@ -727,6 +727,85 @@ test('a cancelled apply finishes the change it is making, and its undo, and star
   expect(node.leftBehind().temporary).toEqual([]);
 });
 
+const endings = [
+  ['a second Ctrl-C', ['SIGINT', 'SIGINT'], 'SIGINT'],
+  ['a second SIGTERM', ['SIGTERM', 'SIGTERM'], 'SIGTERM'],
+  ['a shutdown without time to finish', ['SIGQUIT'], 'SIGQUIT'],
+] as const;
+
+/** Waits for a command that a signal ends, and for what it leaves to finish without it. */
+async function expectNothingLeft(endedBy: string) {
+  await expect.poll(() => node.endedBy()).toBe(endedBy);
+  await expect.poll(() => [...node.open]).toEqual([]);
+  await expect.poll(() => node.leftBehind().temporary).toEqual([]);
+}
+
+test.each(endings)(
+  '%s leaves no connection that is still logging in',
+  async (_, signals, endedBy) => {
+    node.whileConnecting = (stage) => {
+      if (stage === 'login') {
+        signals.forEach((name) => node.signal?.(name));
+      }
+    };
+    void node.run(['plan', '--node', 'node-b']);
+    await expectNothingLeft(endedBy);
+    expect(node.opened).toBe(0);
+  },
+);
+
+test.each(endings)(
+  '%s leaves no connection that opened just before it',
+  async (_, signals, endedBy) => {
+    node.whileConnecting = (stage) => {
+      if (stage === 'open') {
+        signals.forEach((name) => node.signal?.(name));
+      }
+    };
+    void node.run(['plan', '--node', 'node-b']);
+    await expectNothingLeft(endedBy);
+    expect(node.opened).toBe(1);
+  },
+);
+
+test.each(endings)('%s during a write leaves no connection', async (_, signals, endedBy) => {
+  const plan = await node.plan();
+  node.beforeWrite = () => {
+    signals.forEach((name) => node.signal?.(name));
+  };
+  void node.run(['apply', '--plan', plan.planId ?? '']);
+  await expectNothingLeft(endedBy);
+});
+
+test.each(endings)(
+  '%s while the host key is read leaves nothing behind',
+  async (_, signals, endedBy) => {
+    const plan = await node.plan();
+    const { opened } = node;
+    node.hostKey = `SHA256:${'b'.repeat(43)}`;
+    node.whileConnecting = (stage) => {
+      if (stage === 'host-key') {
+        signals.forEach((name) => node.signal?.(name));
+      }
+    };
+    void node.run(['apply', '--plan', plan.planId ?? '']);
+    await expectNothingLeft(endedBy);
+    expect(node.opened).toBe(opened);
+  },
+);
+
+test('one Ctrl-C closes the connection once, as an ordinary end does', async () => {
+  node.whileConnecting = (stage) => {
+    if (stage === 'open') {
+      node.signal?.('SIGINT');
+    }
+  };
+  expect((await node.run(['plan', '--node', 'node-b'])).code).toBe(130);
+  await expectNothingLeft('SIGINT');
+  expect(node.calls.filter((args) => args.includes('-O'))).toHaveLength(1);
+  expect(node.detached).toBe(0);
+});
+
 test('an account named like a built-in property is kept on record', async () => {
   node.ssh.accounts = { constructor: ['laptop'], dev: [] };
   expect((await node.apply(await node.plan())).outcome).toBe('verified');

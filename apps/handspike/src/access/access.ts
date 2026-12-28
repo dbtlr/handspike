@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
-import type { Host } from '@loomcli/core';
+import type { Host, OnShutdown } from '@loomcli/core';
 
 import { applySteps } from './apply.js';
 import { AccessError, declare, readFleet } from './declaration.js';
@@ -20,6 +20,7 @@ import type { Connection } from './ssh.js';
 export type Request = {
   fleet: string;
   host: Pick<Host, 'env' | 'home' | 'spawn' | 'tmpdir' | 'uid' | 'wait'>;
+  onShutdown: OnShutdown;
   password: string | null;
   signal: AbortSignal;
   state: string;
@@ -129,9 +130,17 @@ export async function planAccess(
     const declared = declare(readFleet(request.fleet), node);
     const saved = record.get(node);
     const { last } = saved;
-    const { host, password, signal } = request;
+    const { host, onShutdown, password, signal } = request;
     const accounts = accountsOf(declared, saved.held);
-    const connection = await connect({ accounts, declared, expected: null, host, node, password });
+    const connection = await connect({
+      accounts,
+      declared,
+      expected: null,
+      host,
+      node,
+      onShutdown,
+      password,
+    });
     let observed: Facts['observed'];
     try {
       observed = await survey(connection, { accounts, declared, node, signal });
@@ -242,7 +251,7 @@ export async function applyAccess(request: Request, planId: string): Promise<Att
     if (digest(declared) !== pending.declared) {
       return stale('The declaration changed since the plan. Plan again.');
     }
-    const { host, password, signal } = request;
+    const { host, onShutdown, password, signal } = request;
     let connection: Connection;
     try {
       connection = await connect({
@@ -252,6 +261,7 @@ export async function applyAccess(request: Request, planId: string): Promise<Att
         expected: plan.hostKey,
         host,
         node,
+        onShutdown,
         password,
       });
     } catch (error) {
