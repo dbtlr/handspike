@@ -1,0 +1,2 @@
+- Change the error for `--http` on `handspike mcp install`, `handspike mcp uninstall` and `handspike mcp config` to say that only `handspike mcp` takes it. It used to call the option unknown.
+- Fix `handspike mcp install` and `handspike mcp config` on Linux when the path of the `handspike` program is not UTF-8. They wrote a command that named a path that does not exist. They now fail with exit 1 and change nothing.

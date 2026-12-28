@@ -145,9 +145,7 @@ export const tasks=defineTasks({input:group,state:z.string(),settings:z.strictOb
   const unlock = lock(w.state);
   writeFileSync(gate('b'), '');
   // A busy machine delays the answer. The pause after it lets the Hub fail to save it.
-  await expect
-    .poll(() => answers.some((answer) => answer.includes('updated')), { timeout: 10_000 })
-    .toBe(true);
+  await expect.poll(() => answers.some((answer) => answer.includes('updated'))).toBe(true);
   await Bun.sleep(300);
   unlock();
   await expect(planChanges(w.state, 'sample', 'node-b')).rejects.toThrow(/Another refresh/u);
