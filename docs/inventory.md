@@ -132,7 +132,7 @@ Run `handspike inventory --state ./hub --recipe apt --refresh` to observe the No
 
 The stable key is `name:architecture`. Bare names and explicit native names select the same row. An architecture-independent package keeps the native architecture in its key even when installed, and reports `all` in its `architecture` field. A foreign architecture has its own key and needs an explicit selection. A missing row's architecture describes the request. Overlapping groups produce one row per key.
 
-Each row reports the name, architecture, whether a group selected it (`selected`), the dpkg hold (`held`) and the recorded `version` when known. Include dpkg records even for packages that no group selects. Only a clean `installed` record has `installed: true`. Interpret `status` as follows.
+Each row reports the name, architecture, whether a group selected it (`selected`), the dpkg hold (`held`) and the recorded `version` when known. Include dpkg records even for packages that no group selects. Ignore names dpkg knows only as dependency placeholders. A selected placeholder still reads as missing. A hold on an absent package counts even without a recorded architecture. In that case use the native architecture for selection and the key. Only a clean `installed` record has `installed: true`. Interpret `status` as follows.
 
 | Status | Meaning |
 | --- | --- |
@@ -146,7 +146,7 @@ The `candidate` is apt's local policy choice when known. The recipe compares it 
 
 ### Check the indexes
 
-The `indexes` row shows the time checked and the oldest and newest available binary index file modification times. Its status is `present` when every required active binary index is present, `missing` when any are absent or none are configured, and `unknown` when the check fails. Ignore disabled sources and unrelated files. Repository addresses, native errors and local paths stay private.
+The `indexes` row shows the time checked and the oldest and newest available binary index file modification times. Its status is `present` when every required active binary index is present, `missing` when any are absent or none are configured, and `unknown` when the check fails. Ignore disabled sources and unrelated files. When local Release metadata identifies an empty index or an unsupported architecture, apt skips that target and the recipe excludes it from the required count. A missing file without that evidence still counts as missing. Repository addresses, native errors and local paths stay private.
 
 Old file dates are normal for unchanged suites on Debian stable. The dates describe the local files. They cannot establish when a refresh last succeeded or whether a remote source is reachable. Neither a heartbeat nor an inventory request updates the files.
 
