@@ -12,6 +12,10 @@ function read(dir: string, recipe: string): Row[] {
   return existsSync(path) ? stored.parse(JSON.parse(readFileSync(path, 'utf8'))) : [];
 }
 
+/** A recipe keeps an ID unique within one check only, so another check may reuse it. */
+const identify = ({ id, subject }: { id: string; subject: string }) =>
+  JSON.stringify([subject, id]);
+
 /** Merge one check. Only a covered subject can lose a finding. */
 export function mergeCheck(previous: StoredCheck | undefined, check: Check, at: string) {
   const before = previous?.findings ?? [];
@@ -34,14 +38,13 @@ export function mergeCheck(previous: StoredCheck | undefined, check: Check, at: 
     };
   }
   const covered = new Set(check.covered);
-  const known = new Map(before.map((f) => [f.id, f]));
-  const current = new Set(check.findings.map((f) => f.id));
+  const known = new Map(before.map((f) => [identify(f), f]));
   const next: StoredCheck = {
     findings: [
-      ...before.filter((f) => !covered.has(f.subject) && !current.has(f.id)),
+      ...before.filter((f) => !covered.has(f.subject)),
       ...check.findings.map((f) => ({
         ...f,
-        firstSeen: known.get(f.id)?.firstSeen ?? at,
+        firstSeen: known.get(identify(f))?.firstSeen ?? at,
         lastSeen: at,
       })),
     ],
@@ -49,12 +52,12 @@ export function mergeCheck(previous: StoredCheck | undefined, check: Check, at: 
     latest: { at, outcome: 'complete' },
     uncovered: check.uncovered,
   };
-  const open = new Set(next.findings.map((f) => f.id));
+  const open = new Set(next.findings.map(identify));
   return {
     stored: next,
     summary: {
-      cleared: before.filter((f) => !open.has(f.id)).map((f) => f.id),
-      opened: next.findings.filter((f) => !known.has(f.id)).map((f) => f.id),
+      cleared: before.filter((f) => !open.has(identify(f))).map((f) => f.id),
+      opened: next.findings.filter((f) => !known.has(identify(f))).map((f) => f.id),
       outcome: 'complete' as const,
       uncovered: check.uncovered.length,
     },

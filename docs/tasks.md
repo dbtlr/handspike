@@ -172,7 +172,7 @@ A time is never decided twice. If the Hub’s clock was ahead and is corrected, 
 
 ## Findings
 
-The Hub keeps findings per Node, task and check. A completed check adds what it found. It clears a stored finding only when the finding’s subject is covered and the finding is no longer reported. An uncovered subject, a failed check, a disabled check and a failed run all leave stored findings in place.
+The Hub keeps findings per Node, task and check, and tells them apart by subject and ID together. An ID is unique within one check, and a later check may use it for another subject. A completed check adds what it found. It clears a stored finding only when the finding’s subject is covered and the finding is no longer reported. An uncovered subject, a failed check, a disabled check and a failed run all leave stored findings in place.
 
 ```ts
 type Findings = {
