@@ -1,0 +1,249 @@
+import { defineInventory } from '@handspike/api/recipe.js';
+import { z } from 'zod';
+
+export type Reader = {
+  modified: (file: string) => Promise<number | undefined>;
+  read: (args: string[]) => Promise<string | undefined>;
+};
+
+const local: Reader = {
+  async modified(path) {
+    const file = Bun.file(path);
+    return (await file.exists()) && file.size > 0 ? file.lastModified : undefined;
+  },
+  async read(args) {
+    try {
+      const child = Bun.spawn(args, {
+        cwd: '/',
+        env: { LC_ALL: 'C', PATH: '/usr/bin:/bin' },
+        stderr: 'ignore',
+        stdout: 'pipe',
+      });
+      const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      return code === 0 ? output.trimEnd() : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+};
+
+const selector = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9+.-]+(?::(?!(?:any|all|native)$)[a-z0-9][a-z0-9-]*)?$/u);
+const state = z.enum([
+  'installed',
+  'config-files',
+  'not-installed',
+  'unpacked',
+  'half-installed',
+  'half-configured',
+  'triggers-awaited',
+  'triggers-pending',
+]);
+const pkg = z.strictObject({
+  architecture: z.string(),
+  candidate: z.string().optional(),
+  held: z.boolean(),
+  installed: z.boolean(),
+  key: z.string(),
+  name: z.string(),
+  offer: z.enum(['available', 'current', 'unknown', 'not-applicable']),
+  selected: z.boolean(),
+  status: z.union([state, z.literal('missing'), z.literal('reinstreq')]),
+  version: z.string().optional(),
+});
+type Package = z.infer<typeof pkg>;
+const indexes = z.strictObject({
+  checkedAt: z.iso.datetime(),
+  expected: z.number().optional(),
+  key: z.literal('indexes'),
+  name: z.string(),
+  newest: z.iso.datetime().optional(),
+  oldest: z.iso.datetime().optional(),
+  present: z.number().optional(),
+  status: z.enum(['unknown', 'missing', 'present']),
+});
+
+async function readIndexes(reader: Reader): Promise<z.infer<typeof indexes>> {
+  const base = {
+    checkedAt: new Date().toISOString(),
+    key: 'indexes' as const,
+    name: 'Package indexes',
+  };
+  // Without --no-release-info apt may silently omit sources it has never fetched.
+  const args = [
+    'apt-get',
+    'indextargets',
+    '--format',
+    '$(FILENAME)',
+    'Created-By: Packages',
+    'Optional: no',
+  ];
+  const required = await reader.read([...args, '--no-release-info']);
+  const actual = await reader.read(args);
+  if (required === undefined || actual === undefined) {
+    return { ...base, status: 'unknown' };
+  }
+  const targets = new Set(required.split('\n').filter(Boolean));
+  const paths = new Map(
+    actual.split('\n').map((path) => [path.replace(/\.(?:lz4|zst|xz|gz|bz2|lzma)$/u, ''), path]),
+  );
+  const dates = (
+    await Promise.all([...targets].map((path) => reader.modified(paths.get(path) ?? path)))
+  ).filter((time) => time !== undefined);
+  const status = dates.length && dates.length === targets.size ? 'present' : 'missing';
+  return {
+    ...base,
+    expected: targets.size,
+    present: dates.length,
+    status,
+    ...(dates.length
+      ? {
+          newest: new Date(Math.max(...dates)).toISOString(),
+          oldest: new Date(Math.min(...dates)).toISOString(),
+        }
+      : {}),
+  };
+}
+
+// dpkg-query expands these fields in the guest.
+// eslint-disable-next-line no-template-curly-in-string
+const format = '${Package}\\t${Architecture}\\t${Status}\\t${Version}\\n';
+
+function enumerate(records: string, native: string, selections: string[]) {
+  const wanted = new Set(
+    selections.map((name) => (name.includes(':') ? name : `${name}:${native}`)),
+  );
+  const rows: Package[] = [];
+  for (const line of records.split('\n')) {
+    const [name, architecture, status, version] = line.split('\t');
+    if (!name || !architecture || !status) {
+      return undefined;
+    }
+    const [want, flag, actual] = status.split(' ');
+    const installed = actual === 'installed' && flag === 'ok';
+    const key = `${name}:${architecture === 'all' ? native : architecture}`;
+    rows.push({
+      architecture,
+      held: want === 'hold',
+      installed,
+      key,
+      name,
+      offer: installed ? 'unknown' : 'not-applicable',
+      selected: wanted.delete(key),
+      status: flag === 'reinstreq' ? 'reinstreq' : state.parse(actual),
+      version: version || undefined,
+    });
+  }
+  for (const key of wanted) {
+    const [name, architecture] = key.split(':');
+    rows.push({
+      architecture: architecture!,
+      held: false,
+      installed: false,
+      key,
+      name: name!,
+      offer: 'not-applicable',
+      selected: true,
+      status: 'missing',
+    });
+  }
+  return rows;
+}
+
+// apt-cache can choose the installed version using only dpkg's status file.
+// Check the origin lines for that exact version, never the rest of the table.
+function candidates(text: string, native: string) {
+  const offers = new Map<string, { version: string; indexed: boolean }>();
+  for (const block of text.split(/\n(?=\S)/u)) {
+    const header = /^([a-z0-9][a-z0-9+.-]+)(?::([a-z0-9-]+))?:\n/u.exec(block);
+    const version = /^  Candidate: ([0-9][a-zA-Z0-9.+:~-]*)$/mu.exec(block)?.[1];
+    if (!header || !version) {
+      continue;
+    }
+    const key = `${header[1]}:${header[2] ?? native}`;
+    let matching = false;
+    let indexed = false;
+    for (const line of block.split('\n')) {
+      const entry = /^(?: \*\*\* |     )(\S+)\s+-?\d+/u.exec(line);
+      if (entry) {
+        matching = entry[1] === version;
+      }
+      if (matching && /^\s+-?\d+ .+ Packages$/u.test(line)) {
+        indexed = true;
+      }
+    }
+    offers.set(key, { indexed, version });
+  }
+  return offers;
+}
+
+async function addOffers(reader: Reader, packages: Package[], native: string, complete: boolean) {
+  // Bound argv and the size of each native report on development Nodes.
+  for (let offset = 0; offset < packages.length; offset += 256) {
+    const batch = packages.slice(offset, offset + 256);
+    // Read one batch at a time to keep only one apt cache process resident.
+    // eslint-disable-next-line no-await-in-loop
+    const output = await reader.read(['apt-cache', 'policy', ...batch.map((row) => row.key)]);
+    if (!output) {
+      continue;
+    }
+    const offers = candidates(output, native);
+    for (const row of batch) {
+      const candidate = offers.get(row.key);
+      if (!candidate) {
+        continue;
+      }
+      row.candidate = candidate.version;
+      if (!row.installed || !row.version || !complete || !candidate.indexed) {
+        continue;
+      }
+      if (candidate.version === row.version) {
+        row.offer = 'current';
+      } else {
+        const args = ['dpkg', '--compare-versions', candidate.version, 'gt', row.version];
+        // Avoid spawning hundreds of dpkg processes on a Node with many upgrades.
+        // eslint-disable-next-line no-await-in-loop
+        if ((await reader.read(args)) !== undefined) {
+          row.offer = 'available';
+        }
+      }
+    }
+  }
+}
+
+export function aptInventory(reader: Reader) {
+  return defineInventory({
+    input: z.strictObject({ packages: z.array(selector) }),
+    row: z.union([pkg, indexes]),
+    async run(groups) {
+      const observedAt = new Date().toISOString();
+      // dpkg-query can succeed with no records when the status database is missing.
+      const database = await reader.modified('/var/lib/dpkg/status');
+      const native = await reader.read(['dpkg', '--print-architecture']);
+      const records = await reader.read(['dpkg-query', '-W', `-f=${format}`]);
+      const packages =
+        database !== undefined &&
+        native &&
+        records &&
+        enumerate(
+          records,
+          native,
+          Object.values(groups).flatMap((group) => group.packages),
+        );
+      if (!packages) {
+        return {
+          coverage: 'partial',
+          note: 'Cannot read the dpkg package database.',
+          observedAt,
+          rows: [],
+        };
+      }
+      const evidence = await readIndexes(reader);
+      await addOffers(reader, packages, native, evidence.status === 'present');
+      return { coverage: 'complete', observedAt, rows: [...packages, evidence] };
+    },
+  });
+}
+
+export default aptInventory(local);
