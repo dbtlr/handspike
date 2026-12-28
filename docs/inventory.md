@@ -124,11 +124,30 @@ Compare consecutive reads to observe a local change. No actor is inferred. Keep 
 
 ## Debian 13 packages
 
-Use the `apt` recipe in `examples/inventory` on Linux Nodes running Debian 13. Give each matching group a `packages` array, for example `{"packages":["curl","libc6:amd64"]}`. A bare package name selects the native architecture or an architecture-independent package. Name a foreign architecture explicitly. The recipe reads the local dpkg database and apt indexes as the opted-in non-root account. It never refreshes package lists, installs software or calls sudo. It has no change or upgrade commands.
+Use the `apt` recipe in `examples/inventory` on Debian 13. Put a `packages` array in each group's input, for example `"base": {"input":{"packages":["curl","libc6:amd64"]}}`. Use a bare Debian package name or add a concrete architecture. The example rejects the qualifiers `:any`, `:native` and `:all`. The recipe reads the local dpkg database and apt indexes as the opted-in non-root account. It never refreshes package lists, installs software or calls sudo. It has no change or upgrade commands.
 
-Run `handspike inventory --state ./hub --recipe apt --refresh` to observe the Node. Omit `--refresh` to read the saved result. The MCP inventory tool takes the same recipe name. To interpret either answer, check the latest attempt, the age of the last complete observation and the age of the indexes separately.
+Run `handspike inventory --state ./hub --recipe apt --refresh` to observe the Node. Omit `--refresh` to read the saved result. The MCP inventory tool takes the same recipe name. Check the latest attempt, the age of the last complete observation and the index dates separately.
 
-- Each package row has a `name:architecture` key, `name`, `architecture`, `selected`, `installed`, `held` and `status`. Use the dpkg architecture, including `all`, for known packages. For a missing selection the architecture describes what was requested, with bare names resolved to the native architecture. Include undeclared installations. Residual configuration alone is not an installation. Show an unfinished or damaged dpkg record separately from a clean installation or an absent selection. Only report a selection as missing after a complete enumeration.
-- `version` is the recorded dpkg version when known, even for an unfinished package. `candidate` is the version apt policy selects locally when known. A hold can coexist with a newer candidate. Compare versions using Debian ordering. A newer candidate is evidence of an offer in the cached data, never proof that an upgrade can run.
-- The `indexes` row summarizes local binary package indexes. Show the time checked, the oldest available index file modification time when known, and whether expected indexes are present, missing or could not be checked. Keep repository addresses, native errors and local paths private. Missing indexes can leave apt reporting only the installed version. A lookup failure or incomplete index evidence leaves upgrade availability unknown without discarding installed evidence. File dates do not establish when a refresh last succeeded or whether a remote repository is reachable. Compare them with the observation time to spot old data. Neither a heartbeat nor a new inventory request updates the files.
-- If the installed set cannot be read completely, report a partial observation with a public note or a failed attempt. A failed refresh, including a disconnect, and a partial observation both preserve `lastComplete`. Check `historical` before using it. A complete installed set can still have missing or old index evidence.
+### Read a package row
+
+The stable key is `name:architecture`. Bare names and explicit native names select the same row. An architecture-independent package keeps the native architecture in its key even when installed, and reports `all` in its `architecture` field. A foreign architecture has its own key and needs an explicit selection. A missing row's architecture describes the request. Overlapping groups produce one row per key.
+
+Each row reports the name, architecture, whether a group selected it (`selected`), the dpkg hold (`held`) and the recorded `version` when known. Include dpkg records even for packages that no group selects. Only a clean `installed` record has `installed: true`. Interpret `status` as follows.
+
+| Status | Meaning |
+| --- | --- |
+| `installed` | dpkg reports `ok installed`, including held packages. |
+| `missing` | No matching record after complete enumeration. |
+| `not-installed`, `config-files` | dpkg records an absent package or residual configuration. A retained version is historical. |
+| `unpacked`, `half-installed`, `half-configured`, `triggers-awaited`, `triggers-pending` | Work is unfinished. |
+| `reinstreq` | dpkg requires reinstallation. This flag takes precedence over the package state. |
+
+The `candidate` is apt's local policy choice when known. The recipe compares it with the installed version in Debian order. An `offer` of `available` means a newer indexed candidate, even if held. A hold can prevent the upgrade. A `current` result means the indexed candidate matches the installed version. A lower candidate, a lookup failure or a candidate backed only by dpkg status leaves the offer `unknown`. Missing or uncertain index coverage makes offers unknown for all installed packages, even where a candidate is shown. Other package states report `not-applicable`.
+
+### Check the indexes
+
+The `indexes` row shows the time checked and the oldest and newest available binary index file modification times. Its status is `present` when every required active binary index is present, `missing` when any are absent or none are configured, and `unknown` when the check fails. Ignore disabled sources and unrelated files. Repository addresses, native errors and local paths stay private.
+
+Old file dates are normal for unchanged suites on Debian stable. The dates describe the local files. They cannot establish when a refresh last succeeded or whether a remote source is reachable. Neither a heartbeat nor an inventory request updates the files.
+
+An incomplete dpkg enumeration produces a partial observation with a public note or a failed attempt. Neither result asserts that a selection is missing. Both preserve `lastComplete`, as does a failed refresh during a disconnect. Check `historical` before using saved data. A complete installed set can still have missing or old index evidence.
