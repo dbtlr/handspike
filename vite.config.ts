@@ -127,7 +127,9 @@ export default defineConfig({
     },
   },
   // The pre-commit hook runs this on staged files: format, lint, and type-check, fixing what it can.
+  // A fix can itself break a rule, and the run that made it does not notice, so check once more.
+  // Without the option, that check fails when it ignores every staged file, such as Markdown.
   staged: {
-    '*': 'vp check --fix',
+    '*': ['vp check --fix', 'vp check --no-error-on-unmatched-pattern'],
   },
 });
