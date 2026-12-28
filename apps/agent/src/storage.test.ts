@@ -138,7 +138,7 @@ export const tasks=defineTasks({input:group,state:z.string(),settings:z.strictOb
     .toBe(3);
   const unlock = lock(w.state);
   writeFileSync(gate('b'), '');
-  await Bun.sleep(300);
+  await expect.poll(() => w.warnings.join('')).toContain('Cannot read or save the work');
   unlock();
   await expect(planChanges(w.state, 'sample', 'node-b')).rejects.toThrow(/Another refresh/u);
   writeFileSync(gate('a'), '');

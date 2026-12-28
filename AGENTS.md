@@ -10,7 +10,7 @@ mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`v
 - `bun run check`: run the format check, lint, and type check.
 - `bun run fix`: format, and apply the safe lint fixes. Repeat it until `bun run check` passes or a run changes nothing, and only then fix by hand what is left. One run can leave a file unformatted, or pass and leave an issue that the next run fixes.
 - `bun run test`: run the `test` script of every package.
-- `bun run skills:loom`: install Loom's `loom-typescript` and `loom-changelog` skills for agents. Run it after every Loom update.
+- `bun run skills:loom`: install Loom's `loom-typescript` and `loom-changelog` skills for agents. Run it after every update of `@loomcli/loom`, which carries them.
 - `bun run rig:up`, `bun run rig:status`, `bun run rig:down`: start, show, and remove the test rig, throwaway Linux and macOS virtual machines to try Hub and Agent work on before it touches a real Node. They need a Mac with Tart. `packages/test-rig/README.md` describes the rig.
 
 Commit `bun.lock` with every `package.json` change that alters it, because CI installs with `--frozen-lockfile`. `bun run verify` does not notice a stale lockfile.
@@ -19,7 +19,7 @@ Two tests run only on the rig, never in CI. Before a pull request is ready, run 
 
 `skills:loom` runs `loom init` in `apps/handspike`, whose `loom.config.json` names the repository root as the skill root, so Loom writes the skills to `.agents/skills/` there and links each from `.claude/skills/`. The `loom-changelog` skill applies to `apps/handspike`, the one package with a `.changes/` folder.
 
-Loom's lint rules, such as `host-bypass`, come from `@loomcli/eslint-plugin`, a development dependency of the root package because the root `vite.config.ts` loads it. `vite.config.ts` turns on the plugin's `configs.oxlint` rule set for every package in `apps/` and `packages/`. `packages/test-rig` turns `host-bypass` off, because the rig is a plain Bun script, not a Loom application. The plugin requires the exact `@loomcli/core` version it was released with, so a Loom update moves it to the same version as the `@loomcli/*` packages, which every package that uses Loom pins at one version.
+Loom's lint rules, such as `host-bypass`, come from `@loomcli/eslint-plugin`, a development dependency of the root package because the root `vite.config.ts` loads it. `vite.config.ts` turns on the plugin's `configs.oxlint` rule set for every package in `apps/` and `packages/`. `packages/test-rig` turns `host-bypass` off, because the rig is a plain Bun script, not a Loom application. The Loom libraries, `@loomcli/core`, `@loomcli/plugins`, `@loomcli/testing` and the lint plugin, are released together and require each other's exact version, so an update moves them to one version in every package that uses them. The build tool, `@loomcli/loom`, has a version of its own and moves separately.
 
 The pre-commit hook runs `vp check --fix` on the staged files only, and rejects the commit when that run reports an issue. It does not see a type error that a staged change causes in a file that is not staged; `bun run verify` does. Commit through the hook. Use `--no-verify` only for a commit that cannot pass alone, and say so in its message.
 
@@ -62,5 +62,5 @@ Use real scratch directories for state. Exercise the connection on loopback with
 
 - [Principles](docs/principles.md) and [architecture](docs/architecture.md) are the only binding design guidance. Check choices against the principles and changes across components against the architecture. Use the [glossary](docs/glossary.md) for terminology. A managed machine is a Node.
 - Look up current behavior in code, tests and operator guides. Historical proposals carry no authority. Raise conflicts with a principle or boundary explicitly. When a change is agreed, update the rule in place alongside the change. Keep implementation details with the code.
-- Handspike is built on Loom. When Loom lacks a feature handspike needs, request it from the Loom project. Work around it here only when that is agreed, and say so where the workaround lives.
+- Handspike is built on Loom. Before you write, change, test or build a program in `apps/`, read the `loom-typescript` skill in `.agents/skills/loom-typescript/SKILL.md`, and use what Loom provides before you write your own. After a change that an operator can see, follow the `loom-changelog` skill beside it, and put the fragment in `apps/handspike/.changes/`. Run a program's own Loom with `bunx loom` in its folder, such as `bunx loom changelog check` in `apps/handspike`. When Loom lacks a feature handspike needs, request it from the Loom project. Work around it here only when that is agreed, and say so where the workaround lives.
 - The repository may be published. Source, tests, fixtures, and documentation name no person, private machine, address, or secret. Use neutral placeholders such as `node-a`, `user`, and `example.com`.
