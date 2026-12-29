@@ -150,7 +150,7 @@ The preview shows the transaction and a reason when apt would:
 - upgrade, downgrade, reinstall or remove an installed package that no group selects, except the `uninstall` of a managed package
 - remove, downgrade or reinstall a selected package
 - change a package on hold in dpkg
-- remove a package that Debian marks as essential.
+- remove a package that is marked as essential or protected.
 
 The preview gives a reason without steps when it lacks the evidence to compute them:
 
