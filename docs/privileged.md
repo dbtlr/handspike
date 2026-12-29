@@ -62,7 +62,7 @@ If the recipe account can already become root, for example through its own sudo 
 2. On the Node, approve that digest and each action the recipe may be asked for:
 
    ```sh
-   sudo handspike-agent approve apt --bundle <sha256> --action install --action uninstall
+   sudo handspike-agent approve apt --bundle <sha256> --action install --action upgrade
    ```
 
 The name is a label for you, such as the recipe's name. Approving again under the same name replaces the earlier bundle and its actions, so the older code loses its approval. A bundle can be approved under one name only. `approve` refuses a digest that another name holds, and says which name. `approve` and `withdraw` fail while another one of them changes the list. Repeat the command then. `handspike-agent approvals` lists what is approved. The list is in `/etc/handspike/approvals.json`. Anyone on the Node can read it and only root can change it.
@@ -87,6 +87,15 @@ Start the Agent again with the same options. An Agent without `--inventory-as` c
 
 ### When a change takes too long
 
-The [time limit](changes.md#time-limit) of an apply counts from the moment the Agent takes it on. The helper starts nothing after 30 minutes, and tells the recipe how long it may still start its native change. A change that has started may go on until 45 minutes. Then the helper asks its programs to stop, ends those that remain after one minute, and reports no result. The attempt is `uncertain`, and a package tool that was stopped can leave unfinished packages.
+The [time limit](changes.md#time-limit) of an apply counts from the moment the Agent takes it on. The helper starts nothing after 30 minutes. What this means for a change that already runs depends on the [recipe](changes.md#recipe-interface):
 
-No other privileged change starts while a program of the last one still runs. That also holds when the recipe itself ended without a result. The helper then waits for the programs that it left, for as long as the change may take. A recipe that returned a result has finished its work, so a program that it left ends with the helper and delays nothing.
+- With `apply`, no further step starts after 30 minutes. The next step is `failed` with that reason, and the ones after it stay `unattempted`.
+- With `applyAll`, the recipe learns how long it may still start its native change and must keep to that. The helper cannot see whether it has started.
+
+A step or a native change that has started may go on until 45 minutes. Then the helper asks all programs of the change to stop, ends those that remain after one minute, and reports no result. The attempt is `uncertain`, and a package tool that was stopped can leave unfinished packages.
+
+No other privileged change starts while a program of the last one still runs, however that one ended. It is refused as busy:
+
+- If the recipe ended without a result, the helper waits for the programs that it left, for as long as the change may take.
+- If the recipe returned a result, the helper passes it on and ends. A program that the recipe left is then stopped by systemd, within 90 seconds.
+- If the helper itself was killed, systemd stops its programs in the same way.

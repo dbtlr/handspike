@@ -48,7 +48,7 @@ An attempt that ends for one of these reasons has [`needsReview`](#hub-record), 
 
 An apply has 30 minutes from the moment the Agent takes it on. The Agent then stops an apply that runs under the recipe account, and its result is `uncertain`.
 
-A [privileged change](privileged.md#when-a-change-takes-too-long) has the same 30 minutes to start its native change, and 15 more to finish one that has started, because stopping a package tool halfway leaves broken packages. The Hub waits for that result. It does no other work for as long as an apply runs, except the reads that never wait.
+A [privileged change](privileged.md#when-a-change-takes-too-long) has the same 30 minutes to start its native change, and 15 more to finish one that has started, because stopping a package tool halfway leaves broken packages. The Hub waits for that result. Until then it starts no other plan, refresh, run or apply. Nodes in the same pass still work side by side, and cached reads, `cancel` and pairing do not wait.
 
 ## Recipe interface
 
@@ -92,11 +92,11 @@ Supply `input` and `state` schemas alongside the callbacks. The recipe chooses a
 
 Supply `applyAll` instead of `apply` when the native tool carries out several steps as one transaction. It gets every step that has an action, in reviewed order, once. It answers in one of three ways:
 
-- `applied`, with exactly one result for each of those steps. Look at each item after the native tool has ended, whatever the tool reported. A transaction can fail in the middle, so a step after a failed one can still be `verified`, and its state is saved. A step that the tool never reached is `failed`, because its effect did not occur.
-- `stale`, when the native tool would now do anything other than the reviewed steps. The attempt ends as `stale` with `needsReview`.
+- `applied`, once the native change may have started, with exactly one result for each of those steps. The order does not matter. The Hub records them in reviewed order. Look at each item after the native tool and every program it started have ended, whatever the tool reported. A transaction can fail in the middle, so a step after a failed one can still be `verified`, and its state is saved. A step that the tool never reached is `failed`, because its effect did not occur.
+- `stale`, when the native tool would now do anything other than the reviewed steps. This counts as a stale plan. With exact review, or for a plan reviewed on this connection, the attempt ends as `stale` with `needsReview`. Other owed work [plans once more](#nodes-that-are-away).
 - `blocked`, when something else prevents the transaction, such as another program that holds the tool’s lock. The attempt ends as `refused`.
 
-`stale` and `blocked` promise that no item changed. Never return them once the native change may have started. The reason of both is public and limited to 512 characters. A thrown error, a missing or repeated key or another invalid answer makes every step `uncertain`. `startWithin` is the number of milliseconds left in which the native change may [start](#time-limit). Do not start it later. Preparation, such as a download or waiting for a lock, counts.
+`stale` and `blocked` promise that this call changed no item. Never return them once the native change may have started. If the attempt has earlier or lost results, or was withdrawn, the rules for [work that ends early](owed.md#when-work-ends-early) and for [withdrawn work](owed.md#withdraw-owed-work) decide its outcome instead. The reason of both is public and limited to 512 characters. A thrown error, a missing or repeated key or another invalid answer makes every step `uncertain`. `startWithin` is the number of milliseconds left in which the native change may [start](#time-limit). Do not start it later. Preparation, such as a download or waiting for a lock, counts.
 
 A step may carry a `proposed` value, the public state that the step is meant to leave, such as a version. Set it when the outcome depends on more than the action and the item, so that the reviewer sees it and a changed outcome makes the plan stale.
 
@@ -106,7 +106,7 @@ Supplying `confirm` requires [exact review](#exact-review) for every change of t
 
 The planner returns a short public `blocked` reason for an incomplete listing or missing manager. When it knows what the native tool would do but must not let it happen, it adds those `steps` to the reason. The preview then shows the steps with the reason and never gets a plan ID, whatever the Agent permits. An owed apply that meets a blocked plan [ends early](owed.md#when-work-ends-early) with the reason and records none of the blocked steps. A recipe must honor `handBack` by offering only releases of items that would otherwise be removed. Leave selected items alone and defer installations and adoptions to a normal plan. A release must not change anything on the machine.
 
-The task helper runs the same planner again on the Node before applying. The helper compares every step in order, including null actions, on every field by JSON value. Recipe authors keep timestamps and other volatile values out of these fields. A difference refuses the entire plan as stale before any action. With `apply`, non-null steps run in reviewed order, and a failure or uncertainty leaves subsequent steps unattempted. With `applyAll` they run together. Verify each result. The recipe must recheck the item's precondition before a native change. Use `failed` when the intended effect verifiably did not occur and `uncertain` when the outcome cannot be established. A thrown error or invalid step result becomes uncertain. Retain earlier verified results. Keep raw errors, native output, credentials and configuration out of public results.
+The task helper runs the same planner again on the Node before applying. The helper compares every step in order, including null actions, on every field by JSON value. Recipe authors keep timestamps and other volatile values out of these fields. A difference refuses the entire plan as stale before any action. With `apply`, non-null steps run in reviewed order, and a failure or uncertainty leaves subsequent steps unattempted. With `applyAll` they run together. Verify each result. The recipe must recheck the item's precondition before a native change. Use `failed` when the intended effect verifiably did not occur and `uncertain` when the outcome cannot be established. A thrown error or invalid step result becomes uncertain. With `apply`, retain earlier verified results. With `applyAll`, it makes every step uncertain. Keep raw errors, native output, credentials and configuration out of public results.
 
 ## Hub record
 
@@ -192,32 +192,44 @@ Versions compare in Debian order, so `1:1.0` is newer than `9.0`. New packages c
 
 ### How a change runs
 
-All steps of an apply are one apt transaction. The recipe names each selected package with its architecture and reviewed version. Apt chooses the rest, so the recipe checks the choice before dpkg starts:
+All steps of an apply are one apt transaction. The recipe names each selected package whose step has an action, with its architecture and reviewed version. Apt chooses the rest, so the recipe checks the choice before dpkg starts:
 
 1. Apt takes dpkg’s frontend lock, reads the installed packages and works out the transaction. From here on no other apt or dpkg command can change a package.
 2. Before apt runs dpkg or any script of a package, it passes its final list to the recipe through `DPkg::Pre-Install-Pkgs` and waits.
 3. The recipe compares every entry with the reviewed steps: package, installed version, new version, architecture and direction. The list must hold every reviewed change and nothing else. It also reads the dpkg database again. An unfinished package or one that waits for a trigger, a new hold, or an item that is no longer as reviewed is a difference too, because the list does not show them all.
 4. Only when all of it agrees does apt continue. If the recipe finds a difference, stops, or does not answer, apt ends without running dpkg.
 
-A difference ends the attempt as `stale` with `needsReview`, and the reason names what apt would have done. No package has changed then. Apt may have downloaded packages to its cache.
+The check comes before every other `DPkg::Pre-Install-Pkgs` hook of the Node. Those still run after it. The Node’s own `DPkg::Pre-Invoke` hooks run before it, so they also run for a change that is then refused.
 
-The recipe waits one minute for a lock that another package tool holds. If the lock is still held, the attempt ends as `refused` and the reason says that another package tool is working. Plan again when it has finished. If an earlier dpkg command was interrupted, the reason says that instead, and the Node needs a repair by hand. The recipe never runs `dpkg --configure -a` or any other repair.
+If dpkg did not start, this transaction changed no package. Apt may have downloaded packages to its cache. The reason says what happened:
 
-After apt ends, the recipe reads the dpkg database and reports each package by itself. A package is `verified` when it is `installed` with exactly the reviewed version and architecture. It is `failed` when it is as before or unfinished, and the reason says which. If the database cannot be read, every step is `uncertain`. One failing package script therefore gives a `partial` attempt with the other packages verified. An unfinished package blocks the next plan until it is repaired.
+| What happened | Outcome |
+| --- | --- |
+| The check found a difference. The reason names what apt would have done. | `stale` with `needsReview` |
+| Apt itself refused a package that is now on hold, a version that is gone, or dependencies that can no longer be met. | `stale` with `needsReview` |
+| Apt had nothing left to do, because another tool made the change first. | `stale` with `needsReview` |
+| Another package tool holds a lock, an earlier dpkg command was interrupted, or a download failed. | `refused` |
+| Apt ended without asking for the check and the packages are unchanged, for example because the Node’s apt configuration only simulates or downloads. | `refused` |
+
+The recipe waits one minute for a lock that another package tool holds. If the lock is still held, the reason says that another package tool is working. Plan again when it has finished. After an interrupted dpkg command the Node needs a repair by hand. The recipe never runs `dpkg --configure -a` or any other repair.
+
+If the check allowed the transaction, the recipe waits until apt and every dpkg process it started have ended. Then it reads the dpkg database and reports each package by itself. A package is `verified` when it is `installed` with exactly the reviewed version and architecture. It is `failed` when it is as before or unfinished, and the reason says which. If the database cannot be read, or apt ended while its dpkg may still run, every step is `uncertain`. One failing package script therefore gives a `partial` attempt with the other packages verified. An unfinished package blocks the next plan until it is repaired.
+
+A package that you repair by hand, or whose result was `uncertain`, can be installed without being managed. Its next step is then `adopt`, and the recipe cannot carry that out yet, so the whole plan gets no ID. Leave that package out of the selection until it can be adopted.
 
 Selected packages come under management with their result: a newly installed one as installed by Handspike, and an upgraded one that was not managed as adopted. A package that apt adds stays unmanaged.
 
 ### What else happens on the Node
 
 - **Package scripts and triggers run as root**, also triggers of other installed packages, such as an index of manual pages. They are not steps.
-- **Services can restart.** A package’s own scripts can restart its services. `needrestart`, if installed, looks for services that still use a replaced library after every apt command. On Ubuntu 26.04 it restarts them by default, and on Debian 13 it only lists them when nobody is there to answer. The recipe leaves this setting of the Node as it is. To only list them on Ubuntu too, set `$nrconf{restart} = 'l';` in `/etc/needrestart/conf.d/`.
+- **Services can restart.** A package’s own scripts can restart its services. `needrestart`, if installed, looks for services that still use a replaced library after every apt command. On Ubuntu 26.04 it restarts them by default, and on Debian 13 it only lists them when nobody is there to answer. The recipe leaves this setting of the Node as it is. To only list them on Ubuntu too, set `$nrconf{restart} = 'l';` in a `.conf` file in `/etc/needrestart/conf.d/`.
 - **Nobody answers questions.** The recipe runs apt with the `noninteractive` debconf frontend. When a package ships a new version of a configuration file that was edited on the Node, the edited file stays and dpkg writes the new one beside it as `.dpkg-dist`.
 
 ### Holds
 
 A hold in dpkg prevents `install`, `upgrade` and `uninstall`. Where one of them would be due, the step has no action and the reason says that the package is on hold. A selected package that is held and not installed needs no candidate. `adopt`, `release` and `hand-back` change nothing on the machine, so a hold does not prevent them.
 
-An upgrade that its publisher releases in phases waits until apt offers it to this machine. Apt itself decides that, and the reason says that the upgrade is phased. The package can still be adopted at its present version. Phasing is not a hold: when a selected package needs the phased version of another selected package, apt includes it, and so does the plan.
+An upgrade that its publisher releases in phases waits until apt offers it to this machine. Apt itself decides that, and the reason says that the upgrade is phased. If it is not managed, its step is `adopt` at its present version, which cannot be carried out yet. Phasing is not a hold: when a selected package needs the phased version of another selected package, apt includes it, and so does the plan.
 
 Naming a package to `apt-get install` overrides both, so the recipe leaves held packages and phased upgrades out of its request.
 
