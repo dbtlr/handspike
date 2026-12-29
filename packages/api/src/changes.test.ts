@@ -184,7 +184,7 @@ test('only a step with an action can carry the mark for root', () => {
   expect(stepList.safeParse([{ ...install, privileged: false }]).success).toBe(false);
 });
 
-test('a key that a JSON record cannot keep fails the plan, and one that every object has does not', () => {
+test('a key that no record keeps fails the plan, and one that every object has does not', () => {
   expect(stepList.safeParse([{ ...install, key: '__proto__' }]).success).toBe(false);
   expect(stepList.safeParse([{ ...install, key: 'constructor' }]).success).toBe(true);
 });

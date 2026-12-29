@@ -4,7 +4,7 @@ import { nodeName } from './connection.js';
 
 const text = z.string().min(1);
 export const publicReason = text.max(512);
-/** Records by key are JSON objects, and parsing one drops this name without an error. */
+/** The schema of a record drops this key without an error, so nothing could be kept under it. */
 const itemKey = text.refine((key) => key !== '__proto__', 'A record cannot keep this key');
 export const step = z.strictObject({
   action: text.nullable(),

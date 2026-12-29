@@ -164,6 +164,37 @@ test('an edit before the first send does not make a lost step uncertain', async 
   });
 });
 
+test('an undone edit does not turn a step that never ran into one that is done', async () => {
+  const w = await packages('p');
+  await w.connect(true, true);
+  await w.apply();
+  writeFileSync(join(w.dir, 'installed.json'), '[]');
+  w.on('hold-install'); // The install is done, but its result does not arrive.
+  const request = w.apply();
+  await expect.poll(w.installed).toEqual(['p']);
+  await w.disconnect();
+  await request;
+  w.off('hold-install');
+  w.want('q');
+  w.on('hold-plan');
+  await w.connect(true, true);
+  await expect.poll(() => w.has('planning')).toBe(true); // The Hub plans: uninstall p, install q.
+  w.off('planning');
+  w.off('hold-plan');
+  const steps = async () => (await w.attempts()).at(-1)?.steps.length;
+  await expect.poll(steps, { interval: 5 }).toBe(2);
+  w.on('hold-plan');
+  await expect.poll(() => w.has('planning')).toBe(true); // The Node checks before it acts.
+  writeFileSync(join(w.dir, 'installed.json'), '["p","q"]'); // That makes the plan stale.
+  w.want('p'); // Keep p after all.
+  w.off('hold-plan');
+  expect((await ended(w)).at(-1)).toMatchObject({
+    outcome: 'uncertain',
+    steps: [{ action: 'uninstall', key: 'p', outcome: 'uncertain' }],
+  });
+  expect(w.actions()).toEqual(['install p', 'install p']);
+});
+
 test('a second lost result ends an apply without another plan', async () => {
   const w = await packages('slow');
   await w.connect(true, true);
@@ -263,6 +294,29 @@ test('a handback whose result is lost twice stops the later apply too', async ()
   await w.settledAll();
   expect(w.installed()).toContain('zellij');
 });
+
+test.each([[['a', 'b', 'fd']], [['a', 'fd']]])(
+  'a lost handback with nothing left to release lets the later apply run (selected again: %j)',
+  async (selected) => {
+    const w = await packages('a', 'b');
+    await w.connect(true, true);
+    await w.apply();
+    w.want();
+    w.on('before-hand-back');
+    const request = w.apply(true);
+    await expect.poll(w.actions).toContain('hand-back a');
+    await w.disconnect();
+    await request;
+    w.want(...selected);
+    await w.apply(); // A later normal apply is owed behind the handback.
+    w.off('before-hand-back');
+    await w.connect(true, true);
+    const [, handBack, later] = await ended(w);
+    expect(handBack).toMatchObject({ outcome: 'uncertain' });
+    expect(later).toMatchObject({ outcome: 'verified' });
+    expect(w.installed()).toEqual(['a', 'b', 'fd']);
+  },
+);
 
 test('a handback replaces an older apply at once, although the Node is already at work', async () => {
   const w = await dropped();

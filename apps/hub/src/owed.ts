@@ -15,7 +15,7 @@ export const work = z.strictObject({
   losses: z.number().int(),
   /** The items whose result was lost once, with the action that was sent for each. */
   lost: z.record(text, text),
-  /** The revision that a lost apply was sent with. */
+  /** The revision that a lost apply was sent with, until a plan of another revision replaced it. */
   lostRevision: text.optional(),
   /** Requests run in this order on a Node, whatever the clock said when they were made. */
   order: z.number().int(),
@@ -232,6 +232,10 @@ export function replan(
   { revision, whole }: { revision?: string; whole: boolean },
 ) {
   const edited = revision !== undefined && isEdited(owed, revision);
+  if (edited) {
+    // The steps now follow this plan, so undoing the edit would not make them the ones that ran.
+    delete owed.lostRevision;
+  }
   const items = new Map(plan.map((item) => [item.key, item]));
   const settled: Item[] = [];
   const kept: RunStep[] = [];
