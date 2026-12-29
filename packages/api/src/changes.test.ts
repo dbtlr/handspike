@@ -151,3 +151,27 @@ test('a proposed value is part of the review, and a blocked plan can show its st
   expect(await run({}, { ...review, reviewed })).toMatchObject({ kind: 'applied' });
   expect(calls).toEqual(['new']);
 });
+
+test.each([
+  ['a number that JSON cannot hold', { size: Number.NaN }],
+  ['a date', new Date(0)],
+  ['a nested field without a value', { version: undefined }],
+])('a step with %s is refused, never converted', async (_case, value) => {
+  for (const field of ['before', 'proposed'] as const) {
+    const run = defineChanges({
+      async apply() {
+        return { after: true, outcome: 'verified', state: null };
+      },
+      input: z.any(),
+      async plan({ handBack }) {
+        const invalid = [{ ...install, [field]: value }];
+        return handBack ? { blocked: 'Not allowed', steps: invalid } : invalid;
+      },
+      state: z.any(),
+    });
+    // eslint-disable-next-line no-await-in-loop
+    await expect(run({}, { handBack: false, managed: {} })).rejects.toThrow();
+    // eslint-disable-next-line no-await-in-loop
+    await expect(run({}, { handBack: true, managed: {} })).rejects.toThrow();
+  }
+});

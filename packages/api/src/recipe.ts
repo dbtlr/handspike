@@ -73,7 +73,8 @@ export type { Step } from './changes.js';
 
 /** Drop unset optional fields, as in the steps that a review sends back. */
 function publicSteps(proposed: Step[]) {
-  const encoded = JSON.stringify(proposed);
+  // Validate first: the conversion would turn a value that JSON cannot hold into another one.
+  const encoded = JSON.stringify(steps.parse(proposed));
   return steps.parse(JSON.parse(encoded));
 }
 
