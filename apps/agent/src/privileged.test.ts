@@ -195,7 +195,7 @@ test('an owed change runs as root when it is what the review showed, and only th
   // A step without a mark joins the reviewed one, and would run as root unseen.
   w.label('beta');
   await owe();
-  w.label('mixed beta');
+  w.addNote();
   await w.connectAgent();
   const review = { needsReview: true, reason: expect.stringMatching(/only as it was reviewed/u) };
   expect((await ended(w)).at(-1)).toMatchObject({ outcome: 'stale', ...review });

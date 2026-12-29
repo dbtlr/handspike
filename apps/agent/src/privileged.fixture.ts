@@ -54,7 +54,7 @@ export const changes=defineChanges({
   const label=groups.common?.label??'none'
   const done=k=>existsSync(${JSON.stringify(join(w.dir, 'done-'))}+k)
   const step=(key,action,extra={})=>done(key)?{key,before:null,action:null,reason:label}:({key,before:managed[key]??null,action:managed[key]===label?null:action,reason:label,...(managed[key]===label?{}:extra)})
-  return [step('a','write',{privileged:true}),...(label.startsWith('mixed')?[step('b','note')]:label.startsWith('both')?[step('b','write',{privileged:true})]:[])]
+  return [step('a','write',{privileged:true}),...(label.startsWith('mixed')||existsSync(${JSON.stringify(join(w.dir, 'joined'))})?[step('b','note')]:label.startsWith('both')?[step('b','write',{privileged:true})]:[])]
  },
  async apply(step){
   appendFileSync(${JSON.stringify(log)},step.action+' '+step.key+' '+text+'\\n')
@@ -107,6 +107,8 @@ export const changes=defineChanges({
   const digestNow = async () => bundleDigest(await buildRecipe(w, 'sample'));
   return {
     ...w,
+    /** The planner also proposes `note`, while the other step stays as it was. */
+    addNote: () => writeFileSync(join(w.dir, 'joined'), ''),
     allow: async (...actions: string[]) =>
       approve(paths, 'sample', { actions, bundle: await digestNow() }),
     connectAgent: async ({ shared = false, sudo = true } = {}) => {
