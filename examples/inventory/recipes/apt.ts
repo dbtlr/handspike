@@ -2,6 +2,7 @@ import { defineInventory } from '@handspike/api/recipe.js';
 import { z } from 'zod';
 
 import { aptChanges } from './apt-changes.js';
+import { aptGet } from './apt-get.js';
 import { addOffers, indexes, input, local, pkg, readIndexes, readPackages } from './apt-native.js';
 import type { Reader } from './apt-native.js';
 
@@ -32,4 +33,4 @@ export function aptInventory(reader: Reader) {
 }
 
 export default aptInventory(local);
-export const changes = aptChanges(local);
+export const changes = aptChanges(local, aptGet);

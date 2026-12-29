@@ -63,6 +63,17 @@ export const pkg = z.strictObject({
   version: z.string().optional(),
 });
 export type Package = z.infer<typeof pkg>;
+export const isAbsent = ({ status }: Package) =>
+  status === 'missing' || status === 'not-installed' || status === 'config-files';
+/** The public form of a package in the steps of a change. */
+export function snapshot({ architecture, held, status, version }: Package) {
+  return { architecture, held, status, ...(version ? { version } : {}) };
+}
+/** Name a few items. A public reason has a limited length, and the steps show the rest. */
+export function some(items: string[], separator = ', ') {
+  const rest = items.length - 3;
+  return items.slice(0, 3).join(separator) + (rest > 0 ? ` and ${rest} more` : '');
+}
 export const indexes = z.strictObject({
   checkedAt: z.iso.datetime(),
   expected: z.number().optional(),

@@ -5,12 +5,17 @@ import { z } from 'zod';
 import {
   compare,
   input,
+  isAbsent,
   memoryOnly,
   readCandidates,
   readIndexes,
   readPackages,
+  snapshot,
+  some,
 } from './apt-native.js';
 import type { Package, Reader } from './apt-native.js';
+import { target, transact as carryOut } from './apt-transaction.js';
+import type { RunApt } from './apt-transaction.js';
 
 const state = z.strictObject({
   adopted: z.boolean(),
@@ -21,10 +26,8 @@ type Managed = Record<string, z.infer<typeof state>>;
 type Context = ChangeContext<z.infer<typeof input>, z.infer<typeof state>>;
 type Blocked = { blocked: string; steps?: Step[] };
 
-const previewOnly = 'Preview only. This recipe cannot change packages yet.';
-
-const isAbsent = ({ status }: Package) =>
-  status === 'missing' || status === 'not-installed' || status === 'config-files';
+/** What apt does as root. The recipe cannot carry out any other action yet. */
+const carried = new Set(['install', 'upgrade']);
 
 /** The groups that select each `name:architecture`. A bare name means the native architecture. */
 function selections(groups: Context['groups'], native: string) {
@@ -42,17 +45,10 @@ function selections(groups: Context['groups'], native: string) {
   return wanted;
 }
 
-/** Name a few items. A public reason has a limited length, and the steps show the rest. */
-function some(items: string[], separator = ', ') {
-  const rest = items.length - 3;
-  return items.slice(0, 3).join(separator) + (rest > 0 ? ` and ${rest} more` : '');
-}
-
 function simulate(reader: Reader, ...args: string[]) {
   return reader.read(['apt-get', ...memoryOnly, '--simulate', ...args]);
 }
 
-const target = z.strictObject({ architecture: z.string(), version: z.string() });
 /** What apt would leave of one package. A removal leaves nothing. */
 type Effect = { before?: string; after: z.infer<typeof target> | null };
 
@@ -277,10 +273,6 @@ async function transact(
   return result;
 }
 
-function snapshot({ architecture, held, status, version }: Package) {
-  return { architecture, held, status, ...(version ? { version } : {}) };
-}
-
 const lost = ({ adopted, sources }: Managed[string]) =>
   `Last selection lost. Originally ${adopted ? 'adopted' : 'installed'}. Last verified for ${sources.join(', ')}.`;
 
@@ -486,6 +478,9 @@ async function plan(reader: Reader, { groups, handBack, managed }: Context) {
     };
     if (change) {
       step.proposed = change.after;
+      if (carried.has(change.action)) {
+        step.privileged = true;
+      }
     }
     steps.push(step);
   }
@@ -530,20 +525,46 @@ async function confirm(reader: Reader, steps: Step[], { groups, managed }: Conte
   });
 }
 
-/** Preview changes. Nothing can carry one out yet, so a plan with an action is always blocked. */
-export function aptChanges(reader: Reader) {
+/** The plan, blocked with its steps when it holds an action that nothing can carry out yet. */
+async function planCarried(reader: Reader, context: Context) {
+  const steps = await plan(reader, context);
+  const missing = Array.isArray(steps)
+    ? steps.flatMap(({ action }) => (action && !carried.has(action) ? [action] : []))
+    : [];
+  return missing.length && Array.isArray(steps)
+    ? {
+        blocked: `Preview only. This recipe can install and upgrade packages, but not yet ${[...new Set(missing)].toSorted().join(', ')}.`,
+        steps,
+      }
+    : steps;
+}
+
+/** Preview changes, and install and upgrade packages exactly as they were reviewed. */
+export function aptChanges(reader: Reader, runApt: RunApt) {
   return defineChanges({
-    async apply() {
-      return { outcome: 'failed', reason: previewOnly };
+    async applyAll(steps, context, { startWithin }) {
+      const { groups, managed } = context;
+      const { native } = (await readPackages(reader, [])) ?? {};
+      if (!native) {
+        return { kind: 'blocked', reason: 'Cannot read the dpkg package database.' };
+      }
+      const wanted = selections(groups, native);
+      return carryOut<Managed[string]>(reader, runApt, {
+        replan: async () => planCarried(reader, context),
+        selected: ({ key }) => wanted.has(key),
+        startWithin,
+        stateOf: ({ action, key, proposed }) => {
+          const sources = wanted.get(key);
+          // An upgraded package without a record was there before, so it is adopted.
+          const adopted = managed[key]?.adopted ?? action === 'upgrade';
+          return sources ? { adopted, sources, version: target.parse(proposed).version } : null;
+        },
+        steps,
+      });
     },
     confirm: async (steps, context) => confirm(reader, steps, context),
     input,
-    async plan(context) {
-      const result = await plan(reader, context);
-      return Array.isArray(result) && result.some((step) => step.action !== null)
-        ? { blocked: previewOnly, steps: result }
-        : result;
-    },
+    plan: async (context) => planCarried(reader, context),
     state,
   });
 }
