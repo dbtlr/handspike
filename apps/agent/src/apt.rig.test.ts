@@ -1,0 +1,457 @@
+// The apt recipe on real machines: real apt, dpkg, systemd and root, with packages made for the test.
+import { cpSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+import type { Attempt } from '@handspike/api/changes.js';
+import { startHub } from '@handspike/hub/src/hub.js';
+import {
+  applyPlan,
+  planChanges,
+  readHistory,
+  readStatus,
+  request,
+} from '@handspike/service/operator.js';
+import type { Machine, Rig } from '@handspike/test-rig';
+import { runOpenssl } from '@handspike/testing/openssl.js';
+import { expect, onTestFinished, test } from 'vite-plus/test';
+import { z } from 'zod';
+
+import { workspace } from './loopback.fixture.js';
+import { guest, onGuests, run } from './rig.fixture.js';
+
+// Starts real virtual machines, so it runs only when asked, on an idle rig: HANDSPIKE_RIG=1.
+const enabled = process.env.HANDSPIKE_RIG === '1';
+const root = resolve(import.meta.dirname, '../../..');
+
+// `deb name version architecture [control lines]` makes a package, with a debconf script that leaves
+// a trace and the postinst in /srv/post/<name>, if any. `index` publishes all of them. `race` holds
+// the lock of dpkg until the recipe has planned and its apt waits, and then runs a command.
+const tools = String.raw`
+mkdir -p /srv/off /srv/repo/pool /srv/post /srv/out
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades 2>/dev/null || true
+for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do if [ -f "$f" ]; then mv "$f" /srv/off/; fi; done
+echo 'deb [trusted=yes] file:/srv/repo lab main' > /etc/apt/sources.list.d/lab.list
+cat > /usr/local/sbin/deb <<'X'
+#!/bin/bash
+set -e; t=$(mktemp -d /srv/deb-XXXX); mkdir -p $t/DEBIAN $t/usr/share/$1-$3; echo $2 > $t/usr/share/$1-$3/version
+printf 'Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: Lab <lab@example.com>\nDescription: lab\n%b' "$1" "$2" "$3" "$4" > $t/DEBIAN/control
+printf '#!/bin/sh\necho "%s %s" >> /srv/out/config\n' $1 $2 > $t/DEBIAN/config
+printf 'Template: %s/q\nType: string\nDescription: q\n' $1 > $t/DEBIAN/templates; chmod 755 $t/DEBIAN/config
+if [ -f /srv/post/$1 ]; then install -m 755 /srv/post/$1 $t/DEBIAN/postinst; fi
+if [ -d /srv/files/$1-$2 ]; then cp -r /srv/files/$1-$2/. $t/; fi
+dpkg-deb -b $t /srv/repo/pool/$1_$2_$3.deb >/dev/null; rm -r $t
+X
+cat > /usr/local/sbin/index <<'X'
+#!/bin/bash
+set -e; cd /srv/repo
+for A in arm64 armhf; do D=dists/lab/main/binary-$A; mkdir -p $D; : > $D/Packages
+  for f in pool/*.deb; do a=$(dpkg-deb -f $f Architecture); if [ $a = $A ] || [ $a = all ]; then
+    { dpkg-deb -f $f; echo "Filename: $f"; echo "Size: $(stat -c %s $f)"; echo "SHA256: $(sha256sum $f | cut -d' ' -f1)"; echo; } >> $D/Packages; fi; done; done
+cd dists/lab; { printf 'Origin: Lab\nLabel: Lab\nSuite: lab\nCodename: lab\nArchitectures: arm64 armhf\nComponents: main\nDate: %s\nSHA256:\n' "$(LC_ALL=C date -Ru | sed 's/+0000/UTC/')"
+  for A in arm64 armhf; do p=main/binary-$A/Packages; echo " $(sha256sum $p | cut -d' ' -f1) $(stat -c %s $p) $p"; done; } > Release
+apt-get update -q 2>&1 | grep -E '^(E|W)' && exit 1; exit 0
+X
+cat > /usr/local/sbin/race <<'X'
+#!/usr/bin/python3
+import fcntl, os, subprocess, sys, time
+lock = open('/var/lib/dpkg/lock-frontend', 'w'); fcntl.lockf(lock, fcntl.LOCK_EX); open('/run/race', 'w').close()
+while subprocess.run(['pgrep', '-f', '^apt-get.*handspike-apt'], stdout=subprocess.DEVNULL).returncode: time.sleep(0.05)
+time.sleep(0.3)
+done = subprocess.run(sys.argv[1], shell=True, env={**os.environ, 'DPKG_FRONTEND_LOCKED': '1'}, capture_output=True, text=True)
+open('/srv/out/race', 'w').write(f'{done.returncode} {done.stdout} {done.stderr}')
+X
+chmod 755 /usr/local/sbin/*; dpkg --add-architecture armhf
+deb bystander 1.0 arm64; index; apt-get install -y -q bystander >/dev/null`;
+
+/** A format of dpkg-query, whose fields look like those of a template. */
+const fields = (text: string) => `-f='${text.replaceAll('<', '${').replaceAll('>', '}')}\\n'`;
+
+async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
+  const { install, must } = guest(rig, machine);
+  const note = (text: string) => process.stderr.write(`${machine.kind}: ${text}\n`);
+  const w = workspace();
+  cpSync(join(root, 'examples/inventory/recipes'), join(w.fleet, 'recipes'), { recursive: true });
+  // What the recipe manages stays selected, because it cannot uninstall yet.
+  const managed = new Set<string>();
+  const select = (...packages: string[]) =>
+    writeFileSync(
+      join(w.fleet, 'fleet.json'),
+      JSON.stringify({
+        nodes: { 'node-a': { account: 'builder', os: 'linux', tags: [] } },
+        recipes: {
+          apt: {
+            groups: { base: { input: { packages: [...new Set([...managed, ...packages])] } } },
+          },
+        },
+      }),
+    );
+  select('bystander');
+  const hub = await startHub(w.state, '127.0.0.1:0', runOpenssl, () => {}, w);
+  onTestFinished(async () => hub.stop());
+  await request(w.state, 'node-a');
+  await Promise.all([
+    install({ hub: hub.origin, pair: join(w.state, 'pairings/node-a.json') }, binary),
+    must(tools),
+  ]);
+  const status = async (wanted: string) =>
+    expect
+      .poll(async () => (await readStatus(w.state))[0]?.status, { timeout: 40_000 })
+      .toBe(wanted);
+  await status('connected');
+  const main = resolve(import.meta.dirname, '../../hub/src/main.ts');
+  const { text } = await run([process.execPath, main, 'bundle', 'apt', '--fleet', w.fleet]);
+  const { bundle } = z.object({ bundle: z.string() }).parse(JSON.parse(text));
+
+  const plan = async () => (await planChanges(w.state, 'apt')).entries[0]!;
+  /** The steps with an action, and the packages that are managed from now on. */
+  const acted = (attempt: Attempt) => {
+    const steps = attempt.steps.filter((step) => step.action !== null);
+    for (const { key, outcome, reason } of steps) {
+      if (outcome === 'verified' && reason.startsWith('Selected')) {
+        managed.add(key.split(':')[0]!);
+      }
+    }
+    return { ...attempt, steps };
+  };
+  const last = async () =>
+    acted(
+      (await readHistory(w.state, 'apt')).entries.findLast(
+        (e): e is Attempt => e.kind === 'apply',
+      )!,
+    );
+  const ended = async () => {
+    await expect.poll(async () => (await last()).outcome, { timeout: 60_000 }).not.toBe('owed');
+    return last();
+  };
+  /** Review what is selected, and apply it. */
+  const apply = async () => {
+    const { planId, reason } = await plan();
+    expect(planId, reason).not.toBeNull();
+    return acted(await applyPlan(w.state, 'apt', planId!));
+  };
+  /** What dpkg itself recorded since the last call, and every package that is not plainly installed. */
+  const native = async () => {
+    const [log, state] = (
+      await must(
+        `grep -hE ' (install|upgrade|remove) ' /var/log/dpkg.log | cut -d' ' -f3- | sort; echo ==; dpkg-query -W ${fields('<Package>:<Architecture> <db:Status-Abbrev>')} | grep -vE ' (ii|rc) *$' || true; : > /var/log/dpkg.log`,
+      )
+    ).split('==');
+    return {
+      log: log!.trim().split('\n').filter(Boolean),
+      unfinished: state!.trim().split('\n').filter(Boolean),
+    };
+  };
+  await native();
+  /** Everything that dpkg knows, to show that a refusal changed nothing. */
+  const database = async () =>
+    must(`dpkg-query -W ${fields('<Package>:<Architecture> <Status> <Version>')} | sha256sum`);
+  const missing = await (async () => {
+    await must('deb ok-a 1.0 arm64; index');
+    select('ok-a');
+    return plan();
+  })();
+  expect(missing).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining(bundle),
+    steps: [{ action: 'install', privileged: true }],
+  });
+  await must(
+    `/usr/local/bin/handspike-agent approve apt --bundle ${bundle} --action install --action upgrade`,
+  );
+
+  // An approved install with a new dependency, a name that ends in a suffix of apt, and an upgrade.
+  await must(`deb ok-lib 1.0 all; deb ok-tool 1.0 arm64; deb ok++ 1.0 arm64; index
+apt-get install -y -q ok-tool >/dev/null; deb ok-tool 2.0 arm64; deb ok-a 1.1 arm64 'Depends: ok-lib\\n'; index; : > /srv/out/config
+echo 'DPkg::Pre-Install-Pkgs:: "echo site-hook >> /srv/out/config";' > /etc/apt/apt.conf.d/98lab`);
+  await native();
+  select('ok-a', 'ok++', 'ok-tool');
+  const good = await apply();
+  expect(good).toMatchObject({
+    outcome: 'verified',
+    steps: [
+      { action: 'install', key: 'ok++:arm64', outcome: 'verified' },
+      { action: 'install', key: 'ok-a:arm64', outcome: 'verified' },
+      { action: 'upgrade', key: 'ok-tool:arm64', outcome: 'verified' },
+      { action: 'install', key: 'ok-lib:arm64', outcome: 'verified' },
+    ],
+  });
+  expect(await native()).toEqual({
+    log: [
+      'install ok++:arm64 <none> 1.0',
+      'install ok-a:arm64 <none> 1.1',
+      'install ok-lib:all <none> 1.0',
+      'upgrade ok-tool:arm64 1.0 2.0',
+    ],
+    unfinished: [],
+  });
+  // The hooks of the Node still run, and nothing is left to do.
+  expect(await must('sort -u /srv/out/config')).toBe(
+    ['ok++ 1.0', 'ok-a 1.1', 'ok-lib 1.0', 'ok-tool 2.0', 'site-hook'].join('\n'),
+  );
+  expect((await plan()).steps.every((step) => step.action === null)).toBe(true);
+  note('an approved install with a new dependency matches the log of dpkg');
+
+  // Differences that appear after the last plan on the Node, while apt waits for the lock. The Node
+  // also drops every hook of the list, as a site may do.
+  await must(`echo '#clear DPkg::Pre-Install-Pkgs;' > /etc/apt/apt.conf.d/99lab`);
+  const races: {
+    change: string;
+    name: string;
+    /** Undo it, so that the next case starts clean. */
+    after?: string;
+    before?: string;
+    outcome?: string;
+    reason: RegExp;
+  }[] = [
+    {
+      change: `deb dep 2.0 arm64 'Conflicts: bystander\\n'; index`,
+      name: 'an extra removal',
+      reason: /remove bystander:arm64/u,
+    },
+    {
+      before:
+        'deb lib 1.0 arm64; index; apt-get install -y -q lib >/dev/null; deb lib 2.0 arm64; index',
+      change: `deb dep 2.0 arm64 'Depends: lib (>= 2)\\n'; index`,
+      name: 'an upgrade of an undeclared package',
+      reason: /change lib:arm64 from 1\.0 to 2\.0/u,
+    },
+    {
+      before: `deb alt-a 1.0 arm64; deb alt-b 1.0 arm64; deb app 1.0 arm64 'Depends: dep, alt-a | alt-b\\n'; index`,
+      change: 'rm /srv/repo/pool/alt-a_*; index',
+      name: 'a replacement for a dependency',
+      reason: /install alt-b:arm64 1\.0/u,
+    },
+    {
+      before: `deb foreign 1.0 armhf 'Multi-Arch: same\\n'; index`,
+      change: `deb dep 2.0 arm64 'Depends: foreign:armhf\\n'; index`,
+      name: 'a package of a foreign architecture',
+      reason: /install foreign:armhf 1\.0/u,
+    },
+    {
+      after: 'dpkg --purge other >/dev/null',
+      before: 'deb other 1.0 arm64; index',
+      change: 'dpkg --unpack /srv/repo/pool/other_1.0_arm64.deb',
+      name: 'unfinished work of another package',
+      reason: /unfinished work since the review: other:arm64 \(unpacked\)/u,
+    },
+    {
+      after: 'dpkg --configure -a >/dev/null',
+      before: `mkdir -p /srv/files/waits-1.0/DEBIAN; echo 'interest-noawait /srv/lab' > /srv/files/waits-1.0/DEBIAN/triggers; deb waits 1.0 arm64; index; apt-get install -y -q waits >/dev/null`,
+      change: 'dpkg-trigger --by-package=bystander /srv/lab',
+      name: 'a package that waits for a trigger',
+      reason: /waits:arm64 \(triggers-pending\)/u,
+    },
+    {
+      after: 'apt-mark unhold tool >/dev/null',
+      before:
+        'deb tool 1.0 arm64; index; apt-get install -y -q tool >/dev/null; deb tool 2.0 arm64; index',
+      change: 'apt-mark hold tool',
+      name: 'a new hold',
+      reason: /Changed on the Node since the review: tool:arm64/u,
+    },
+    {
+      after: 'rm /var/lib/dpkg/updates/0001',
+      change: 'touch /var/lib/dpkg/updates/0001',
+      name: 'an interrupted dpkg',
+      outcome: 'refused',
+      reason: /was interrupted/u,
+    },
+    {
+      change: 'rm /srv/repo/pool/app_*',
+      name: 'a failed download',
+      outcome: 'refused',
+      reason: /did not start the change/u,
+    },
+    {
+      after: 'rm /etc/apt/apt.conf.d/97lab',
+      change: `echo 'APT::Get::Download-Only "true";' > /etc/apt/apt.conf.d/97lab`,
+      name: 'a site that only downloads',
+      outcome: 'refused',
+      reason: /did not start the change/u,
+    },
+  ];
+  // Apt reads its configuration before it waits, so that one is there from the start.
+  const early = new Set(['a site that only downloads']);
+  const seen: object[] = [];
+  const wanted: object[] = [];
+  for (const {
+    after = 'true',
+    before = 'true',
+    change,
+    name,
+    outcome = 'stale',
+    reason,
+  } of races) {
+    const selected = name === 'a new hold' ? ['app', 'tool'] : ['app'];
+    // eslint-disable-next-line no-await-in-loop
+    await must(`rm -f /srv/repo/pool/{app,dep,lib,alt-a,alt-b}_*; deb dep 1.0 arm64; deb app 1.0 arm64 'Depends: dep\\n'; ${before}; index
+rm -f /run/race /srv/out/race; : > /srv/out/config`);
+    // eslint-disable-next-line no-await-in-loop
+    await must(
+      early.has(name)
+        ? change
+        : `cat > /srv/change <<'SH'\n${change}\nSH\nsystemd-run -q --collect race 'bash -e /srv/change'`,
+    );
+    if (!early.has(name)) {
+      // eslint-disable-next-line no-await-in-loop
+      await expect
+        .poll(async () => must('ls /run/race 2>/dev/null || true'), { timeout: 10_000 })
+        .toBe('/run/race');
+    }
+    select(...selected);
+    // eslint-disable-next-line no-await-in-loop
+    await native();
+    // eslint-disable-next-line no-await-in-loop
+    const known = await database();
+    // eslint-disable-next-line no-await-in-loop
+    const attempt = await apply();
+    // Only the change of the test itself is in the log of dpkg.
+    // eslint-disable-next-line no-await-in-loop
+    const { log } = await native();
+    // eslint-disable-next-line no-await-in-loop
+    const scripts = await must('cat /srv/out/config');
+    // eslint-disable-next-line no-await-in-loop
+    const files = await must('ls -d /var/lib/handspike-apt-* 2>/dev/null || true');
+    const quiet = ['an extra removal', 'a replacement for a dependency', 'a failed download'];
+    // eslint-disable-next-line no-await-in-loop
+    const kept = !quiet.includes(name) || (await database()) === known;
+    // eslint-disable-next-line no-await-in-loop
+    await must(after);
+    seen.push({
+      acted: attempt.steps.filter((step) => step.outcome !== 'unattempted').length,
+      files,
+      kept,
+      log: log.filter((line) => !line.includes(' other:')),
+      name,
+      needsReview: attempt.needsReview ?? false,
+      outcome: attempt.outcome,
+      reason: attempt.reason,
+      scripts,
+    });
+    wanted.push({
+      acted: 0,
+      files: '',
+      kept: true,
+      log: [],
+      name,
+      needsReview: outcome === 'stale',
+      outcome,
+      reason: expect.stringMatching(reason),
+      scripts: '',
+    });
+    note(`refused: ${name} · ${attempt.reason}`);
+  }
+
+  expect(seen).toEqual(wanted);
+
+  // A lock that another tool keeps for longer than the recipe waits.
+  await must(`rm -f /srv/repo/pool/{app,dep}_* /run/busy; deb app 1.0 arm64; index
+systemd-run -q --collect --unit=busy python3 -c "import fcntl,time; f=open('/var/lib/dpkg/lock-frontend','w'); fcntl.lockf(f,fcntl.LOCK_EX); open('/run/busy','w'); time.sleep(300)"`);
+  await expect
+    .poll(async () => must('ls /run/busy || true'), { timeout: 10_000 })
+    .toBe('/run/busy');
+  select('app');
+  const busy = await apply();
+  expect(busy).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringContaining('Another package tool'),
+  });
+  expect(busy.needsReview).toBeUndefined();
+  await must('systemctl stop busy');
+  note(`refused: a busy lock · ${busy.reason}`);
+
+  // One script fails in the middle, and an edited configuration file stays.
+  await must(String.raw`mkdir -p /srv/files/mid-a-{1,2}.0/{etc,DEBIAN}
+for v in 1 2; do echo "shipped $v" > /srv/files/mid-a-$v.0/etc/mid-a; echo /etc/mid-a > /srv/files/mid-a-$v.0/DEBIAN/conffiles; done
+deb mid-a 1.0 arm64; index; apt-get install -y -q mid-a >/dev/null; echo mine > /etc/mid-a; deb mid-a 2.0 arm64
+printf '#!/bin/sh\n[ "$1" != configure ]\n' > /srv/post/mid-b; deb mid-b 1.0 arm64; deb mid-c 1.0 arm64; index`);
+  await native();
+  select('mid-a', 'mid-b', 'mid-c');
+  const partial = await apply();
+  expect(partial).toMatchObject({
+    outcome: 'partial',
+    steps: [
+      { action: 'upgrade', key: 'mid-a:arm64', outcome: 'verified' },
+      {
+        key: 'mid-b:arm64',
+        outcome: 'failed',
+        reasonForOutcome: expect.stringContaining('half-configured'),
+      },
+      { key: 'mid-c:arm64', outcome: 'verified' },
+    ],
+  });
+  expect(await native()).toMatchObject({ unfinished: ['mid-b:arm64 iF'] });
+  expect(await must('cat /etc/mid-a /etc/mid-a.dpkg-dist')).toBe('mine\nshipped 2');
+  expect(await plan()).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('mid-b:arm64 (half-configured)'),
+  });
+  await must('dpkg --purge mid-b >/dev/null');
+  note('a failure in the middle is recorded per package, and an edited file stays');
+
+  // The Agent restarts while a package script runs. Then the same for work owed to an absent Node.
+  await must(String.raw`printf '#!/bin/sh\n[ "$1" = configure ] || exit 0\ntouch /srv/out/slow\nwhile [ ! -e /srv/out/go ]; do sleep 0.1; done\n' > /srv/post/slow
+deb slow 1.0 arm64; deb after 1.0 arm64 'Depends: slow\n'; index`);
+  select('after');
+  const slow = async () =>
+    expect
+      .poll(async () => must('ls /srv/out/slow 2>/dev/null || true'), { timeout: 20_000 })
+      .toBe('/srv/out/slow');
+  const interrupted = apply();
+  await slow();
+  await must('systemctl restart handspike-agent');
+  expect((await interrupted).outcome).toBe('owed');
+  await status('connected');
+  await must('touch /srv/out/go');
+  expect(await ended()).toMatchObject({
+    outcome: 'verified',
+    steps: [{ key: 'after:arm64' }, { key: 'slow:arm64' }],
+  });
+  await must('deb away 1.0 arm64; index');
+  select('away');
+  const { planId } = await plan();
+  await must('systemctl stop handspike-agent');
+  await status('disconnected');
+  expect((await applyPlan(w.state, 'apt', planId!)).outcome).toBe('owed');
+  await must('systemctl start handspike-agent');
+  expect(await ended()).toMatchObject({ outcome: 'verified', steps: [{ key: 'away:arm64' }] });
+  note('a restarted Agent reports the transaction, and owed work runs as reviewed');
+
+  // Apt is killed while dpkg works. The result waits for dpkg and tells what it left.
+  await must(
+    `dpkg --purge after slow >/dev/null; rm -f /srv/out/go /srv/out/slow; : > /var/log/dpkg.log`,
+  );
+  select('after');
+  const killed = apply();
+  await slow();
+  await must('pkill -KILL -x apt-get; sleep 1');
+  expect((await last()).outcome).toBe('owed');
+  await must('touch /srv/out/go');
+  const left = await killed;
+  const state = await must(`dpkg-query -W ${fields('<Package> <db:Status-Status>')} after slow`);
+  expect(state).not.toBe('after installed\nslow installed');
+  expect(left.steps.map((step) => step.outcome === 'verified')).toEqual(
+    state.split('\n').map((line) => line.endsWith(' installed')),
+  );
+  await must('dpkg --configure -a >/dev/null');
+  note(`apt was killed: ${left.outcome} · ${state.replace('\n', ', ')}`);
+
+  // A library that a service uses. Only the default of the Node decides whether it restarts.
+  await must(String.raw`Z=$(ls /usr/lib/*/libz.so.1.* | head -1); for v in 1 2; do mkdir -p /srv/files/used-$v.0/usr/lib/lab; cp $Z /srv/files/used-$v.0/usr/lib/lab/libused.so; deb used $v.0 arm64; [ $v = 2 ] || { index; apt-get install -y -q used >/dev/null; }; done; index
+printf '[Service]\nExecStart=/usr/bin/python3 -c "import ctypes,time; ctypes.CDLL(\x27/usr/lib/lab/libused.so\x27); time.sleep(1e6)"\n' > /etc/systemd/system/lab-user.service
+systemctl daemon-reload; systemctl start lab-user; sleep 1`);
+  const service = async () => must('systemctl show -p MainPID --value lab-user');
+  const process_ = await service();
+  select('used');
+  expect((await apply()).outcome).toBe('verified');
+  const restarted = (await service()) !== process_;
+  // Ubuntu ships needrestart, and Debian does not.
+  expect(restarted).toBe(machine.kind === 'ubuntu');
+  note(`a service that uses the upgraded library ${restarted ? 'restarted' : 'kept running'}`);
+}
+
+test.runIf(enabled)(
+  'apt runs the reviewed transaction or changes nothing, on Debian and Ubuntu',
+  async () => onGuests(prove),
+  900_000,
+);

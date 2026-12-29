@@ -86,27 +86,39 @@ function isUnchanged(step: Step, row: Package) {
   );
 }
 
-/**
- * Say how the transaction that apt is about to start differs from the reviewed steps. The list of
- * apt shows neither holds nor packages that only wait for a trigger, so dpkg is read again.
- */
-async function difference(reader: Reader, list: string, steps: Step[]) {
+/** Say how the packages on the Node differ from the ones that were reviewed. */
+async function drift(reader: Reader, steps: Step[]) {
   const listing = await readPackages(
     reader,
     steps.map((step) => step.key),
   );
   if (!listing) {
-    return 'Cannot read the dpkg package database under the lock.';
+    return 'Cannot read the dpkg package database.';
   }
-  const { native, packages } = listing;
+  const { packages } = listing;
   const unfinished = packages.filter((row) => !row.installed && !isAbsent(row));
   if (unfinished.length) {
     return `dpkg has unfinished work since the review: ${some(unfinished.map((row) => `${row.key} (${row.status})`))}.`;
   }
   const rows = new Map(packages.map((row) => [row.key, row]));
   const moved = steps.filter((step) => !isUnchanged(step, rows.get(step.key)!));
-  if (moved.length) {
-    return `Changed on the Node since the review: ${some(moved.map((step) => step.key))}.`;
+  return moved.length
+    ? `Changed on the Node since the review: ${some(moved.map((step) => step.key))}.`
+    : undefined;
+}
+
+/**
+ * Say how the transaction that apt is about to start differs from the reviewed steps. The list of
+ * apt shows neither holds nor packages that only wait for a trigger, so dpkg is read again.
+ */
+async function difference(
+  reader: Reader,
+  list: string,
+  { native, steps }: { native: string; steps: Step[] },
+) {
+  const moved = await drift(reader, steps);
+  if (moved) {
+    return moved;
   }
   const read = readList(list, native);
   if (!read) {
@@ -130,9 +142,9 @@ const lateReason = 'The time to start the change was over. No package changed.';
 
 /** Why nothing ran, when apt ended before it asked for the check. */
 async function explain(
+  reader: Reader,
   { late, messages }: AptRun,
-  steps: Step[],
-  replan: () => Promise<Step[] | { blocked: string }>,
+  { replan, steps }: { replan: () => Promise<Step[] | { blocked: string }>; steps: Step[] },
 ): Promise<TransactionResult<never>> {
   if (late) {
     return { kind: 'blocked', reason: lateReason };
@@ -146,7 +158,11 @@ async function explain(
     const reason = 'Another package tool is working on the Node. Plan again when it has finished.';
     return { kind: 'blocked', reason };
   }
-  // The texts of apt differ by release. A new plan shows whether anything changed since the review.
+  // The texts of apt differ by release, so look for what changed since the review instead.
+  const moved = await drift(reader, steps);
+  if (moved) {
+    return { kind: 'stale', reason: moved };
+  }
   const now = await replan();
   if (!Array.isArray(now)) {
     return { kind: 'stale', reason: now.blocked };
@@ -194,12 +210,14 @@ export async function transact<S>(
   reader: Reader,
   runApt: RunApt,
   {
+    native,
     replan,
     selected,
     startWithin,
     stateOf,
     steps,
   }: {
+    native: string;
     /** The planner again, for a change that apt itself met first. */
     replan: () => Promise<Step[] | { blocked: string }>;
     /** The steps that a group asks for. Apt chooses the others. */
@@ -218,7 +236,7 @@ export async function transact<S>(
   let allowed = false;
   const run = await runApt(operands, {
     check: async (list) => {
-      refused = await difference(reader, list, steps);
+      refused = await difference(reader, list, { native, steps });
       allowed = refused === undefined && performance.now() < startBefore;
       return allowed;
     },
@@ -230,5 +248,5 @@ export async function transact<S>(
   if (refused !== undefined) {
     return { kind: 'stale', reason: refused.slice(0, 512) };
   }
-  return explain(run.asked ? { ...run, late: true } : run, steps, replan);
+  return explain(reader, run.asked ? { ...run, late: true } : run, { replan, steps });
 }

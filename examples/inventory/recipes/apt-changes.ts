@@ -550,7 +550,8 @@ export function aptChanges(reader: Reader, runApt: RunApt) {
       }
       const wanted = selections(groups, native);
       return carryOut<Managed[string]>(reader, runApt, {
-        replan: async () => planCarried(reader, context),
+        native,
+        replan: async () => plan(reader, context),
         selected: ({ key }) => wanted.has(key),
         startWithin,
         stateOf: ({ action, key, proposed }) => {

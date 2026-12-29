@@ -690,6 +690,10 @@ function transactionWorld() {
     candidates: { 'app:arm64': { version: '1.0' }, 'tool:arm64': { version: '2.0' } },
     packages,
     simulations: {
+      'install app:arm64': demo(
+        'Inst lib (1.0 Lab:lab [all])\nInst app (1.0 Lab:lab [arm64])',
+        '0 upgraded, 2 newly installed, 0 to remove',
+      ),
       'install app:arm64 tool:arm64': demo(
         `Inst lib (1.0 Lab:lab [all])
 Inst app (1.0 Lab:lab [arm64])
@@ -920,18 +924,22 @@ E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is an
   expect(JSON.stringify(reply)).not.toContain('example.com');
 });
 
-test.each<[string, (w: ReturnType<typeof transactionWorld>) => void]>([
-  ['a new hold', (w) => w.dpkg('tool', 'hold ok installed', '1.0')],
-  ['a version that is gone', (w) => w.withdraw('tool:arm64')],
-  ['dependencies that cannot be met', (w) => w.withdraw('install app:arm64 tool:arm64')],
-  ['a change that another tool made first', (w) => w.finish()],
-])('%s that apt itself met before the check needs a new review', async (_case, change) => {
+test.each<[string, (w: ReturnType<typeof transactionWorld>) => void, string]>([
+  ['a new hold', (w) => w.dpkg('tool', 'hold ok installed', '1.0'), 'the review: tool:arm64.'],
+  ['a version that is gone', (w) => w.withdraw('tool:arm64'), 'candidates changed'],
+  [
+    'dependencies that cannot be met',
+    (w) => w.withdraw('install app:arm64 tool:arm64'),
+    'cannot satisfy the dependencies',
+  ],
+  ['a change that another tool made first', (w) => w.finish(), 'the review: app:arm64, tool:arm64'],
+])('%s that apt itself met before the check needs a new review', async (_case, change, reason) => {
   const w = transactionWorld();
   w.apt.run = async () => {
     change(w);
     return ran({ asked: false, messages: 'E: Whatever apt says.' });
   };
-  expect(await w.apply()).toMatchObject({ kind: 'stale' });
+  expect(await w.apply()).toEqual({ kind: 'stale', reason: expect.stringContaining(reason) });
 });
 
 test('no transaction is allowed once the time to start it is over', async () => {
