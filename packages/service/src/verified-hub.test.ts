@@ -10,13 +10,13 @@ import { verifiedHub } from './verified-hub.js';
 
 const openssl: RunOpenssl = runOpenssl;
 
-async function listen(anchor: TrustAnchor, names: readonly string[], port = 0) {
+async function listen(anchor: TrustAnchor, names: readonly string[], now = new Date()) {
   const workFolder = makeScratchDirectory('verified-hub');
-  const serving = await issueServingCertificate({ anchor, names, run: openssl, workFolder });
+  const serving = await issueServingCertificate({ anchor, names, now, run: openssl, workFolder });
   const server = Bun.serve({
     fetch: () => new Response('hub'),
     hostname: '127.0.0.1',
-    port,
+    port: 0,
     tls: { cert: serving.cert, key: serving.key },
   });
   onTestFinished(() => server.stop(true));
@@ -25,6 +25,12 @@ async function listen(anchor: TrustAnchor, names: readonly string[], port = 0) {
 
 const answer = async (peer: ReturnType<typeof verifiedHub>): Promise<string> =>
   (await peer.fetch(peer.origin, {})).text();
+
+test('a caller whose clock is behind the clock of the Hub accepts a new certificate', async () => {
+  const anchor = await makeTrustAnchor(openssl);
+  const hub = await listen(anchor, ['127.0.0.1'], new Date(Date.now() + 33_000));
+  expect(await answer(verifiedHub(hub.origin, anchor.certificate))).toBe('hub');
+});
 
 test('a Hub serving a certificate of another anchor is refused', async () => {
   const anchor = await makeTrustAnchor(openssl);
