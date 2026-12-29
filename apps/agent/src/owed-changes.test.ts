@@ -345,6 +345,24 @@ test.each([[['b', 'fd']], [['fd']]])(
   },
 );
 
+test('a handback that the Node reports as uncertain stops the later apply, whatever its reason', async () => {
+  const w = await dropped();
+  const reason = 'The result was lost, and the workspace has changed since. Check the Node.';
+  const first = "if(action==='install') write";
+  const answer = `if(action==='hand-back') return {outcome:'uncertain',reason:'${reason}'}`;
+  writeFileSync(w.source, w.text.replace(first, `${answer}\n  ${first}`));
+  await w.apply(true);
+  w.want('jq', 'fd');
+  await w.apply();
+  await w.connect(true, true);
+  const [, handBack, later] = await ended(w);
+  expect(handBack?.steps).toContainEqual(
+    expect.objectContaining({ key: 'zellij', outcome: 'uncertain', reasonForOutcome: reason }),
+  );
+  expect(later).toMatchObject({ outcome: 'cancelled' });
+  expect(w.installed()).toEqual(['jq', 'zellij']);
+});
+
 test('a handback replaces an older apply at once, although the Node is already at work', async () => {
   const w = await dropped();
   await w.update(); // Older owed work of the same Node. It can take half an hour.

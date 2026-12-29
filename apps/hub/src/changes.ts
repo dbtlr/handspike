@@ -204,7 +204,7 @@ function change(
     const kept =
       !entry.needsReview &&
       (['owed', 'verified', 'unchanged', 'cancelled'].includes(entry.outcome) ||
-        (entry.outcome === 'uncertain' && entry.steps.every(leavesNothing)));
+        leavesNothing(row));
     if (findPlan(draft, key)?.handBack && !kept && !work.withdrawn) {
       // A later apply would now remove what the operator asked to keep.
       withdrawApplies(draft, entry, iso(context), {

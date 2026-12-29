@@ -23,6 +23,8 @@ export const work = z.strictObject({
   schedule: text.nullable(),
   /** The action that was sent and has no recorded result. */
   sent: z.strictObject({ authority, id: z.uuid(), keys: z.array(text), revision: text }).nullable(),
+  /** The uncertain steps whose items the latest plan shows with nothing left to do. */
+  unneeded: z.array(text).optional(),
   /** Set when the entry only waits for the result of an action already sent. */
   withdrawn: text.nullable(),
 });
@@ -192,14 +194,14 @@ export function lose<O extends string>(
 const isEdited = (owed: Work, revision: string) => owed.lostRevision !== revision;
 
 /**
- * Whether nothing is left to do for the item of a step. That is also known of a lost step after an
- * edit, although not whether it ran: only a plan that shows the item without an action gives that
- * reason. An item that the plan leaves out may still need its action.
+ * Whether an entry is uncertain only about what ran, because its latest plan shows that nothing is
+ * left to do. An item that the plan leaves out may still need its action.
  */
-export const leavesNothing = ({ action, outcome, reasonForOutcome }: RunStep) =>
-  action === null ||
-  outcome === 'verified' ||
-  (outcome === 'uncertain' && reasonForOutcome === reasons.edited);
+export const leavesNothing = ({ entry, work: owed }: { entry: Entry<string>; work: Work }) =>
+  entry.outcome === 'uncertain' &&
+  entry.steps.every(
+    (s) => s.action === null || s.outcome === 'verified' || owed.unneeded?.includes(s.key),
+  );
 
 /** The planner found that nothing is left to do for an item whose result was lost. */
 function settleStep<S extends RunStep>({ reasonForOutcome: _old, ...step }: S, item: Item) {
@@ -270,6 +272,9 @@ export function replan(
       delete owed.lost[step.key];
     }
   }
+  owed.unneeded = kept
+    .filter((s) => s.outcome === 'uncertain' && items.get(s.key)?.action === null)
+    .map((s) => s.key);
   const done = new Set(kept.map((s) => s.key));
   const fresh = plan.filter((item) => !done.has(item.key));
   const quiet = whole ? [] : fresh.filter((i) => i.action === null && !i.held);
