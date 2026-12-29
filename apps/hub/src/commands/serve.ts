@@ -16,7 +16,7 @@ const notStarted = new Set([126, 127]);
 // around Loom: start openssl directly once Loom's LM-s193 is released.
 function opensslOf(host: Pick<Host, 'spawn'>): RunOpenssl {
   return async (args, input) => {
-    const script = 'cat | openssl "$@"';
+    const script = '/bin/cat | openssl "$@"';
     const result = await host.spawn('/bin/sh', ['-c', script, 'sh', ...args], { input }).exited;
     return result.kind === 'exited' && !notStarted.has(result.code)
       ? { code: result.code, stderr: result.stderr.text, stdout: result.stdout.text }

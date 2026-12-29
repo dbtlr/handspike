@@ -1,3 +1,4 @@
+import { symlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { readStatus } from '@handspike/service/operator.js';
@@ -40,9 +41,11 @@ async function startOutput(stderr: ReadableStream<Uint8Array>): Promise<string> 
   return printed;
 }
 
-test('serve makes the identity of a new Hub with the openssl of the machine', async () => {
+test('serve makes the identity of a new Hub with nothing but openssl on its PATH', async () => {
   const state = makeScratchDirectory('serve');
-  const child = serve(state, { PATH: process.env.PATH });
+  const path = makeScratchDirectory('serve-path');
+  symlinkSync(Bun.which('openssl')!, join(path, 'openssl'));
+  const child = serve(state, { PATH: path });
   expect(await startOutput(child.stderr)).toContain('Hub listening at https://127.0.0.1:');
   expect(await readStatus(state)).toEqual([]);
 });
