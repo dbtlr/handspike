@@ -15,7 +15,7 @@ mise installs Bun and Node.js from `mise.toml`. `bun install` installs Vite+ (`v
 
 Commit `bun.lock` with every `package.json` change that alters it, because CI installs with `--frozen-lockfile`. `bun run verify` does not notice a stale lockfile.
 
-Two tests run only on the rig, never in CI. Before a pull request is ready, run each one whose subject it touches, and name it in the pull request: the device access test for code in `apps/handspike/src/access` or its commands, `access.ts` and `ssh.ts` in `apps/handspike/src/commands`, and the integration test for code in `packages/test-rig`. The rig README gives both commands.
+Three tests run only on the rig, never in CI. Before a pull request is ready, run each one whose subject it touches, and name it in the pull request: the device access test for code in `apps/handspike/src/access` or its commands, `access.ts` and `ssh.ts` in `apps/handspike/src/commands`, the privileged change test for the root helper, the approvals and the worker of `apps/agent/src`, their commands and `apps/agent/systemd`, and the integration test for code in `packages/test-rig`. The rig README gives the three commands.
 
 `skills:loom` runs `loom init` in `apps/handspike`, whose `loom.config.json` names the repository root as the skill root, so Loom writes the skills to `.agents/skills/` there and links each from `.claude/skills/`. The `loom-changelog` skill applies to `apps/handspike`, the one package with a `.changes/` folder.
 
@@ -31,7 +31,7 @@ Hugi, a runner outside GitHub, also runs `bun run verify` on macOS for each pull
 
 - `apps/`: the programs. `apps/handspike` is the CLI, the command-line tool handspike starts from. `apps/hub` is the Hub and `apps/agent` is the Agent.
 - `packages/`: `api` defines pairing, status, inventory, plan and history data and the public recipe helpers, `service` provides shared connection and state infrastructure, `testing` holds test helpers, and `test-rig` runs disposable virtual machines.
-- `examples/inventory/`: a standalone workspace example. Keep manager-specific logic here, outside the programs and shared packages. See [inventory](docs/inventory.md), [changes](docs/changes.md), [tasks](docs/tasks.md), [owed work](docs/owed.md) and [handover](docs/handover.md).
+- `examples/inventory/`: a standalone workspace example. Keep manager-specific logic here, outside the programs and shared packages. See [inventory](docs/inventory.md), [changes](docs/changes.md), [tasks](docs/tasks.md), [owed work](docs/owed.md), [privileged changes](docs/privileged.md) and [handover](docs/handover.md).
 - `vite.config.ts`: Vite+ settings for the formatter, the linter, and the staged-file check. Lint and format rules live only here; add a package-specific rule as an override. The `vite.config.ts` of a package holds only its test settings.
 - `tsconfig.base.json`: the compiler options. Each package's `tsconfig.json` extends it, and the root `tsconfig.json` extends it for the TypeScript outside `apps/` and `packages/`.
 - `.vite-hooks/`: git hooks. `bun install` points git at them.
