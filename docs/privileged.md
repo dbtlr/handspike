@@ -81,6 +81,12 @@ To close the path for all recipes, run `systemctl disable --now handspike-privil
 
 ## When the Agent stops during a change
 
-A privileged change does not end with the Agent or its connection, because a package change can restart services. The helper keeps the result of its last change until the next one or a reboot. When the Agent is back, the Hub [asks for that result](owed.md#interrupted-work) before it does anything else on the Node, and waits while the change still runs. Only the helper can say that it has no result, and it then refuses that change if it would start later. So a change never runs beside a new plan. The time limit of an apply counts from the moment the Agent takes it on. The helper starts nothing after it, and stops a change that still runs, so this wait is bounded. A program of the change that ignores the stop can go on for up to 90 seconds more, while another change may start.
+A privileged change does not end with the Agent or its connection, because a package change can restart services. The helper keeps the result of its last change until the next one or a reboot. When the Agent is back, the Hub [asks for that result](owed.md#interrupted-work) before it does anything else on the Node, and waits while the change still runs. Only the helper can say that it has no result, and it then refuses that change if it would start later. So a change never runs beside a new plan. [The time limit](#when-a-change-takes-too-long) bounds this wait.
 
 Start the Agent again with the same options. An Agent without `--inventory-as` cannot ask the helper, so the apply stays owed until an Agent with that option returns.
+
+### When a change takes too long
+
+The [time limit](changes.md#time-limit) of an apply counts from the moment the Agent takes it on. The helper starts nothing after 30 minutes, and tells the recipe how long it may still start its native change. A change that has started may go on until 45 minutes. Then the helper asks its programs to stop, ends those that remain after one minute, and reports no result. The attempt is `uncertain`, and a package tool that was stopped can leave unfinished packages.
+
+No other privileged change starts while a program of the last one still runs. That also holds when the recipe itself ended without a result. The helper then waits for the programs that it left, for as long as the change may take. A recipe that returned a result has finished its work, so a program that it left ends with the helper and delays nothing.

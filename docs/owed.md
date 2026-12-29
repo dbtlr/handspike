@@ -39,7 +39,7 @@ A refused permission, a changed account, a request input that the task’s schem
 
 An apply that ends because something differs from its review, because nothing was reviewed and the new plan has a privileged action, or because exact review found nothing reviewed, also has [`needsReview`](changes.md#hub-record).
 
-A failed action is reported and not retried either. In a task the other items still run. In an apply it stops the remaining steps and ends the attempt. If a remaining step has an earlier result that is lost, that step and the attempt end as `uncertain`.
+A failed action is reported and not retried either. In a task the other items still run. In an apply it ends the attempt. The remaining steps do not run, unless the recipe carries out all steps [as one transaction](changes.md#recipe-interface). If a remaining step has an earlier result that is lost, that step and the attempt end as `uncertain`.
 
 ## Interrupted work
 
