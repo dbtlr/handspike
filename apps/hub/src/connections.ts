@@ -184,11 +184,18 @@ export function connections(
   return {
     canApply,
     /** Ask for the result of an action that was sent before, on this or an earlier connection. */
-    async collect(node: string, { id, revision }: Sent, limit: number): Promise<Answer> {
+    async collect(
+      node: string,
+      { id, revision }: Sent,
+      limit: number,
+      /** The action does not end with its Agent. */
+      outlives = false,
+    ): Promise<Answer> {
       const socket = sockets.get(node);
       if (socket?.data.reported && !socket.data.permit) {
-        // An Agent without its opt-in runs nothing, so it holds no result and does not answer.
-        return 'unknown';
+        // An Agent without its opt-in runs nothing, so it holds no result and does not answer. It
+        // cannot ask about an action that may still run without it.
+        return outlives ? 'interrupted' : 'unknown';
       }
       return socket?.data.reported
         ? exchange(socket, JSON.stringify({ collect: id }), { id, limit, revision })

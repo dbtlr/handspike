@@ -1,0 +1,14 @@
+# Opens the root helper to the account of the Agent alone. See docs/privileged.md.
+[Unit]
+Description=Privileged changes of the Handspike Agent
+
+[Socket]
+ListenStream=/run/handspike-privileged.sock
+SocketUser=handspike
+SocketMode=0600
+Accept=yes
+# Without the file, a preview says that the path is closed.
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

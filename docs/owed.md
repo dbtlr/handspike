@@ -24,20 +24,20 @@ The Hub looks for owed work when a Node connects and once a minute. It takes its
 
 Owed work follows the workspace as it stands when it runs, never a saved copy. An apply with [exact review](changes.md#exact-review) also needs that workspace to be the one that was reviewed:
 
-- An apply plans again on the Node and carries out that plan, or with exact review only the approved steps. A package dropped twice, or added and dropped, while the Node was away ends as `fleet.json` now says. Every other edit made since then applies too, including a removal. A reviewed plan that only waits for a busy Hub is different: while its Node stays connected it [keeps its exact steps](changes.md#nodes-that-are-away).
+- An apply plans again on the Node and carries out that plan, or with exact review only the approved steps. If the review or the new plan has a [privileged action](privileged.md#how-a-privileged-change-runs), every action must equal a reviewed step on every field, and the code, inputs, account and managed records must be the reviewed ones. A package dropped twice, or added and dropped, while the Node was away ends as `fleet.json` now says. Every other edit made since then applies too, including a removal. A reviewed plan that only waits for a busy Hub is different: while its Node stays connected it [keeps its exact steps](changes.md#nodes-that-are-away).
 - A task plans again with the current groups, settings and managed items. An update of a package that is no longer installed or managed is held, never reinstalled.
 - If the workspace is invalid, the recipe does not build, the recipe’s schema rejects a group input, the settings or a managed record, or the Node’s definition is missing, the work stays owed until that is repaired. Nothing is removed because configuration is missing. With exact review, before anything is sent, an edited group input ends the apply as `stale`, also when the schema rejects it.
 - If the recipe no longer targets the Node, the entry ends. An apply ends only if the recipe also manages nothing there, because it still has items to remove otherwise. With exact review, a withdrawal that came after the review ends the apply in both cases. A withdrawal that was itself reviewed runs as approved.
 
 ### When work ends early
 
-A refused permission, a changed account, a request input that the task’s schema rejects, a blocked planner, a second stale plan, with exact review any difference from what was approved, a plan too large to send and a recipe that no longer targets the Node all end an entry early. They are reported and not retried. The reason says which one it was. The outcome depends on the actions of the entry:
+A refused permission, a changed account, a request input that the task’s schema rejects, a blocked planner, a second stale plan, with exact review any difference from what was approved, a privileged change that differs from its review, a plan too large to send and a recipe that no longer targets the Node all end an entry early. They are reported and not retried. The reason says which one it was. The outcome depends on the actions of the entry:
 
-- If no action was sent, the outcome names the cause: `refused` for a permission, an account, an input or a planner, `stale` or `failed` for the plan, and for the recipe `skipped` for a run and `unchanged` for an apply. With exact review, an approved apply is `stale` for an account or a recipe that no longer targets the Node too, and an apply without reviewed steps is `refused` when the account changed or a plan on the Node has an action. It stays `unchanged` when the recipe no longer targets the Node and manages nothing there.
+- If no action was sent, the outcome names the cause: `refused` for a permission, an account, an input or a planner, `stale` or `failed` for the plan, and for the recipe `skipped` for a run and `unchanged` for an apply. With exact review, an approved apply is `stale` for an account or a recipe that no longer targets the Node too, and an apply without reviewed steps is `refused` when the account changed or a plan on the Node has an action. It stays `unchanged` when the recipe no longer targets the Node and manages nothing there. A [privileged change](privileged.md#how-a-privileged-change-runs) that differs from its review is `stale`, or `refused` if nothing was reviewed.
 - If actions have results, the outcome is the one that all actions of the entry add up to, including those left `unattempted`. One verified and one unattempted action give `partial`.
 - If an action’s result is lost, that step and the entry end as `uncertain`.
 
-An apply that ends because something differs from its review, or because exact review found nothing reviewed, also has [`needsReview`](changes.md#hub-record).
+An apply that ends because something differs from its review, because nothing was reviewed and the new plan has a privileged action, or because exact review found nothing reviewed, also has [`needsReview`](changes.md#hub-record).
 
 A failed action is reported and not retried either. In a task the other items still run. In an apply it stops the remaining steps and ends the attempt. If a remaining step has an earlier result that is lost, that step and the attempt end as `uncertain`.
 
@@ -48,8 +48,8 @@ Work is interrupted when the connection, the Hub or the Agent stops before the H
 An action already sent keeps running on the Node if the connection drops. The Agent keeps the result of its last action in memory until a newer action replaces it. Before the Hub sends anything else to a Node that has an action without a result, it asks for that result by its command ID:
 
 1. If the Agent has the result, the Hub records it as if it had arrived on time. If the action still runs, the Agent answers when it ends.
-2. If the Agent does not know the command, for example because it restarted, the result is lost. The Hub plans again on the Node and looks up the item:
-   - The plan proposes an action for it, the same or another. The Hub carries it out. After an install that did finish, Homebrew’s plan proposes to adopt the package. The step then gives the reason that an earlier `install` was sent and its result was lost.
+2. If the Agent does not know the command, for example because it restarted, and no root helper runs it or holds its result, the result is lost. The Hub plans again on the Node and looks up the item:
+   - The plan proposes an action for it, the same or another. The Hub carries it out, unless it belongs to a [privileged change](privileged.md#how-a-privileged-change-runs) that differs from its review. After an install that did finish, Homebrew’s plan proposes to adopt the package. The step then gives the reason that an earlier `install` was sent and its result was lost.
    - Nothing is left to do for it. The Hub records it as `verified` with what the planner found and the reason that it was checked after an interruption. A step of a reviewed change also gets `attribution: 'unconfirmed'`. History does not claim which action caused that state. A task item can carry the matching `state`. A step of a reviewed change has none, so its managed record stays as it was.
    - It is held or missing from the plan. Its step stays in the entry as `uncertain`. The other items continue, because the new plan is fresh evidence for them, and the entry ends as `uncertain`.
 
@@ -60,7 +60,7 @@ With [exact review](changes.md#exact-review) the second case is stricter, becaus
 3. The Hub records each confirmed step as `verified` with `attribution: 'unconfirmed'`, also when the planner is blocked. It saves the managed state of these steps only if step 1 found no difference and the workspace is still the same after the exchange. Otherwise that state would come from groups that nobody reviewed, so the managed records stay as they were and a new reviewed plan settles them.
 4. If step 1 found a difference, or the workspace changed during the exchange, the apply ends with `needsReview`.
 5. If every approved action has a result, the apply ends as `verified`. If the planner is blocked or the Node no longer permits changes, it ends without `needsReview`.
-6. The Hub compares the new plan with the approved steps that this attempt has not confirmed, in order and on every field, including approved steps without an action. It leaves out a step of the new plan that has no action and whose item this attempt confirmed. If they are equal, it sends the complete new plan, which the Node compares once more before it acts. Only the remaining actions run. Otherwise the apply ends with `needsReview`. Examples of a difference are another version, a new dependency, another action, an action for a confirmed item, and an approved action that is neither confirmed nor proposed again.
+6. The Hub compares the new plan with the approved steps that this attempt has not confirmed, in order and on every field, including approved steps without an action. It leaves out a step of the new plan that has no action and whose item this attempt confirmed. If they are equal, it sends the complete new plan, which the Node compares once more before it acts. Only the remaining actions run. If they differ, or if the approved steps had a privileged action and no remaining action has the mark, the apply ends with `needsReview`. Examples of a difference are another version, a new dependency, another action, an action for a confirmed item, and an approved action that is neither confirmed nor proposed again.
 
 When an apply ends here, its steps that were not confirmed are `uncertain`, also one that the new plan still proposes, because an attempt at it may have started. If the connection or the Hub stops on the way, the Hub starts again at step 1 with the steps that are not yet recorded.
 
@@ -69,6 +69,8 @@ The same item never runs again after a second lost result. Its step ends as `unc
 After an interruption, steps that have a result stay in the entry and are not acted on again. The new plan replaces the others. With exact review the approved steps stay as they are.
 
 An action ends with its Agent, whether the Agent is stopped or killed, so a new plan does not run beside an action whose result was lost. After a kill this needs a recipe that awaits its work. Code that blocks the event loop can outlive the Agent for as long as it blocks.
+
+A [privileged change](privileged.md#when-the-agent-stops-during-a-change) is the exception. It goes on without the Agent, and the restarted Agent gets its result from the root helper, or waits for it.
 
 ## Withdraw owed work
 

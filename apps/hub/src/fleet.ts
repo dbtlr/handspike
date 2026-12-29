@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { nodeName } from '@handspike/api/connection.js';
 import { authority, inventoryLimit, platform } from '@handspike/api/inventory.js';
 import type { Groups } from '@handspike/api/inventory.js';
+import { bundleDigest } from '@handspike/service/bundle-digest.js';
 import type { Host } from '@loomcli/core';
 import { z } from 'zod';
 
@@ -141,15 +142,8 @@ export async function listTargets({ fleet }: Workspace, name: string) {
 }
 
 // The compiler sees source, never operator credentials or the Hub's environment.
-export async function resolveFleet(
-  { fleet, host }: Workspace,
-  name: string,
-  previous?: ReadonlySet<string>,
-) {
-  const raw = await readFile(join(fleet, 'fleet.json'), 'utf8');
-  const config: unknown = JSON.parse(raw);
-  const targets = select(config, nodeName.parse(name), previous);
-  const { settings } = workspace.parse(config).recipes[name]!;
+/** The recipe with everything it imports, as every Node receives it. */
+export async function buildRecipe({ fleet, host }: Workspace, name: string) {
   const child = host.spawn(
     host.program[0]!,
     [
@@ -179,8 +173,20 @@ export async function resolveFleet(
   ) {
     throw new Error('Build failed');
   }
-  const code = result.stdout.text;
-  const bundle = createHash('sha256').update(code).digest('hex');
+  return result.stdout.text;
+}
+
+export async function resolveFleet(
+  source: Workspace,
+  name: string,
+  previous?: ReadonlySet<string>,
+) {
+  const raw = await readFile(join(source.fleet, 'fleet.json'), 'utf8');
+  const config: unknown = JSON.parse(raw);
+  const targets = select(config, nodeName.parse(name), previous);
+  const { settings } = workspace.parse(config).recipes[name]!;
+  const code = await buildRecipe(source, name);
+  const bundle = bundleDigest(code);
   return {
     bundle,
     code,

@@ -22,6 +22,7 @@ import { processHandle } from '@loomcli/core';
 import type { Host } from '@loomcli/core';
 import { expect, onTestFinished } from 'vite-plus/test';
 
+import type { PrivilegedPaths } from './approvals.js';
 import { connectAgent } from './connection.js';
 import { inventoryRunner } from './inventory.js';
 
@@ -94,14 +95,28 @@ export async function setup() {
   await request(state, 'node-a');
   const file = join(state, 'pairings/node-a.json');
   const pair = pairing.parse(JSON.parse(readFileSync(file, 'utf8')));
-  const connect = async (optIn = true, allowApply = false, allowScheduled = false) => {
+  const connect = async (
+    optIn = true,
+    allowApply = false,
+    allowScheduled = false,
+    privileged?: { host: typeof host; paths: PrivilegedPaths; sudo: boolean },
+  ) => {
     control.abort();
     control = new AbortController();
     connectAgent(
       pair,
       control.signal,
       () => {},
-      optIn ? inventoryRunner(host, account, false, allowApply, allowScheduled) : undefined,
+      optIn
+        ? inventoryRunner(
+            privileged?.host ?? host,
+            account,
+            privileged?.sudo ?? false,
+            allowApply,
+            allowScheduled,
+            privileged?.paths,
+          )
+        : undefined,
     );
     await expect.poll(async () => (await readStatus(state))[0]?.status).toBe('connected');
   };

@@ -1,0 +1,3 @@
+- Let a recipe mark a step that needs root with `privileged: true`. The preview shows the mark. A Linux Node with systemd carries out such an apply as root only when root on that Node approved the exact recipe code, with its dependencies, and every action in the apply. Otherwise the plan or the attempt gives the reason and nothing runs as root.
+- Print the digest to approve with `handspike-hub bundle <recipe> --fleet <dir>`. Manage approvals on the Node with `handspike-agent approve`, `withdraw` and `approvals`.
+- Keep a privileged change running when the Agent restarts, and report its result once the Agent is back.

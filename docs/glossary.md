@@ -15,6 +15,9 @@
 - **Owed** — said of an apply or run on one Node that was asked for and has not ended. It continues when it can, until it ends or is withdrawn.
 - **Finding** — a dated problem that a task's check reported about one subject.
 - **Installation** — one use of a recipe on a Node, currently configured or still holding managed items, even offline.
+- **Bundle** — the code of one recipe with everything it imports, as the Hub sends it to a Node.
+- **Code approval** — a Node's own record that one exact bundle may be asked for named actions as root. It is not the approval of a plan.
+- **Privileged step** — a step that its recipe marks as needing root.
 - **Revision** — the identity of the recipe bundle and the inputs for one installation. A plan revision also covers the verified managed items and all configured group inputs for that recipe. A run revision covers those group inputs, the recipe settings, the task and its input.
 - **Plan** — a dated preview of steps for one Node, bound to the state they were worked out from. A recipe's plan covers one installation and its plan revision. For a Node that is away it has no steps, and stands for the workspace as it is when the Node returns, unless the recipe requires exact review. An access plan covers the Node's login accounts.
 - **Exact review** — a recipe's requirement that a change runs only as the steps an operator reviewed, also after a disconnect. Without it, owed changes follow the workspace.
