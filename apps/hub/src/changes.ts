@@ -296,14 +296,18 @@ function saveItems(
   }
 }
 
-// Only a verified prefix can advance state. Never accept a result for an unreviewed key.
+// Steps that run one after another end at the first that is not verified. A transaction gives every
+// step a result. Never accept a result for an unreviewed key.
 function commitResults({ entry, work }: Row, draft: Journal, results: StepResult[], at: string) {
   const { authority, keys } = work.sent!;
   const steps = keys.map((key) => entry.steps.find((s) => s.key === key)!);
-  let stopped = false;
+  const stopped = results.findIndex((result) => result.outcome !== 'verified');
+  if (results.length !== steps.length && (stopped === -1 || stopped !== results.length - 1)) {
+    throw new Error('Missing step');
+  }
   for (const [index, result] of results.entries()) {
     const step = steps[index];
-    if (!step || step.key !== result.key || stopped) {
+    if (!step || step.key !== result.key) {
       throw new Error('Unexpected step');
     }
     step.outcome = result.outcome;
@@ -312,12 +316,8 @@ function commitResults({ entry, work }: Row, draft: Journal, results: StepResult
       step.after = result.after;
     } else {
       step.reasonForOutcome = result.reason;
-      stopped = true;
     }
     noteLoss(work, step);
-  }
-  if (!stopped && results.length !== steps.length) {
-    throw new Error('Missing step');
   }
   for (const step of steps.slice(results.length)) {
     step.outcome = 'unattempted';
@@ -334,12 +334,12 @@ function finish(row: Row, at: string) {
   close(row, at, outcome, withdrawn ?? undefined);
 }
 
+const nodeChanged = 'Observed state changed. Plan again.';
+/** What the Node would do is not what was sent. Nothing ran. */
+type Stale = { stale: string };
+
 /** Record the answer about an apply that was sent. After `stale` and `invalid` nothing ran. */
-function settle(
-  context: HubContext,
-  place: Place,
-  answer: Answer,
-): 'settled' | 'stale' | 'invalid' {
+function settle(context: HubContext, place: Place, answer: Answer): 'settled' | 'invalid' | Stale {
   const at = iso(context);
   if (answer === 'unknown') {
     change(context, place, (row) => lose(row, at, { whole: true }));
@@ -348,9 +348,9 @@ function settle(
   const kind = typeof answer === 'object' && 'kind' in answer ? answer.kind : undefined;
   if (kind === 'stale' || kind === 'blocked' || kind === 'invalid') {
     const reason =
-      typeof answer === 'object' && 'kind' in answer && answer.kind === 'blocked'
+      typeof answer === 'object' && 'reason' in answer && answer.reason
         ? answer.reason
-        : 'Observed state changed. Plan again.';
+        : nodeChanged;
     change(context, place, (row) => {
       for (const step of row.entry.steps) {
         if (row.work.sent?.keys.includes(step.key)) {
@@ -365,7 +365,10 @@ function settle(
         close(row, at, sumUp(row.entry.steps, 'refused'), reason);
       }
     });
-    return kind === 'blocked' ? 'settled' : kind;
+    if (kind === 'stale') {
+      return { stale: reason };
+    }
+    return kind === 'invalid' ? kind : 'settled';
   }
   try {
     if (typeof answer !== 'object' || !('kind' in answer) || answer.kind !== 'applied') {
@@ -461,8 +464,12 @@ function owedApply(context: WorkContext, place: Place) {
     const target = fleet.targets.find((t) => t.node === node);
     return { connection, fleet, node, target, work: row.work };
   }
-  /** Save that these steps are sent, then send them. Returns undefined when the Node may differ. */
-  async function send(command: InventoryCommand, keys: string[], edit: (row: Row) => void) {
+  /** Save that these steps are sent, then send them. */
+  async function send(
+    command: InventoryCommand,
+    keys: string[],
+    edit: (row: Row) => void,
+  ): Promise<Progress | Stale> {
     const { authority, id, revision } = command;
     change(context, place, (row) => {
       edit(row);
@@ -487,7 +494,7 @@ function owedApply(context: WorkContext, place: Place) {
     if (result === 'settled' || !find()) {
       return 'ended';
     }
-    return result === 'invalid' ? blocked(reasons.broken) : undefined;
+    return result === 'invalid' ? blocked(reasons.broken) : result;
   }
   return { blocked, end, find, resolve, send };
 }
@@ -519,7 +526,6 @@ function privilegedAsReviewed(
 }
 const cannotApply = 'Check the Agent account and --allow-apply.';
 const cannotPlan = 'Cannot plan. Check the Agent account, recipe and inputs.';
-const nodeChanged = 'Observed state changed. Plan again.';
 
 /**
  * Take one owed apply as far as it goes now. While the Node stays on the connection it had when
@@ -649,11 +655,11 @@ export async function advanceApply(
         step.attribution = 'unconfirmed';
       }
     });
-    if (progress) {
+    if (typeof progress === 'string') {
       return progress;
     }
     if (ready.steps || stale) {
-      return end('stale', nodeChanged);
+      return end('stale', progress.stale);
     }
     stale = true;
     // eslint-disable-next-line no-await-in-loop
@@ -785,5 +791,5 @@ async function advanceExact(
   const progress = await send(command, actionsOf(steps), (row) => {
     row.work.approval = { authority, revision };
   });
-  return progress ?? end('stale', nodeChanged);
+  return typeof progress === 'string' ? progress : end('stale', progress.stale);
 }
