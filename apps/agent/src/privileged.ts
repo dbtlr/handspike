@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { changeTimeout } from '@handspike/api/changes.js';
@@ -15,6 +15,7 @@ import type { WorkerHost } from './worker.js';
 
 const message = z.union([collect, command]);
 const lastResult = 'last.json';
+const unknownIds = 'unknown.json';
 
 /** Refuse a socket that others than its owner can open, or whose owner also runs recipes. */
 async function openToOthers(host: WorkerHost, { socket }: PrivilegedPaths, account: string) {
@@ -50,9 +51,25 @@ export async function answerPrivileged(
     : apply(host, { account, paths }, takeLock, request, stop);
 }
 
+/** The latest requests that were reported as unknown. The Hub plans again after such an answer. */
+function reportedUnknown({ held }: PrivilegedPaths): string[] {
+  const file = join(held, unknownIds);
+  return existsSync(file) ? z.array(z.string()).parse(JSON.parse(readFileSync(file, 'utf8'))) : [];
+}
+
+/** The answer to the last change when it is this one. */
+function answerOfLast({ held }: PrivilegedPaths, id: string) {
+  try {
+    const text = readFileSync(join(held, lastResult), 'utf8');
+    return reply.parse(JSON.parse(text)).id === id ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The result of the last change, once it has ended. */
 async function collectLast(
-  { held }: PrivilegedPaths,
+  paths: PrivilegedPaths,
   takeLock: () => ReturnType<typeof takeExclusiveLock>,
   id: string,
   stop: AbortSignal,
@@ -68,9 +85,12 @@ async function collectLast(
     throw new Error('The change did not end in time');
   }
   try {
-    const text = readFileSync(join(held, lastResult), 'utf8');
-    return reply.parse(JSON.parse(text)).id === id ? text : JSON.stringify({ id, unknown: true });
-  } catch {
+    const text = answerOfLast(paths, id);
+    if (text !== undefined) {
+      return text;
+    }
+    // The process that has this request may not have come to run yet. It must not start afterwards.
+    savePrivate(paths.held, unknownIds, JSON.stringify([...reportedUnknown(paths), id].slice(-20)));
     return JSON.stringify({ id, unknown: true });
   } finally {
     lock.release();
@@ -92,14 +112,18 @@ async function apply(
   if (request.authority.account !== account) {
     return refuse('The service unit of the root helper names another recipe account.');
   }
-  if (await openToOthers(host, paths, account)) {
-    return refuse('Accounts other than the one of the Agent can reach the root helper.');
-  }
+  // Before anything that waits, so that the next Agent finds this change running and not unknown.
   const lock = takeLock();
   if (!lock) {
     return refuse('Another privileged change is running on this Node. Plan again when it ended.');
   }
   try {
+    if (reportedUnknown(paths).includes(request.id)) {
+      return refuse('This change started too late. Its result was already reported as lost.');
+    }
+    if (await openToOthers(host, paths, account)) {
+      return refuse('Accounts other than the one of the Agent can reach the root helper.');
+    }
     const reason = refusal(paths, request.code, reviewed);
     if (reason) {
       return refuse(reason);

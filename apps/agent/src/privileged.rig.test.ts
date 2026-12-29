@@ -354,6 +354,31 @@ printf '${text}' > /etc/systemd/system/${unit}.d/test.conf; systemctl daemon-rel
   expect((await hub.apply()).outcome).toBe('verified');
   note('a large result arrived, and a held helper ended at its limit');
 
+  // systemd accepts a change but starts its helper late, while the Agent restarts and asks for it.
+  await must(`cat > /srv/late.sh <<'SH'
+if mkdir /run/late 2>/dev/null; then
+  while [ ! -e /run/late-go ]; do sleep 0.1; done
+fi
+SH`);
+  await dropIn(
+    'handspike-privileged@.service',
+    String.raw`[Service]\nExecStartPre=/bin/sh /srv/late.sh\n`,
+  );
+  hub.label('late');
+  const starting = hub.apply();
+  await expect
+    .poll(async () => must('ls -d /run/late 2>/dev/null || true'), { timeout: 20_000 })
+    .toBe('/run/late');
+  await must('systemctl restart handspike-agent');
+  expect((await starting).outcome).toBe('owed');
+  await expect
+    .poll(async () => (await hub.attempts()).at(-1)?.outcome, { timeout: 60_000 })
+    .toBe('verified');
+  await must('touch /run/late-go');
+  await expect.poll(async () => must(`${active} || true`), { timeout: 20_000 }).toBe('0');
+  expect((await log()).split('\n').filter((line) => line.startsWith('late '))).toHaveLength(1);
+  note('a change whose helper started late did not run a second time');
+
   // Approving and withdrawing at the same moment never undo each other.
   const races = await must(`A=/usr/local/bin/handspike-agent; bad=0; done=0
 one=$(printf '1%.0s' $(seq 64)); two=$(printf '2%.0s' $(seq 64))

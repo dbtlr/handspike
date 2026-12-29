@@ -35,6 +35,10 @@ export function helperProblem(socket: string): string | undefined {
 
 /** Send one request. `closed` tells whether the helper may have received it. */
 async function send(socket: string, request: string, signal: AbortSignal): Promise<Asked> {
+  // A signal that has fired already tells no listener.
+  if (signal.aborted) {
+    return { closed: 'before' };
+  }
   const asked = Promise.withResolvers<Asked>();
   const chunks: Buffer[] = [];
   let sent = false;

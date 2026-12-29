@@ -19,7 +19,7 @@ systemd starts the helper when the Agent connects to a socket that only the Agen
 
 It then runs the recipe's planner as root and compares every step with the steps that the Hub sent as reviewed, as [every apply does](changes.md#recipe-interface). A difference refuses the whole plan.
 
-When an apply has a marked action, in its review or in a new plan on the Node, only reviewed actions run, and only through the helper. Every action of the new plan must equal a reviewed step on every field, and at least one must carry the mark, because the helper accepts no other apply. The code, every group input of the recipe, the account, the platform and the managed records must be the reviewed ones too, because a step need not show every input it acts on. An edit to a group that does not select the Node counts as well. If anything differs, the apply ends with [`needsReview`](changes.md#hub-record) and nothing more is sent. A new plan without any action ends the apply as usual. A missing approval or permission ends it for that reason, without `needsReview`.
+When an apply has a marked action, in its review or in a new plan on the Node, only reviewed actions run, and only through the helper. Every action of the new plan must equal a reviewed step on every field, in the reviewed order, and at least one must carry the mark, because the helper accepts no other apply. The code, every group input of the recipe, the account, the platform and the managed records must be the reviewed ones too, because a step need not show every input it acts on. An edit to a group that does not select the Node counts as well. If anything differs, the apply ends with [`needsReview`](changes.md#hub-record) and nothing more is sent. A new plan without any action ends the apply as usual. A missing approval or permission ends it for that reason, without `needsReview`.
 
 This also holds for work [owed](owed.md) to a Node that was away, which otherwise follows the workspace. So a plan ID without steps never allows a marked action.
 
@@ -55,7 +55,7 @@ If the recipe account can already become root, for example through its own sudo 
    handspike-hub bundle apt --fleet ./fleet --out ./apt.js
    ```
 
-   The answer holds the recipe name, the SHA-256 as `bundle` and the path of the written file. The same sources, installed dependencies and Handspike build give the same digest on another machine. If a dependency uses its own location, such as `__dirname`, the build writes that folder into the bundle. The workspace must then have the same absolute path on both machines. Leave out `--out` to print the digest alone. This command does not need a running Hub.
+   The answer holds the recipe name, the SHA-256 as `bundle` and the path of the written file. The same sources, installed dependencies and Handspike build give the same digest on another machine. If a dependency uses its own location, such as `__dirname`, the build writes that folder into the bundle. The workspace must then have the same absolute path on both machines. Leave out `--out` to print the name and the digest without writing a file. This command does not need a running Hub.
 
 2. On the Node, approve that digest and each action the recipe may be asked for:
 
@@ -79,6 +79,6 @@ To close the path for all recipes, run `systemctl disable --now handspike-privil
 
 ## When the Agent stops during a change
 
-A privileged change does not end with the Agent or its connection, because a package change can restart services. The helper keeps the result of its last change until the next one or a reboot. When the Agent is back, the Hub [asks for that result](owed.md#interrupted-work) before it does anything else on the Node, and waits while the change still runs. The helper stops a change at the same time limit as any other apply, so this wait is bounded. A program of the change that ignores the stop can go on for up to 90 seconds more, while another change may start.
+A privileged change does not end with the Agent or its connection, because a package change can restart services. The helper keeps the result of its last change until the next one or a reboot. When the Agent is back, the Hub [asks for that result](owed.md#interrupted-work) before it does anything else on the Node, and waits while the change still runs. Once the helper has answered that it has no result, it refuses that change if it would start later, so it never runs beside a new plan. The helper stops a change at the same time limit as any other apply, so this wait is bounded. A program of the change that ignores the stop can go on for up to 90 seconds more, while another change may start.
 
 Start the Agent again with the same options. An Agent without `--inventory-as` cannot ask the helper, so the apply stays owed until an Agent with that option returns.

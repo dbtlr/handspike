@@ -19,6 +19,7 @@ import {
   outcomeOf,
   reasons,
   replan,
+  settleDone,
   sumUp,
   withdraw,
 } from './owed.js';
@@ -505,10 +506,15 @@ function privilegedAsReviewed(
   if (!actions.length || ![...reviewed, ...actions].some((s) => s.privileged)) {
     return true;
   }
+  // In the reviewed order. What is done by now may be missing between them.
+  let next = 0;
+  const inOrder = (step: Step) => {
+    const found = reviewed.findIndex((r, index) => index >= next && isDeepStrictEqual(r, step));
+    next = found + 1;
+    return found !== -1;
+  };
   return (
-    revision === approved &&
-    actions.some((s) => s.privileged) &&
-    actions.every((s) => reviewed.some((r) => isDeepStrictEqual(r, s)))
+    revision === approved && actions.some((s) => s.privileged) && actions.every((s) => inOrder(s))
   );
 }
 const cannotApply = 'Check the Agent account and --allow-apply.';
@@ -553,11 +559,16 @@ export async function advanceApply(
     if (exact && (changed || command(handBack).revision !== revision)) {
       return end('stale', 'Recipe, inputs or managed state changed. Plan again.');
     }
+    // The revision covers the account and the platform, and a privileged change is bound to both.
+    const unlike =
+      steps.some((s) => s.privileged) && command(handBack).revision !== revision
+        ? 'stale'
+        : 'refused';
     if (changed) {
-      return end('refused', 'Restore the verified account and platform first.');
+      return end(unlike, 'Restore the verified account and platform first.');
     }
     if (!context.links().canApply(node, target.authority)) {
-      return end('refused', cannotApply);
+      return end(unlike, cannotApply);
     }
     return {
       build: (reviewed?: Step[]) => command(handBack, reviewed),
@@ -616,6 +627,7 @@ export async function advanceApply(
         continue;
       }
       if (!privilegedAsReviewed(approved, steps, revision)) {
+        change(context, place, (row) => settleDone(row, planned));
         return end(approved.steps.length ? 'stale' : 'refused', reasons.privileged, true);
       }
     }

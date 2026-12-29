@@ -108,7 +108,11 @@ export function inventoryRunner(
     }
     const answer = await askHelper(paths.socket, { id: task.id, text: JSON.stringify(task) }, stop);
     if (answer === 'before') {
-      return blocked('Cannot reach the root helper of this Node.');
+      return blocked(
+        stop.aborted
+          ? 'The change did not reach the root helper in time.'
+          : 'Cannot reach the root helper of this Node.',
+      );
     }
     return answer === 'after' || 'unknown' in answer ? null : answer.result;
   }

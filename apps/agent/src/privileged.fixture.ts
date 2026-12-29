@@ -29,6 +29,20 @@ const CONFIRM = `,
   return lost.filter(s=>done.includes(s.action+' '+s.key+' ')).map(s=>({key:s.key,after:'seen',state:s.reason}))
  }`;
 
+/** Holds a coming call at one point until the test releases it. */
+function gate() {
+  const entered = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  return {
+    entered: entered.promise,
+    release: () => released.resolve(),
+    wait: async () => {
+      entered.resolve();
+      await released.promise;
+    },
+  };
+}
+
 /**
  * `write` needs root and `note` does not. The label of the group chooses the steps. With `confirms`
  * the recipe requires exact review, and its log tells which steps are done.
@@ -52,9 +66,10 @@ export const changes=defineChanges({
  input:z.strictObject({label:z.string()}), state:z.string(),
  async plan({groups,managed}){
   const label=groups.common?.label??'none'
+  const ordered=steps=>existsSync(${JSON.stringify(join(w.dir, 'turned'))})?steps.reverse():steps
   const done=k=>existsSync(${JSON.stringify(join(w.dir, 'done-'))}+k)
   const step=(key,action,extra={})=>done(key)?{key,before:null,action:null,reason:label}:({key,before:managed[key]??null,action:managed[key]===label?null:action,reason:label,...(managed[key]===label?{}:extra)})
-  return [step('a','write',{privileged:true}),...(label.startsWith('mixed')||existsSync(${JSON.stringify(join(w.dir, 'joined'))})?[step('b','note')]:label.startsWith('both')?[step('b','write',{privileged:true})]:[])]
+  return ordered([step('a','write',{privileged:true}),...(label.startsWith('mixed')||existsSync(${JSON.stringify(join(w.dir, 'joined'))})?[step('b','note')]:label.startsWith('both')?[step('b','write',{privileged:true})]:[])])
  },
  async apply(step){
   appendFileSync(${JSON.stringify(log)},step.action+' '+step.key+' '+text+'\\n')
@@ -76,6 +91,8 @@ export const changes=defineChanges({
         : w.host.spawn(name, args, options);
     },
   };
+  let start: ReturnType<typeof gate> | undefined;
+  const requests: Promise<unknown>[] = [];
   let ending = new AbortController();
   const server = createServer({ allowHalfOpen: true }, (peer) => {
     const chunks: Buffer[] = [];
@@ -84,7 +101,10 @@ export const changes=defineChanges({
     peer.on('error', () => {});
     peer.on('end', () => {
       const raw = Buffer.concat(chunks).toString('utf8');
-      void (async () => {
+      const held = start;
+      start = undefined;
+      const work = (async () => {
+        await held?.wait();
         const answer = await answerPrivileged(
           host,
           { account: w.account, paths },
@@ -93,6 +113,7 @@ export const changes=defineChanges({
         ).catch(() => '');
         peer.end(answer);
       })();
+      requests.push(work);
     });
   });
   const listening = Promise.withResolvers<unknown>();
@@ -132,12 +153,35 @@ export const changes=defineChanges({
     /** The planner sees that nothing is left to do for this item. */
     finish: (key: string) => writeFileSync(join(w.dir, `done-${key}`), ''),
     go: () => writeFileSync(go, ''),
+    /** No request is left in the helper. */
+    helperIdle: async () => Promise.all(requests),
     /** The steps no longer show the label. */
     hideLabel: () =>
       writeFileSync(
         w.source,
         readFileSync(w.source, 'utf8').replace('reason:label,', "reason:'fixed',"),
       ),
+    /** The process of the helper has the next request, but has not come to run yet. */
+    holdHelper: () => (start = gate()),
+    /** The next account lookup hangs, after `skip` others. An apply asks once in the Agent first. */
+    holdLookup: (skip = 0) => {
+      const held = gate();
+      const { spawn } = host;
+      let seen = 0;
+      host.spawn = (name, args, options) => {
+        const child = spawn(name, args, options);
+        if (name !== '/usr/bin/id' || seen++ !== skip) {
+          return child;
+        }
+        host.spawn = spawn;
+        const late = async () => {
+          await held.wait();
+          return child.exited;
+        };
+        return { ...child, exited: late() };
+      };
+      return held;
+    },
     label: (label: string) => {
       w.config.recipes.sample.groups.common.input.label = label;
       w.save();
@@ -147,6 +191,8 @@ export const changes=defineChanges({
     paths,
     privilegedHost: host,
     saved: () => existsSync(last),
+    /** The planner lists the same steps in the opposite order. */
+    turn: () => writeFileSync(join(w.dir, 'turned'), ''),
   };
 }
 
