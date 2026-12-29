@@ -78,7 +78,7 @@ Four things withdraw an entry that has not ended: an operator cancels it, a newe
 
 - If no action was sent, it ends at once. A cancelled or replaced request, or one behind such a handback, ends as `cancelled`, a schedule’s older time as `missed`, and a schedule that changed as `skipped`.
 - If every action sent has a result, it ends at once as `cancelled` and keeps those results.
-- If an action has no result yet, the entry stays `owed`, with a reason that says it was withdrawn. The Hub collects that result from the Node and the entry ends as `cancelled`. If the result is lost, the step and the entry end as `uncertain`. The Hub does not plan again.
+- If an action has no result yet, the entry stays `owed`, with a reason that says it was withdrawn. The Hub collects that result from the Node and the entry ends as `cancelled`. If a transaction [gave a reason](changes.md#recipe-interface), it follows the one of the withdrawal. If the result is lost, the step and the entry end as `uncertain`. The Hub does not plan again.
 
 An apply that was already sent finishes all its steps, because they are sent together. A plan or an inspection in progress is dropped.
 
