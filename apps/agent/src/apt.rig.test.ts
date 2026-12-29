@@ -133,7 +133,7 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   const native = async () => {
     const [log, state] = (
       await must(
-        `grep -hE ' (install|upgrade|remove) ' /var/log/dpkg.log | cut -d' ' -f3- | sort; echo ==; dpkg-query -W ${fields('<Package>:<Architecture> <db:Status-Abbrev>')} | grep -vE ' (ii|rc) *$' || true; : > /var/log/dpkg.log`,
+        `grep -hE ' (install|upgrade|remove) ' /var/log/dpkg.log | cut -d' ' -f3- | sort; echo ==; dpkg-query -W ${fields('<Package>:<Architecture> <db:Status-Abbrev>')} | grep -vE ' ([hi]i|rc) *$' || true; : > /var/log/dpkg.log`,
       )
     ).split('==');
     return {
@@ -350,6 +350,73 @@ rm -f /run/race /srv/out/race; : > /srv/out/config`);
 
   expect(seen).toEqual(wanted);
 
+  // dpkg removes a package by itself once other packages have all its paths, and tells apt nothing.
+  // `path package version file...` adds files to a package. Each package also has its own folder.
+  await must(String.raw`cat > /usr/local/sbin/path <<'X'
+#!/bin/bash
+set -e; t=/srv/files/$1-$2; shift 2; for f in "$@"; do mkdir -p $t/$(dirname $f); echo x > $t/$f; done
+X
+chmod 755 /usr/local/sbin/path; mkdir -p /srv/files/common-1.0/usr/share/common /srv/files/shares-1.0/usr/share/common /srv/files/folder-1.0/usr/share/folder-own
+deb common 1.0 arm64; for p in plain held twice shares grown kept folder; do path $p 1.0 usr/share/$p-data/a; deb $p 1.0 arm64; done
+deb grows 1.0 arm64; index; apt-get install -y -q common plain held twice shares grown kept folder grows >/dev/null; apt-mark hold held >/dev/null
+path t-plain 1.0 usr/share/plain-data/a usr/share/plain-arm64/version; deb t-plain 1.0 arm64 'Replaces: plain\n'
+path t-held 1.0 usr/share/held-data/a usr/share/held-arm64/version; deb t-held 1.0 arm64 'Replaces: held\n'
+path t-managed 1.0 usr/share/ok-tool-arm64/version; deb t-managed 1.0 arm64 'Replaces: ok-tool\n'
+path t-one 1.0 usr/share/twice-data/a; deb t-one 1.0 arm64 'Replaces: twice\nDepends: t-two\n'
+path t-two 1.0 usr/share/twice-arm64/version; deb t-two 1.0 arm64 'Replaces: twice\n'
+path t-shares 1.0 usr/share/shares-data/a usr/share/shares-arm64/version; deb t-shares 1.0 arm64 'Replaces: shares\n'
+path grows 2.0 usr/share/grown-data/a usr/share/grown-arm64/version; deb grows 2.0 arm64 'Replaces: grown\n'
+path t-kept 1.0 usr/share/kept-data/a; deb t-kept 1.0 arm64 'Replaces: kept\n'
+path t-folder 1.0 usr/share/folder-data/a usr/share/folder-arm64/version; deb t-folder 1.0 arm64 'Replaces: folder\n'; index`);
+  const removals: Record<string, string> = {
+    grows: 'grown',
+    't-held': 'held',
+    't-managed': 'ok-tool',
+    't-one': 'twice',
+    't-plain': 'plain',
+    't-shares': 'shares',
+  };
+  for (const [taker, old] of Object.entries(removals)) {
+    select(taker);
+    // eslint-disable-next-line no-await-in-loop
+    const known = await database();
+    // eslint-disable-next-line no-await-in-loop
+    const attempt = await apply();
+    expect(attempt, taker).toMatchObject({
+      outcome: 'refused',
+      reason: expect.stringContaining(`dpkg could remove ${old}:arm64 by itself`),
+    });
+    expect(attempt.needsReview, taker).toBeUndefined();
+    // eslint-disable-next-line no-await-in-loop
+    expect(await database(), taker).toBe(known);
+  }
+  select('t-kept', 't-folder');
+  expect(await apply()).toMatchObject({
+    outcome: 'verified',
+    steps: [{ key: 't-folder:arm64' }, { key: 't-kept:arm64' }],
+  });
+  expect(
+    await must(`dpkg-query -W ${fields('<Package> <db:Status-Status>')} kept folder held | sort`),
+  ).toBe('folder installed\nheld installed\nkept installed');
+  note('a package that dpkg could remove stops the change, and one with a path left stays');
+
+  // The trigger of another package fails, and a hook that the Node sets for apt-get alone still runs.
+  await must(String.raw`mkdir -p /srv/files/trig-1.0/DEBIAN
+echo 'interest-noawait /usr/share/lab-trig' > /srv/files/trig-1.0/DEBIAN/triggers
+printf '#!/bin/sh\n[ "$1" != triggered ]\n' > /srv/post/trig; deb trig 1.0 arm64
+path fires 1.0 usr/share/lab-trig/f; deb fires 1.0 arm64; index; apt-get install -y -q trig >/dev/null
+echo 'Binary::apt-get::DPkg::Pre-Install-Pkgs:: "echo scoped >> /srv/out/scoped; cat >/dev/null";' > /etc/apt/apt.conf.d/96lab
+: > /srv/out/scoped`);
+  select('fires');
+  expect(await apply()).toMatchObject({
+    outcome: 'partial',
+    reason: expect.stringContaining('trig:arm64 (half-configured)'),
+    steps: [{ key: 'fires:arm64', outcome: 'verified' }],
+  });
+  expect(await must('cat /srv/out/scoped; rm /etc/apt/apt.conf.d/96lab')).toBe('scoped');
+  await must('dpkg --purge --force-all trig >/dev/null');
+  note('a broken trigger of another package makes the attempt partial');
+
   // A lock that another tool keeps for longer than the recipe waits.
   await must(`rm -f /srv/repo/pool/{app,dep}_* /run/busy; deb app 1.0 arm64; index
 systemd-run -q --collect --unit=busy python3 -c "import fcntl,time; f=open('/var/lib/dpkg/lock-frontend','w'); fcntl.lockf(f,fcntl.LOCK_EX); open('/run/busy','w'); time.sleep(300)"`);
@@ -357,14 +424,18 @@ systemd-run -q --collect --unit=busy python3 -c "import fcntl,time; f=open('/var
     .poll(async () => must('ls /run/busy || true'), { timeout: 10_000 })
     .toBe('/run/busy');
   select('app');
+  const asked = performance.now();
   const busy = await apply();
+  const waited = (performance.now() - asked) / 1000;
+  expect(waited).toBeGreaterThan(55);
+  expect(waited).toBeLessThan(80);
   expect(busy).toMatchObject({
     outcome: 'refused',
     reason: expect.stringContaining('Another package tool'),
   });
   expect(busy.needsReview).toBeUndefined();
   await must('systemctl stop busy');
-  note(`refused: a busy lock · ${busy.reason}`);
+  note(`refused: a busy lock after ${Math.round(waited)} s · ${busy.reason}`);
 
   // One script fails in the middle, and an edited configuration file stays.
   await must(String.raw`mkdir -p /srv/files/mid-a-{1,2}.0/{etc,DEBIAN}

@@ -2,6 +2,7 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { cancelWork } from '@handspike/service/operator.js';
 import { expect, test } from 'vite-plus/test';
 
 import { changeSetup } from './loopback.fixture.js';
@@ -109,4 +110,33 @@ test('a refusal that arrives after a reconnect ends the attempt too, and nothing
     .poll(async () => (await w.history()).entries.at(-1), { timeout: 10_000 })
     .toMatchObject({ needsReview: true, outcome: 'stale', reason: 'It would also remove base.' });
   expect(await w.ran()).toEqual(['abc']);
+});
+
+const outside = 'Outside the review: base (half-configured).';
+test('an attempt that verified its steps is partial when something else differs afterwards', async () => {
+  const w = await transactionSetup();
+  const results = [verified('a'), verified('b'), verified('c')];
+  w.answer({ kind: 'applied', reason: outside, results });
+  expect(await w.apply((await w.preview()).planId)).toMatchObject({
+    outcome: 'partial',
+    reason: outside,
+    steps: [{ outcome: 'verified' }, { outcome: 'verified' }, { outcome: 'verified' }],
+  });
+  expect((await w.preview()).steps.every((step) => step.action === null)).toBe(true);
+});
+
+test('a cancelled attempt keeps the reason of its transaction after the one of the withdrawal', async () => {
+  const w = await transactionSetup();
+  const results = [verified('a'), verified('b'), verified('c')];
+  w.answer({ kind: 'applied', reason: outside, results });
+  writeFileSync(join(w.dir, 'hold'), '');
+  const { planId } = await w.preview();
+  const request = w.apply(planId);
+  await expect.poll(w.ran).toEqual(['abc']);
+  await cancelWork(w.state, 'sample', { id: planId! });
+  rmSync(join(w.dir, 'hold'));
+  expect(await request).toMatchObject({
+    outcome: 'cancelled',
+    reason: expect.stringMatching(/^Cancelled by an operator\. Outside the review: base/u),
+  });
 });

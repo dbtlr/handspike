@@ -311,3 +311,12 @@ test('single steps stop when the time to start another one is over', async () =>
   });
   expect(calls).toEqual([]);
 });
+test('a transaction can name what else differs afterwards, beside its results', async () => {
+  const results = [done('new'), done('old'), done('later')];
+  const reason = 'Outside the review: base (half-configured).';
+  expect(await together(async () => ({ kind: 'applied', reason, results }))).toEqual({
+    kind: 'applied',
+    reason,
+    results,
+  });
+});

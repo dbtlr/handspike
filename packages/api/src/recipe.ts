@@ -73,10 +73,11 @@ export type ChangeResult<S> =
 export type ChangeTime = { startWithin: number };
 /**
  * What one transaction came to. `stale` and `blocked` promise that it changed no item. The native
- * tool would do something else than the reviewed steps, or something prevents it.
+ * tool would do something else than the reviewed steps, or something prevents it. The reason of an
+ * applied one names what else differs afterwards on the Node.
  */
 export type TransactionResult<S> =
-  | { kind: 'applied'; results: (ChangeResult<S> & { key: string })[] }
+  | { kind: 'applied'; reason?: string; results: (ChangeResult<S> & { key: string })[] }
   | { kind: 'stale' | 'blocked'; reason: string };
 export type { Step } from './changes.js';
 
@@ -149,6 +150,7 @@ async function transact(
     }
     return {
       kind: 'applied',
+      ...(raw.reason === undefined ? {} : { reason: publicReason.parse(raw.reason) }),
       results: due.map(({ key }) => publicResult(found.get(key)!, key, schema)),
     };
   } catch {

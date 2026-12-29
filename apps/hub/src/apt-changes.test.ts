@@ -9,6 +9,10 @@ import type { AptRun, RunApt } from '../../../examples/inventory/recipes/apt-tra
 const order = ['1.0', '2.0', '9.0', '1:1.0'];
 
 type World = {
+  /** The paths in an archive, by its file. Otherwise a package has a folder of its own. */
+  archives: Record<string, string[]>;
+  /** The paths of an installed package, by name. */
+  paths: Record<string, string[]>;
   /** `apt-cache policy` candidates by key; `phased` marks one that is released in phases. */
   candidates: Record<string, { version: string; phased?: boolean; statusOnly?: boolean }>;
   essential: string[];
@@ -20,8 +24,17 @@ type World = {
 const ok = 'install ok installed';
 const nothing = '0 upgraded, 0 newly installed, 0 to remove and 60 not upgraded.';
 
+const own = (name: string, arch: string) => ['/usr', '/usr/share', `/usr/share/${name}-${arch}`];
+
 function setup(world: Partial<World>) {
-  const { candidates = {}, essential = [], packages = [], simulations = {} } = world;
+  const {
+    archives = {},
+    candidates = {},
+    essential = [],
+    packages = [],
+    paths = {},
+    simulations = {},
+  } = world;
   const calls: string[][] = [];
   const broken = new Set<string>();
   const files = new Map([
@@ -41,6 +54,20 @@ function setup(world: Partial<World>) {
       const [left, right] = [order.indexOf(rest[1]!), order.indexOf(rest[3]!)];
       const holds = { eq: left === right, gt: left > right, lt: left < right }[rest[2]!];
       return holds ? '' : undefined;
+    }
+    if (program === '/bin/sh') {
+      const file = rest.at(-1)!;
+      const [name, , arch] = file.replace('/a/', '').replace('.deb', '').split('_');
+      return ['', ...(archives[file] ?? own(name!, arch!))].map((path) => `.${path}`).join('\n');
+    }
+    if (program === 'dpkg-query' && rest.some((arg) => arg.includes('db-fsys'))) {
+      return packages
+        .map(([name, arch]) =>
+          [`=${name}:${arch}`, ' /.', ...(paths[name] ?? own(name, arch)).map((p) => ` ${p}`)].join(
+            '\n',
+          ),
+        )
+        .join('\n');
     }
     if (program === 'dpkg-query') {
       return rest.some((arg) => arg.includes('Essential'))
@@ -684,14 +711,16 @@ const ran = (run: Partial<AptRun> = {}): AptRun => ({
 });
 
 /** A reviewed install of `app`, which needs the new `lib`, and an upgrade of `tool`. */
-function transactionWorld() {
+function transactionWorld({ archives, paths }: Partial<World> = {}) {
   const packages: World['packages'] = [
     ['base', 'arm64', ok, '1.0'],
     ['tool', 'arm64', ok, '1.0'],
   ];
   const world = {
+    archives: archives ?? {},
     candidates: { 'app:arm64': { version: '1.0' }, 'tool:arm64': { version: '2.0' } },
     packages,
+    paths: paths ?? {},
     simulations: {
       'install app:arm64': demo(
         'Inst lib (1.0 Lab:lab [all])\nInst app (1.0 Lab:lab [arm64])',
@@ -734,7 +763,7 @@ Conf tool (2.0 Lab:lab [arm64])`,
     dpkg('app', ok, '1.0');
     dpkg('tool', ok, '2.0');
   };
-  return { ...w, apply, dpkg, finish, withdraw };
+  return { ...w, apply, dpkg, finish, packages, withdraw };
 }
 
 test('apt gets the reviewed versions by name, and each package has its own result', async () => {
@@ -987,4 +1016,116 @@ test('apt queues for the lock of dpkg itself, so a lock that stays held is tried
   };
   expect(await w.apply()).toMatchObject({ kind: 'blocked' });
   expect(tries).toBe(1);
+});
+
+const usr = ['/usr', '/usr/share'];
+const appFile = '/a/app_1.0_arm64.deb';
+const taken = [...usr, '/usr/share/base-arm64'];
+test.each<[string, Partial<World>]>([
+  ['an archive has all its paths', { archives: { [appFile]: [...taken, '/usr/share/app'] } }],
+  [
+    'two archives have its paths together',
+    {
+      archives: {
+        '/a/lib_1.0_all.deb': [...usr, '/usr/share/lib', '/usr/share/base-more'],
+        [appFile]: [...taken, '/usr/share/app'],
+      },
+      paths: { base: [...taken, '/usr/share/base-more'] },
+    },
+  ],
+  [
+    'an upgrade takes its paths over',
+    { archives: { '/a/tool_2.0_arm64.deb': [...taken, '/usr/share/tool-arm64'] } },
+  ],
+  [
+    'its last folder also belongs to an installed package',
+    {
+      archives: { [appFile]: [...taken, '/usr/share/app'] },
+      paths: {
+        base: [...taken, '/usr/share/common'],
+        tool: [...usr, '/usr/share/tool-arm64', '/usr/share/common'],
+      },
+    },
+  ],
+  ['it had only shared folders already', { paths: { base: usr } }],
+])('a package that dpkg could remove stops the change when %s', async (_case, world) => {
+  const w = transactionWorld(world);
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(...reviewedList))).toBe(false);
+    return ran();
+  };
+  expect(await w.apply()).toEqual({
+    kind: 'blocked',
+    reason: expect.stringMatching(/dpkg could remove base:arm64/u),
+  });
+});
+
+test.each<[string, Partial<World>]>([
+  [
+    'one file is left',
+    {
+      archives: { [appFile]: [...taken, '/usr/share/app'] },
+      paths: { base: [...taken, '/usr/share/base-more'] },
+    },
+  ],
+  ['a package has no path', { paths: { base: [] } }],
+])('a transaction goes on when %s', async (_case, world) => {
+  const w = transactionWorld(world);
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(...reviewedList))).toBe(true);
+    w.finish();
+    return ran();
+  };
+  expect(await w.apply()).toMatchObject({ results: [{ outcome: 'verified' }, {}, {}] });
+});
+
+test('two architectures of one library do not count as owners of the paths of each other', async () => {
+  const both_ = [...usr, '/usr/share/twin'];
+  const w = transactionWorld({ paths: { twin: both_ } });
+  w.dpkg('twin', ok, '1.0');
+  w.packages.push(['twin', 'armhf', ok, '1.0']);
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(...reviewedList))).toBe(true);
+    w.finish();
+    return ran();
+  };
+  expect(await w.apply()).toMatchObject({ kind: 'applied' });
+});
+
+test('paths that cannot be read stop the change', async () => {
+  const w = transactionWorld();
+  w.apt.run = async (_operands, { check }) => {
+    w.broken.add('/bin/sh');
+    expect(await check(listed(...reviewedList))).toBe(false);
+    return ran();
+  };
+  expect(await w.apply()).toEqual({
+    kind: 'blocked',
+    reason: expect.stringMatching(/paths/u),
+  });
+});
+
+test.each<[string, (w: ReturnType<typeof transactionWorld>) => void, string]>([
+  [
+    'a failed trigger',
+    (w) => w.dpkg('base', 'install ok half-configured', '1.0'),
+    'base:arm64 (half-configured)',
+  ],
+  ['another version', (w) => w.dpkg('base', ok, '2.0'), 'base:arm64 (2.0)'],
+  ['a removal', (w) => w.dpkg('base'), 'base:arm64 (missing)'],
+  ['a new package', (w) => w.dpkg('other', ok, '1.0'), 'other:arm64 (1.0)'],
+])('%s outside the steps is named beside the results', async (_case, change, what) => {
+  const w = transactionWorld();
+  w.apt.run = async (_operands, { check }) => {
+    await check(listed(...reviewedList));
+    w.finish();
+    change(w);
+    return ran();
+  };
+  const verified = { outcome: 'verified' };
+  expect(await w.apply()).toMatchObject({
+    kind: 'applied',
+    reason: expect.stringContaining(what),
+    results: [verified, verified, verified],
+  });
 });

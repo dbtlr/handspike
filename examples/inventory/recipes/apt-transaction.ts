@@ -1,7 +1,7 @@
 import type { Step, TransactionResult } from '@handspike/api/recipe.js';
 import { z } from 'zod';
 
-import { isAbsent, readPackages, snapshot, some } from './apt-native.js';
+import { isAbsent, readArchive, readPackages, readPaths, snapshot, some } from './apt-native.js';
 import type { Package, Reader } from './apt-native.js';
 
 export const target = z.strictObject({ architecture: z.string(), version: z.string() });
@@ -23,8 +23,8 @@ export type RunApt = (
   how: { check: (list: string) => Promise<boolean>; startWithin: number },
 ) => Promise<AptRun>;
 
-/** One entry of the list: what is installed now, and what apt would leave. */
-type Entry = { from: string | null; key: string; to: z.infer<typeof target> | null };
+/** One entry of the list: what is installed now, what apt would leave, and its archive. */
+type Entry = { file: string; from: string | null; key: string; to: z.infer<typeof target> | null };
 
 /** Read the list that apt passes to a hook with `Version "3"`, or undefined when a line is unknown. */
 function readList(text: string, native: string) {
@@ -53,6 +53,7 @@ function readList(text: string, native: string) {
       return undefined;
     }
     changes.set(key, {
+      file: work!,
       from: from === '-' ? null : from!,
       key,
       to: removes ? null : { architecture, version: version! },
@@ -86,8 +87,8 @@ function isUnchanged(step: Step, row: Package) {
   );
 }
 
-/** Say how the packages on the Node differ from the ones that were reviewed. */
-async function drift(reader: Reader, steps: Step[]) {
+/** Say how the packages on the Node differ from the ones that were reviewed, or list them. */
+async function drift(reader: Reader, steps: Step[]): Promise<string | Package[]> {
   const listing = await readPackages(
     reader,
     steps.map((step) => step.key),
@@ -104,25 +105,79 @@ async function drift(reader: Reader, steps: Step[]) {
   const moved = steps.filter((step) => !isUnchanged(step, rows.get(step.key)!));
   return moved.length
     ? `Changed on the Node since the review: ${some(moved.map((step) => step.key))}.`
-    : undefined;
+    : packages;
 }
 
 /**
- * Say how the transaction that apt is about to start differs from the reviewed steps. The list of
- * apt shows neither holds nor packages that only wait for a trigger, so dpkg is read again.
+ * The installed packages that dpkg could remove by itself during this transaction, which it does not
+ * tell apt. It can do that once every path of a package also belongs to another one. The packages of
+ * the transaction count with the paths of their archives. Undefined when a path cannot be read.
  */
-async function difference(
+async function removable(
+  reader: Reader,
+  changes: Map<string, Entry>,
+  { native, packages }: { native: string; packages: Package[] },
+) {
+  const known = await readPaths(reader, native);
+  if (!known) {
+    return undefined;
+  }
+  const after = new Map<string, string[] | undefined>();
+  for (const { installed, key } of packages) {
+    if (installed) {
+      after.set(key, known.get(key));
+    }
+  }
+  for (const { file, key } of changes.values()) {
+    // One at a time, because a large archive takes a processor to unpack.
+    // eslint-disable-next-line no-await-in-loop
+    const paths = await readArchive(reader, file);
+    if (!paths) {
+      return undefined;
+    }
+    after.set(key, paths);
+  }
+  // The name of the only owner of a path, or null when packages with different names have it. The
+  // same package of another architecture is no other owner.
+  const owners = new Map<string, string | null>();
+  for (const [key, paths] of [...known, ...after]) {
+    const [name] = key.split(':');
+    for (const path of paths ?? []) {
+      const owner = owners.get(path);
+      owners.set(path, owner === undefined || owner === name ? name! : null);
+    }
+  }
+  const lost: string[] = [];
+  for (const [key, paths] of after) {
+    if (!paths) {
+      return undefined;
+    }
+    if (paths.length && paths.every((path) => owners.get(path) === null)) {
+      lost.push(key);
+    }
+  }
+  return lost;
+}
+
+type Refusal = { kind: 'stale' | 'blocked'; reason: string };
+const stale = (reason: string) => ({ kind: 'stale' as const, reason: reason.slice(0, 512) });
+
+/**
+ * Refuse the transaction that apt is about to start, or answer with the packages before it. The list
+ * of apt shows neither holds nor packages that only wait for a trigger, so dpkg is read again.
+ */
+async function judge(
   reader: Reader,
   list: string,
   { native, steps }: { native: string; steps: Step[] },
-) {
-  const moved = await drift(reader, steps);
-  if (moved) {
-    return moved;
+): Promise<Refusal | Package[]> {
+  const packages = await drift(reader, steps);
+  if (typeof packages === 'string') {
+    return stale(packages);
   }
   const read = readList(list, native);
   if (!read) {
-    return 'The list of apt cannot be read in full.';
+    return stale('The list of apt cannot be read in full.');
   }
   const reviewed = new Map(steps.map((step) => [step.key, step]));
   const { changes, configured } = read;
@@ -133,7 +188,18 @@ async function difference(
     ...steps.filter(({ key }) => !changes.has(key)).map(({ key }) => `leave ${key} as it is`),
     ...[...configured].filter((key) => !changes.has(key)).map((key) => `finish ${key}`),
   ];
-  return other.length ? `Apt would now ${some(other, '; ')}, unlike the review.` : undefined;
+  if (other.length) {
+    return stale(`Apt would now ${some(other, '; ')}, unlike the review.`);
+  }
+  const lost = await removable(reader, changes, { native, packages });
+  if (!lost?.length) {
+    const reason = 'Cannot read the paths of the packages and their archives. No package changed.';
+    return lost ? packages : { kind: 'blocked', reason };
+  }
+  return {
+    kind: 'blocked',
+    reason: `dpkg could remove ${some(lost)} by itself, because other packages would have all of its files. No package changed. Leave out the package that takes them over.`,
+  };
 }
 
 const busy = /^E: (?:Could not get lock|Unable to (?:acquire|lock)) /mu;
@@ -160,7 +226,7 @@ async function explain(
   }
   // The texts of apt differ by release, so look for what changed since the review instead.
   const moved = await drift(reader, steps);
-  if (moved) {
+  if (typeof moved === 'string') {
     return { kind: 'stale', reason: moved };
   }
   const now = await replan();
@@ -181,8 +247,34 @@ async function explain(
 
 type Reported<S> = Extract<TransactionResult<S>, { kind: 'applied' }>['results'][number];
 
+const seen = (row: Package | undefined) =>
+  row && !isAbsent(row) ? `${row.status} ${row.version}` : 'missing';
+
+/** Name the packages that are not steps and differ from the listing under the lock. */
+function others(before: Package[], after: Package[], steps: Step[]) {
+  const reviewed = new Set(steps.map((step) => step.key));
+  const [was, is] = [before, after].map((rows) => new Map(rows.map((row) => [row.key, row])));
+  const differing = [...new Set([...was!.keys(), ...is!.keys()])].filter(
+    (key) => !reviewed.has(key) && seen(was!.get(key)) !== seen(is!.get(key)),
+  );
+  const names = differing.map((key) => {
+    const row = is!.get(key);
+    if (!row || isAbsent(row)) {
+      return `${key} (missing)`;
+    }
+    return `${key} (${row.installed ? row.version : row.status})`;
+  });
+  return names.length
+    ? `Changed outside the review, by this change or by another package tool: ${some(names)}.`
+    : undefined;
+}
+
 /** What dpkg shows for each reviewed package after apt ended, whatever apt reported. */
-async function report<S>(reader: Reader, steps: Step[], stateOf: (step: Step) => S | null) {
+async function report<S>(
+  reader: Reader,
+  before: Package[],
+  { stateOf, steps }: { stateOf: (step: Step) => S | null; steps: Step[] },
+): Promise<TransactionResult<S>> {
   const listing = await readPackages(
     reader,
     steps.map((step) => step.key),
@@ -191,7 +283,7 @@ async function report<S>(reader: Reader, steps: Step[], stateOf: (step: Step) =>
     throw new Error('Cannot read the dpkg package database');
   }
   const rows = new Map(listing.packages.map((row) => [row.key, row]));
-  return steps.map((step): Reported<S> => {
+  const results = steps.map((step): Reported<S> => {
     const { key } = step;
     const row = rows.get(key)!;
     const { architecture, installed, version } = row;
@@ -203,6 +295,8 @@ async function report<S>(reader: Reader, steps: Step[], stateOf: (step: Step) =>
       : `dpkg left this package ${row.status}${version ? ` at ${version}` : ''}. Check the logs of apt on the Node.`;
     return { key, outcome: 'failed', reason };
   });
+  const reason = others(before, listing.packages, steps);
+  return { kind: 'applied', results, ...(reason ? { reason } : {}) };
 }
 
 export type Patience = { everyMs: number; forMs: number };
@@ -237,14 +331,18 @@ export async function transact<S>(
   const operands = steps
     .filter(selected)
     .map((step) => `${step.key}=${target.parse(step.proposed).version}`);
-  let refused: string | undefined;
-  let allowed = false;
+  let refused: Refusal | undefined;
+  let before: Package[] | undefined;
   const attempt = async () =>
     runApt(operands, {
       check: async (list) => {
-        refused = await difference(reader, list, { native, steps });
-        allowed = refused === undefined && performance.now() < startBefore;
-        return allowed;
+        const judged = await judge(reader, list, { native, steps });
+        if (!Array.isArray(judged)) {
+          refused = judged;
+        } else if (performance.now() < startBefore) {
+          before = judged;
+        }
+        return before !== undefined;
       },
       startWithin: startBefore - performance.now(),
     });
@@ -257,11 +355,11 @@ export async function transact<S>(
     // eslint-disable-next-line no-await-in-loop
     run = await attempt();
   }
-  if (allowed) {
-    return { kind: 'applied', results: await report(reader, steps, stateOf) };
+  if (before) {
+    return report(reader, before, { stateOf, steps });
   }
-  if (refused !== undefined) {
-    return { kind: 'stale', reason: refused.slice(0, 512) };
+  if (refused) {
+    return refused;
   }
   return explain(reader, run.asked ? { ...run, late: true } : run, { replan, steps });
 }

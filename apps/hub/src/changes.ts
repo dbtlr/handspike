@@ -301,7 +301,12 @@ function saveItems(
 
 // Steps that run one after another end at the first that is not verified. A transaction gives every
 // step a result. Never accept a result for an unreviewed key.
-function commitResults({ entry, work }: Row, draft: Journal, results: StepResult[], at: string) {
+function commitResults(
+  { entry, work }: Row,
+  draft: Journal,
+  { reason, results }: { reason?: string | undefined; results: StepResult[] },
+  at: string,
+) {
   const { authority, keys } = work.sent!;
   const steps = keys.map((key) => entry.steps.find((s) => s.key === key)!);
   const stopped = results.findIndex((result) => result.outcome !== 'verified');
@@ -328,13 +333,16 @@ function commitResults({ entry, work }: Row, draft: Journal, results: StepResult
   }
   const verified = results.filter((result) => result.outcome === 'verified');
   saveItems(draft, entry.node, authority, verified);
-  finish({ entry, work }, at);
+  finish({ entry, work }, at, reason);
 }
-function finish(row: Row, at: string) {
+function finish(row: Row, at: string, reason?: string) {
   const { withdrawn } = row.work;
   row.work.sent = null;
-  const outcome = withdrawn ? 'cancelled' : outcomeOf(row.entry.steps);
-  close(row, at, outcome, withdrawn ?? undefined);
+  const summed = outcomeOf(row.entry.steps);
+  // Every step is as reviewed, but something else on the Node is not as it was.
+  const outcome = reason && summed === 'verified' ? 'partial' : summed;
+  const both = [withdrawn, reason].filter(Boolean).join(' ');
+  close(row, at, withdrawn ? 'cancelled' : outcome, both || undefined);
 }
 
 const nodeChanged = 'Observed state changed. Plan again.';
@@ -377,11 +385,10 @@ function settle(context: HubContext, place: Place, answer: Answer): 'settled' | 
     if (typeof answer !== 'object' || !('kind' in answer) || answer.kind !== 'applied') {
       throw new Error('Expected results');
     }
-    const { results } = answer;
     // Check the results on a copy, so that a failed save is never taken for a bad answer.
     const journal = structuredClone(context.journals.read(place.recipe));
-    commitResults(findRow(journal, place.key)!, journal, results, at);
-    change(context, place, (row, draft) => commitResults(row, draft, results, at));
+    commitResults(findRow(journal, place.key)!, journal, answer, at);
+    change(context, place, (row, draft) => commitResults(row, draft, answer, at));
   } catch (error) {
     if (!(error instanceof Error) || !/^(?:Expected|Missing|Unexpected)/u.test(error.message)) {
       throw error;

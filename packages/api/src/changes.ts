@@ -64,7 +64,12 @@ export const changeReply = z.discriminatedUnion('kind', [
   }),
   invalidWorkspace,
   z.strictObject({ kind: z.literal('stale'), reason: publicReason.optional() }),
-  z.strictObject({ kind: z.literal('applied'), results: z.array(result) }),
+  z.strictObject({
+    kind: z.literal('applied'),
+    /** What differs afterwards on the Node and is not one of the steps. */
+    reason: publicReason.optional(),
+    results: z.array(result),
+  }),
 ]);
 export type ChangeReply = z.infer<typeof changeReply>;
 
