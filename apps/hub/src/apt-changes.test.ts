@@ -87,7 +87,10 @@ function setup(world: Partial<World>) {
       throw new Error('apt must not run');
     },
   };
-  const change = aptChanges(reader, async (...args) => apt.run(...args));
+  const change = aptChanges(reader, async (...args) => apt.run(...args), {
+    everyMs: 5,
+    forMs: 50,
+  });
   const plan = async (
     packagesByGroup: Record<string, string[]>,
     managed = {},
@@ -953,4 +956,22 @@ test('no transaction is allowed once the time to start it is over', async () => 
     kind: 'blocked',
     reason: expect.stringContaining('time'),
   });
+});
+
+test('a lock that is free again within the wait does not stop the change', async () => {
+  const w = transactionWorld();
+  let tries = 0;
+  w.apt.run = async (_operands, { check }) => {
+    tries += 1;
+    if (tries < 3) {
+      const messages =
+        'E: Could not get lock /var/cache/apt/archives/lock. It is held by process 7';
+      return ran({ asked: false, messages });
+    }
+    await check(listed(...reviewedList));
+    w.finish();
+    return ran();
+  };
+  expect(await w.apply()).toMatchObject({ results: [{ outcome: 'verified' }, {}, {}] });
+  expect(tries).toBe(3);
 });

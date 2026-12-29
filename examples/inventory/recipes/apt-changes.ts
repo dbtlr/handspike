@@ -15,7 +15,7 @@ import {
 } from './apt-native.js';
 import type { Package, Reader } from './apt-native.js';
 import { target, transact as carryOut } from './apt-transaction.js';
-import type { RunApt } from './apt-transaction.js';
+import type { Patience, RunApt } from './apt-transaction.js';
 
 const state = z.strictObject({
   adopted: z.boolean(),
@@ -540,7 +540,11 @@ async function planCarried(reader: Reader, context: Context) {
 }
 
 /** Preview changes, and install and upgrade packages exactly as they were reviewed. */
-export function aptChanges(reader: Reader, runApt: RunApt) {
+export function aptChanges(
+  reader: Reader,
+  runApt: RunApt,
+  patience: Patience = { everyMs: 1000, forMs: 60_000 },
+) {
   return defineChanges({
     async applyAll(steps, context, { startWithin }) {
       const { groups, managed } = context;
@@ -551,6 +555,7 @@ export function aptChanges(reader: Reader, runApt: RunApt) {
       const wanted = selections(groups, native);
       return carryOut<Managed[string]>(reader, runApt, {
         native,
+        patience,
         replan: async () => plan(reader, context),
         selected: ({ key }) => wanted.has(key),
         startWithin,

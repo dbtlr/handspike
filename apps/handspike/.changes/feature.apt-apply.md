@@ -1,0 +1,4 @@
+- Install and upgrade packages with the apt example on Debian 13 and Ubuntu 26.04, exactly as you reviewed them. The recipe compares the final list of apt with the review while apt holds its lock. Any difference changes no package and asks for a new review. History shows a result for each package. The example cannot adopt, uninstall, release or hand back packages yet.
+- Let a recipe carry out all steps of an apply as one transaction with `applyAll`. A step after a failed one keeps its own result.
+- Give an apply 30 minutes instead of 5. A privileged change that has started gets 15 more to finish.
+- Refuse a privileged change while a program of the last one still runs on the Node.

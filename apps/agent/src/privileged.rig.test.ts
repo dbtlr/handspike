@@ -283,6 +283,26 @@ printf '${text}' > /etc/systemd/system/${unit}.d/test.conf; systemctl daemon-rel
   expect((await hub.apply()).outcome).toBe('verified');
   note('a large result arrived, and a held helper ended at its limit');
 
+  /** Ask the helper from the account of the Agent, with this many seconds left to start. */
+  const direct = async (label: string, seconds: number) => {
+    const request_ = {
+      authority: { account: 'builder', os: 'linux' },
+      change: { handBack: false, managed: {}, reviewed: [{ ...step, reason: label }] },
+      code: await buildRecipe(hub, 'sample'),
+      deadline: 'DEADLINE',
+      groups: { common: { label } },
+      id: crypto.randomUUID(),
+      revision: 'r',
+    };
+    await send('cat > forged.json', JSON.stringify(request_));
+    // In one login, because a slow one would use up the time.
+    return must(`python3 - <<'PY'
+up = float(open('/proc/uptime').read().split()[0])
+text = open('/home/user/forged.json').read().replace('"DEADLINE"', str(up + ${seconds}))
+open('/srv/forged.json', 'w').write(text)
+PY
+chmod 644 /srv/forged.json; cd /; runuser -u handspike -- bash -c '${reach.replace('client', 'ask')}'`);
+  };
   // A helper that is told to stop ends every program of its change before it answers.
   const helper = (signal: string) =>
     must(`systemctl kill --kill-whom=main --signal=${signal} 'handspike-privileged@*'`);
@@ -294,22 +314,18 @@ printf '${text}' > /etc/systemd/system/${unit}.d/test.conf; systemctl daemon-rel
   await helper('SIGTERM');
   expect((await stopping).outcome).toBe('uncertain');
   expect(await programs()).toBe('0');
-  // A helper that is killed cannot, so the next change waits until systemd has ended them.
+  // A helper that is killed cannot. systemd ends them later, and until then no change starts and
+  // the Agent has no answer.
   hub.label('stubborn');
   const orphaned = hub.apply();
   await expect.poll(programs, { timeout: 20_000 }).toBe('1');
   await helper('SIGKILL');
-  expect((await orphaned).outcome).toBe('uncertain');
-  hub.label('next');
-  expect(await hub.apply()).toMatchObject({
-    outcome: 'refused',
-    reason: expect.stringContaining('last privileged change'),
-  });
+  expect(await direct('beside', 60)).toContain('last privileged change');
   expect(await programs()).toBe('1');
-  await expect
-    .poll(async () => (await hub.apply()).outcome, { interval: 1000, timeout: 30_000 })
-    .toBe('verified');
+  expect((await orphaned).outcome).toBe('uncertain');
   expect(await programs()).toBe('0');
+  expect(await direct('alone', 60)).toContain('verified');
+  expect(await log()).not.toContain('beside ');
   note('no change ran beside a program of the last one, also after its helper was killed');
 
   // systemd accepts a change but starts its helper late, while the Agent restarts and asks for it.
@@ -343,7 +359,8 @@ SH`);
   await must(`rm -r /etc/systemd/system/handspike-privileged@.service.d; systemctl daemon-reload
 mkdir -m 777 /srv/slow; mv /usr/bin/id /usr/bin/id.real; cat > /usr/bin/id <<'SH'
 #!/bin/bash
-if [ "$1" = -u ] && rmdir /srv/slow/$EUID 2>/dev/null; then
+# Only the Agent and its helper ask like this. A login of root can ask for \`id -u\` too.
+if [ "$1 $2" = "-u --" ] && rmdir /srv/slow/$EUID 2>/dev/null; then
   touch /srv/slow/entered
   while [ ! -e /srv/slow/go ]; do sleep 0.1; done
 fi
@@ -375,31 +392,14 @@ chmod 755 /usr/bin/id`);
   expect((await log()).split('\n').filter((line) => line.startsWith('lookup '))).toHaveLength(1);
   note('the next Agent waited for a change whose helper had not started it');
 
-  // The time of a change ends while its helper still looks up the account. The request comes from
-  // the account of the Agent with four seconds left, because the whole limit is half an hour.
+  // The time of a change ends while its helper still looks up the account. It gets four seconds,
+  // because the whole limit is half an hour.
   await must('rm -f /srv/slow/go /srv/slow/entered; mkdir -m 777 /srv/slow/0');
-  const short = {
-    authority: { account: 'builder', os: 'linux' },
-    change: {
-      handBack: false,
-      managed: {},
-      reviewed: [{ ...step, reason: 'over' }],
-    },
-    code: await buildRecipe(hub, 'sample'),
-    deadline: 0,
-    groups: { common: { label: 'over' } },
-    id: crypto.randomUUID(),
-    revision: 'r',
-  };
-  await send('cat > forged.json', JSON.stringify(short));
-  await must(
-    `sed "s/\\"deadline\\":0/\\"deadline\\":$(awk '{print $1 + 4}' /proc/uptime)/" /home/user/forged.json > /srv/forged.json; chmod 644 /srv/forged.json`,
-  );
-  const over = as('handspike', reach.replace('client', 'ask'));
+  const over = direct('over', 4);
   await expect.poll(async () => must('ls /srv/slow'), { timeout: 20_000 }).toBe('entered');
   await Bun.sleep(4500);
   await must('touch /srv/slow/go');
-  expect((await over).text).toContain('too late');
+  expect(await over).toContain('too late');
   expect(await log()).not.toContain('over ');
   note('a change whose time was over did not start');
 

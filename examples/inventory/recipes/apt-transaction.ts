@@ -205,12 +205,15 @@ async function report<S>(reader: Reader, steps: Step[], stateOf: (step: Step) =>
   });
 }
 
+export type Patience = { everyMs: number; forMs: number };
+
 /** Carry out the reviewed steps as one apt transaction, or change nothing. */
 export async function transact<S>(
   reader: Reader,
   runApt: RunApt,
   {
     native,
+    patience,
     replan,
     selected,
     startWithin,
@@ -218,6 +221,8 @@ export async function transact<S>(
     steps,
   }: {
     native: string;
+    /** How long to wait for a lock that another package tool holds. */
+    patience: Patience;
     /** The planner again, for a change that apt itself met first. */
     replan: () => Promise<Step[] | { blocked: string }>;
     /** The steps that a group asks for. Apt chooses the others. */
@@ -234,14 +239,24 @@ export async function transact<S>(
     .map((step) => `${step.key}=${target.parse(step.proposed).version}`);
   let refused: string | undefined;
   let allowed = false;
-  const run = await runApt(operands, {
-    check: async (list) => {
-      refused = await difference(reader, list, { native, steps });
-      allowed = refused === undefined && performance.now() < startBefore;
-      return allowed;
-    },
-    startWithin,
-  });
+  const attempt = async () =>
+    runApt(operands, {
+      check: async (list) => {
+        refused = await difference(reader, list, { native, steps });
+        allowed = refused === undefined && performance.now() < startBefore;
+        return allowed;
+      },
+      startWithin: startBefore - performance.now(),
+    });
+  let run = await attempt();
+  // Apt has its own wait for the lock of dpkg only, not for the one of its downloads.
+  const giveUp = performance.now() + patience.forMs;
+  while (!run.asked && !run.late && busy.test(run.messages) && performance.now() < giveUp) {
+    // eslint-disable-next-line no-await-in-loop
+    await Bun.sleep(patience.everyMs);
+    // eslint-disable-next-line no-await-in-loop
+    run = await attempt();
+  }
   if (allowed) {
     return { kind: 'applied', results: await report(reader, steps, stateOf) };
   }
