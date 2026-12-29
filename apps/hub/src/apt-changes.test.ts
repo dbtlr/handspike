@@ -11,12 +11,13 @@ type World = {
   /** `apt-cache policy` candidates by key; `phased` marks one that is released in phases. */
   candidates: Record<string, { version: string; phased?: boolean; statusOnly?: boolean }>;
   essential: string[];
-  /** dpkg-query lines without the final version: name, architecture, status, version. */
+  /** The fields of each dpkg-query line: name, architecture, status and, when known, version. */
   packages: [string, string, string, string?][];
   /** Simulation bodies by their operands, or `upgrade`. */
   simulations: Record<string, string>;
 };
 const ok = 'install ok installed';
+const nothing = '0 upgraded, 0 newly installed, 0 to remove and 60 not upgraded.';
 
 function setup(world: Partial<World>) {
   const { candidates = {}, essential = [], packages = [], simulations = {} } = world;
@@ -70,7 +71,9 @@ function setup(world: Partial<World>) {
         })
         .join('\n');
     }
-    return simulations[rest.slice(rest.indexOf('--simulate') + 1).join(' ')];
+    return { install: nothing, ...simulations }[
+      rest.slice(rest.indexOf('--simulate') + 1).join(' ')
+    ];
   };
   const reader: Reader = {
     modified: async (file) => files.get(file),
@@ -166,7 +169,7 @@ Conf tool+ (1.0 Lab:lab [arm64])`,
   }
 });
 
-test('a converged list has no action, needs no simulation and is not blocked', async () => {
+test('a converged list has no action, asks apt for nothing and is not blocked', async () => {
   const { calls, plan } = setup({
     candidates: {
       'app:arm64': { version: '1.0' },
@@ -187,11 +190,14 @@ test('a converged list has no action, needs no simulation and is not blocked', a
       { action: null, reason: 'Selected by base.' },
       {
         action: null,
-        reason: 'Selected by base. Version changed locally from 1.0. No index offers this package.',
+        reason:
+          'Selected by base. Version changed locally from 1.0. Apt has no candidate from an index.',
       },
     ],
   });
-  expect(calls.some((args) => args.includes('--simulate'))).toBe(false);
+  expect(calls.filter((args) => args.includes('--simulate')).map((args) => args.at(-1))).toEqual([
+    'install',
+  ]);
 });
 
 test('a dropped selection is uninstalled, and a replacement that apt would install is shown', async () => {
@@ -307,7 +313,14 @@ test.each([
     const reply = await plan({ base: ['app', 'held', 'other'] });
     expect(reply).toMatchObject({ kind: 'blocked', reason });
     expect(step(reply, key)).toMatchObject({ action });
-    expect(step(reply, 'app:arm64')).toMatchObject({ action: 'install' });
+    // An action that always stops the plan never brings a package under management.
+    if (action !== 'upgrade') {
+      expect(step(reply, key)?.reason).not.toContain('under management');
+    }
+    expect(step(reply, 'app:arm64')).toMatchObject({
+      action: 'install',
+      reason: 'Selected by base. This brings it under management.',
+    });
   },
 );
 
@@ -439,7 +452,7 @@ test('missing evidence gives a reason and never steps, while a handback still wo
     [unfinished, 'half:arm64 (unpacked), bad:arm64 (reinstreq)'],
     [failing('indextargets'), 'package indexes are missing or unreadable'],
     [failing('apt-cache'), 'candidate versions'],
-    [failing('--simulate'), 'Apt cannot satisfy the dependencies of app:arm64, old:arm64'],
+    [failing('--simulate'), 'Apt cannot simulate any change'],
     [failing(essentialQuery), 'essential'],
   ];
   for (const [w, reason] of cases) {
@@ -468,7 +481,7 @@ test('a name that no index offers is reported and never handed to apt, which wou
   expect(await plan({ base: ['lib.1', 'virtual', 'libx1:armhf'] })).toStrictEqual({
     kind: 'blocked',
     reason:
-      'No index offers lib.1:arm64, libx1:armhf, virtual:arm64. Check the names and the sources.',
+      'Apt has no candidate from an index for lib.1:arm64, libx1:armhf, virtual:arm64. Check the names, the sources and the pins.',
   });
   expect(calls.some((args) => args.includes('--simulate'))).toBe(false);
 });
@@ -546,4 +559,26 @@ test('a foreign architecture has its own step, and no preview can be applied', a
       { handBack: false, managed: {}, reviewed },
     ),
   ).toMatchObject({ kind: 'blocked' });
+});
+
+test('installed packages with broken dependencies block even a converged list, and nothing requested is blamed', async () => {
+  const world: Partial<World> = {
+    candidates: { 'app:arm64': { version: '1.0' }, 'new:arm64': { version: '1.0' } },
+    packages: [['app', 'arm64', ok, '1.0']],
+  };
+  const broken = setup(world);
+  broken.broken.add('--simulate');
+  const healthy = setup(world);
+  const blocked = {
+    kind: 'blocked',
+    reason:
+      'Apt cannot simulate any change. Installed packages may have unmet dependencies. Run "apt-get --simulate install" on the Node to see why.',
+  };
+  expect(await broken.plan({ base: ['app'] }, { 'app:arm64': record })).toStrictEqual(blocked);
+  expect(await broken.plan({ base: ['new'] })).toStrictEqual(blocked);
+  expect(await healthy.plan({ base: ['app', 'new'] })).toStrictEqual({
+    kind: 'blocked',
+    reason:
+      'Apt cannot satisfy the dependencies of new:arm64. Simulate the change on the Node to see why.',
+  });
 });

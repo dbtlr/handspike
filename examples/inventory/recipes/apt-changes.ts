@@ -171,7 +171,7 @@ async function decide(
       return { blocked: `Cannot compare the versions of ${key}.` };
     }
     if (!candidate?.indexed) {
-      notes.set(key, 'No index offers this package.');
+      notes.set(key, 'Apt has no candidate from an index.');
     } else if (relation === 'older') {
       notes.set(key, `Apt prefers the older ${candidate.version}. It stays.`);
     } else if (relation === 'newer' && row.held) {
@@ -184,7 +184,9 @@ async function decide(
     }
   }
   if (unavailable.length) {
-    return { blocked: `No index offers ${some(unavailable)}. Check the names and the sources.` };
+    return {
+      blocked: `Apt has no candidate from an index for ${some(unavailable)}. Check the names, the sources and the pins.`,
+    };
   }
   const waiting = phased.length ? await deferred(reader, native) : new Set<string>();
   if (!waiting) {
@@ -212,6 +214,9 @@ async function decide(
 
 /** Say which selections apt cannot satisfy. Its own explanation can name private sources. */
 async function explainFailure(reader: Reader, request: string[]) {
+  if ((await simulate(reader, 'install')) === undefined) {
+    return 'Apt cannot simulate any change. Installed packages may have unmet dependencies. Run "apt-get --simulate install" on the Node to see why.';
+  }
   const failing: string[] = [];
   // Each try takes up to a second, so a long list gets the general reason.
   for (const item of request.length <= 16 ? request : []) {
@@ -226,16 +231,16 @@ async function explainFailure(reader: Reader, request: string[]) {
 
 const disagrees = 'The apt simulation cannot be read in full or disagrees with the dpkg listing.';
 
-/** Simulate one transaction for the whole request and check it against the dpkg listing. */
+/**
+ * Simulate one transaction for the whole request and check it against the dpkg listing. An empty
+ * request matters too: apt refuses it when installed packages have unmet dependencies.
+ */
 async function transact(
   reader: Reader,
   native: string,
   rows: Map<string, Package>,
   request: string[],
 ): Promise<Map<string, Effect & { action: string }> | Blocked> {
-  if (!request.length) {
-    return new Map();
-  }
   const report = await simulate(reader, 'install', ...request);
   if (report === undefined) {
     return { blocked: await explainFailure(reader, request) };
@@ -330,7 +335,7 @@ function describe(
   const parts: string[] = [];
   if (sources) {
     parts.push(`Selected by ${sources.join(', ')}.`);
-    if (!prior && action !== null) {
+    if (!prior && (action === 'adopt' || action === 'install' || action === 'upgrade')) {
       parts.push('This brings it under management.');
     } else if (prior && isAbsent(row)) {
       parts.push('Missing locally after previous verification.');
