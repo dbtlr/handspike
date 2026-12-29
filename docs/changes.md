@@ -38,6 +38,7 @@ type Step = {
   action: string | null
   reason: string
   before: Json
+  proposed?: Json
 }
 type Result<S extends z.ZodType> =
   | { outcome: 'verified', after: Json, state: z.input<S> | null }
@@ -48,16 +49,18 @@ type Context<I, S extends z.ZodType> = {
   handBack: boolean
 }
 type Changes<I, S extends z.ZodType> = {
-  plan(context: Context<I, S>): Promise<Step[] | { blocked: string }>
+  plan(context: Context<I, S>): Promise<Step[] | { blocked: string, steps?: Step[] }>
   apply(step: Step, context: Context<I, S>): Promise<Result<S>>
 }
 ```
 
 Supply `input` and `state` schemas alongside the callbacks. The recipe chooses action names, order, selection explanations, public before and after values, and state. Action names and reasons must be nonempty. Step explanations are bounded by the message limit. Blocked, failed and uncertain diagnostics are limited to 512 characters. A null action explains an unchanged item and never calls apply. A verified result replaces just that key's state. Null state releases it. Failure and uncertainty retain the previous state. The helper converts returned state to JSON, omitting unset optional object properties, then validates that exact JSON against the state schema. The Hub saves the validated JSON input. A preview that would otherwise receive an ID but cannot fit in an apply request shows its steps and a reason without issuing an ID. The core has no package verbs or package types.
 
-The planner returns a short public `blocked` reason for an incomplete listing or missing manager. A recipe must honor `handBack` by offering only releases of items that would otherwise be removed. Leave selected items alone and defer installations and adoptions to a normal plan. A release must not change anything on the machine.
+A step may carry a `proposed` value, the public state that the step is meant to leave, such as a version. Set it when the outcome depends on more than the action and the item, so that the reviewer sees it and a changed outcome makes the plan stale.
 
-The task helper runs the same planner again on the Node before applying. The helper compares every step in order, including null actions, on all four fields by JSON value. Recipe authors keep timestamps and other volatile values out of these fields. A difference refuses the entire plan as stale before any action. Apply non-null steps in reviewed order. Verify each result, stop on failure or uncertainty, and leave subsequent steps unattempted. The recipe must recheck the item's precondition before a native change. Use `failed` when the intended effect verifiably did not occur and `uncertain` when the outcome cannot be established. A thrown error or invalid step result becomes uncertain. Retain earlier verified results. Keep raw errors, native output, credentials and configuration out of public results.
+The planner returns a short public `blocked` reason for an incomplete listing or missing manager. When it knows what the native tool would do but must not let it happen, it adds those `steps` to the reason. The preview then shows the steps with the reason and never gets a plan ID, whatever the Agent permits. An owed apply that meets a blocked plan ends as `refused` with the reason and records none of its steps. A recipe must honor `handBack` by offering only releases of items that would otherwise be removed. Leave selected items alone and defer installations and adoptions to a normal plan. A release must not change anything on the machine.
+
+The task helper runs the same planner again on the Node before applying. The helper compares every step in order, including null actions, on every field by JSON value. Recipe authors keep timestamps and other volatile values out of these fields. A difference refuses the entire plan as stale before any action. Apply non-null steps in reviewed order. Verify each result, stop on failure or uncertainty, and leave subsequent steps unattempted. The recipe must recheck the item's precondition before a native change. Use `failed` when the intended effect verifiably did not occur and `uncertain` when the outcome cannot be established. A thrown error or invalid step result becomes uncertain. Retain earlier verified results. Keep raw errors, native output, credentials and configuration out of public results.
 
 ## Hub record
 
@@ -106,3 +109,54 @@ Compare the union of previously managed keys and selected keys with a complete n
 Select packages by the canonical name in the definition, including the tap for third-party packages. Use the names from `brew tap` for taps. If installation succeeds but the requested name cannot be verified, report uncertainty and ask the operator to check for an alias. Explain a locally changed version without upgrading or attributing the change. Keep an item while any group selects it. Never claim unrelated local installations or remove dependencies just because they appeared in inventory.
 
 The last lost selection proposes uninstall even for an adopted item. If already absent, acknowledge that observation and retire the record without claiming an uninstall. Handback releases management without an uninstall. Verify presence or complete absence by kind and name after a change. A remaining version, refused command or unavailable verification cannot count as a verified removal. Keep failed work visible on the next plan. A refusal can hold later steps until the dependency, selection or management changes. Order taps before consumers for additions and after consumers for removals. When removing several formulae, check installed dependencies and order dependents first. Block the plan if the order cannot be established. A dependent that stays installed can still cause Homebrew to refuse removal. Do not force removal, request application data cleanup, upgrade installed items or bypass dependency checks.
+
+## Debian and Ubuntu policy in the example
+
+The `apt` recipe previews changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It cannot change a package yet. Every preview with something to do is blocked, so no preview gets a plan ID from a connected Node. An apply for a Node that was away ends as `refused` when the Node returns.
+
+A preview reads the local dpkg database and package lists as the opted-in account and asks apt to simulate one transaction for the whole declared list. It never refreshes the lists, takes no lock and writes nothing. The [age of the indexes](inventory.md#check-the-indexes) bounds what it can know.
+
+### What each step means
+
+There is one step per package that a group selects, that this recipe manages, or that apt would change. The key is the `name:architecture` of the inventory. `before` holds the architecture, status, hold and version now. `proposed` holds the architecture and version that apt would leave, or null for a removal. Steps for declared and managed packages come first.
+
+| Action | Meaning |
+| --- | --- |
+| `adopt` | A selected package is already installed. Manage it as it is. |
+| `install` | Install a missing selected package, or a new package that apt adds to the transaction. An added package stays unmanaged. |
+| `upgrade` | Move an installed package to a newer version. A selected package that is not managed yet is adopted with it. |
+| `uninstall` | Remove a managed package that no group selects any more, including an adopted one. |
+| `release` | Such a package is already absent. Retire its record. |
+| `hand-back` | Release such a package and leave it installed. Only with `--hand-back`. |
+| `remove`, `downgrade`, `reinstall` | What apt would do to another package. These always stop the plan. |
+| none | Nothing to do. The reason names a newer version that is held back. |
+
+New packages come from dependencies and, when apt is set to install them, recommendations. They also come from a removal: when a third package needs one of two alternatives, removing one can install the other.
+
+### Holds
+
+A package on hold in dpkg never moves. Its step has no action, and the reason names the version it is held from. This also covers a selected package that is held but not installed, and a managed package that lost its last selection.
+
+An upgrade that its publisher releases in phases is held the same way until apt offers it to this machine. Apt itself decides that. Naming a package to `apt-get install` overrides both kinds of hold, so the recipe leaves these packages out of its request. Another package can still need the phased version. Apt then includes it, and the preview shows the upgrade.
+
+`apt-get upgrade` also keeps back an upgrade that needs a new package, such as a kernel. A preview shows that upgrade together with the new packages, because a reviewed plan may install them.
+
+### Why a plan is stopped
+
+The preview shows the transaction and a reason when apt would:
+
+- upgrade, downgrade, reinstall or remove an installed package that no group selects
+- remove a selected package
+- change a package on hold
+- remove a package that Debian marks as essential.
+
+The preview gives a reason without a transaction when it lacks the evidence to compute one:
+
+- dpkg reports a package with unfinished work. Any apt command would finish that package too.
+- a required index is missing or cannot be read.
+- a selected package that is not installed has no candidate in the indexes. The recipe checks for the exact name, because apt would take an unknown name as a pattern or a virtual package and choose another one.
+- apt cannot satisfy the dependencies, or its report cannot be read in full or disagrees with the dpkg listing.
+
+A plan that only adopts, releases or hands back needs no transaction. Handback reads nothing but the dpkg database, so it still works when the others cannot.
+
+A simulation covers packages and versions. It does not show what package scripts and dpkg hooks do, such as a service that `needrestart` restarts. It also cannot promise that apt decides the same way later, so a simulation alone never authorizes a change.
