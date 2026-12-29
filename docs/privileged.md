@@ -6,13 +6,13 @@ This needs Linux with systemd. On any other Node a privileged step is always ref
 
 ## How a privileged change runs
 
-A recipe [marks each step that needs root](changes.md#recipe-interface). A preview shows the mark as `"privileged": true`. When a reviewed apply has a marked action, the Agent sends the whole apply to a root helper, and the other steps of that apply run as root too. An apply without a marked action runs under the recipe account, as before. Inventory, previews and [tasks](tasks.md) never use the helper.
+A recipe [marks each step that needs root](changes.md#recipe-interface). A preview shows the mark as `"privileged": true`. When a reviewed apply has a marked action, the Agent sends the whole apply to a root helper, and the other steps of that apply run as root too. So every action that such an apply can hold needs approval, marked or not. An apply without a marked action runs under the recipe account, as before. Inventory, previews and [tasks](tasks.md) never use the helper.
 
 systemd starts the helper when the Agent connects to a socket that only the Agent's own account can open. Before the helper loads any recipe code it checks that:
 
 - the request is a reviewed apply with at least one marked action
 - the SHA-256 of the code it received is in the approval list
-- that approval names every marked action in the request
+- that approval names every action in the request, marked or not
 - the socket does not belong to the recipe account
 - no other privileged change is running.
 
@@ -22,8 +22,8 @@ It then runs the recipe's planner as root and compares every step with the revie
 
 - **Approved code has full root access while it applies.** The approved actions limit what the code can be asked to do. They do not limit what the code could do. Read the recipe and its dependencies before you approve them.
 - **An approval covers one exact bundle.** The bundle is the recipe and everything it imports. A changed dependency makes another bundle, even when the recipe has the same name.
-- **An approval does not cover inputs.** The groups in `fleet.json` are not part of the bundle. An edit there needs a new plan and review, not a new approval. Keep declarations and public keys in the inputs, not in recipe code.
-- **The Agent's account is trusted to pass on the review.** A process under that account can ask approved code for approved actions without a review. It cannot run other code as root. So give the Agent an account that runs nothing else.
+- **An approval does not cover inputs.** The groups in `fleet.json` are not part of the bundle. An edit there needs a new plan and review, not a new approval. The Node does not check who chose the inputs. The Hub sends them, so approve only code that is safe as root for every input it accepts. Keep declarations and public keys in the inputs, not in recipe code.
+- **The Agent's account is trusted to pass on the review.** A process under that account can ask approved code for approved actions, with inputs of its choice, without a review. It cannot make the helper load code that is not approved. So give the Agent an account that runs nothing else.
 
 An approval replaces no other permission. The Agent still needs `--allow-apply`, and each plan still needs review.
 
@@ -58,7 +58,7 @@ If the recipe account can already become root, for example through its own sudo 
    sudo handspike-agent approve apt --bundle <sha256> --action install --action uninstall
    ```
 
-The name is a label for you, such as the recipe's name. Approving again under the same name replaces the earlier bundle and its actions, so the older code loses its approval. `handspike-agent approvals` lists what is approved. The list is in `/etc/handspike/approvals.json`. Anyone on the Node can read it and only root can change it.
+The name is a label for you, such as the recipe's name. Approving again under the same name replaces the earlier bundle and its actions, so the older code loses its approval. A bundle can be approved under one name only. `approve` refuses a digest that another name holds, and says which name. `handspike-agent approvals` lists what is approved. The list is in `/etc/handspike/approvals.json`. Anyone on the Node can read it and only root can change it.
 
 When a bundle or an action is not approved, a preview shows its steps and a reason with the digest of the code that the Node received, and gives no plan ID. Compare that digest with your own before you approve it. Never approve a digest only because a preview shows it.
 
@@ -70,8 +70,8 @@ sudo handspike-agent withdraw apt
 
 The next privileged apply of that code is refused, including one reviewed earlier and one [owed](owed.md) to a Node that was away. The attempt ends as `refused` with a reason, and nothing runs. A change that is already running finishes.
 
-To close the path for all recipes, run `systemctl disable --now handspike-privileged.socket` as root.
+To close the path for all recipes, run `systemctl disable --now handspike-privileged.socket` as root. Wait for a running change to end first. Without the socket, a restarted Agent cannot collect its result.
 
 ## When the Agent stops during a change
 
-A privileged change does not end with the Agent or its connection, because a package change can restart services. The helper keeps the result of its last change until the next one or a reboot. When the Agent is back, the Hub [asks for that result](owed.md#interrupted-work) before it does anything else on the Node, and waits while the change still runs.
+A privileged change does not end with the Agent or its connection, because a package change can restart services. The helper keeps the result of its last change until the next one or a reboot. When the Agent is back, the Hub [asks for that result](owed.md#interrupted-work) before it does anything else on the Node, and waits while the change still runs. The helper stops a change at the same time limit as any other apply, so this wait is bounded.

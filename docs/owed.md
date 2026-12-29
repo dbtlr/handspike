@@ -46,7 +46,7 @@ Work is interrupted when the connection, the Hub or the Agent stops before the H
 An action already sent keeps running on the Node if the connection drops. The Agent keeps the result of its last action in memory until a newer action replaces it. Before the Hub sends anything else to a Node that has an action without a result, it asks for that result by its command ID:
 
 1. If the Agent has the result, the Hub records it as if it had arrived on time. If the action still runs, the Agent answers when it ends.
-2. If the Agent does not know the command, for example because it restarted, and no root helper holds the result, the result is lost. The Hub plans again on the Node and looks up the item:
+2. If the Agent does not know the command, for example because it restarted, and no root helper runs it or holds its result, the result is lost. The Hub plans again on the Node and looks up the item:
    - The plan proposes an action for it, the same or another. The Hub carries it out. After an install that did finish, Homebrew’s plan proposes to adopt the package. The step then gives the reason that an earlier `install` was sent and its result was lost.
    - Nothing is left to do for it. The Hub records it as `verified` with what the planner found and the reason that it was checked after an interruption. History does not claim which action caused that state. A task item can carry the matching `state`. A step of a reviewed change has none, so its managed record stays as it was.
    - It is held or missing from the plan. Its step stays in the entry as `uncertain`. The other items continue, because the new plan is fresh evidence for them, and the entry ends as `uncertain`.
@@ -55,7 +55,9 @@ The same item never runs again after a second lost result. Its step ends as `unc
 
 After an interruption, steps that have a result stay in the entry and are not acted on again. The new plan replaces the others.
 
-An action ends with its Agent, whether the Agent is stopped or killed, so a new plan does not run beside an action whose result was lost. A [privileged change](privileged.md#when-the-agent-stops-during-a-change) is the exception. It goes on, and the restarted Agent gets its result from the root helper, or waits for it. After a kill this needs a recipe that awaits its work. Code that blocks the event loop can outlive the Agent for as long as it blocks.
+An action ends with its Agent, whether the Agent is stopped or killed, so a new plan does not run beside an action whose result was lost. After a kill this needs a recipe that awaits its work. Code that blocks the event loop can outlive the Agent for as long as it blocks.
+
+A [privileged change](privileged.md#when-the-agent-stops-during-a-change) is the exception. It goes on without the Agent, and the restarted Agent gets its result from the root helper, or waits for it.
 
 ## Withdraw owed work
 
