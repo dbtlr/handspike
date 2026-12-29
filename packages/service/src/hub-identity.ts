@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto';
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 
@@ -13,8 +13,15 @@ import { EX_UNAVAILABLE, FatalError } from '@loomcli/core';
 /** How long a trust anchor is valid. */
 export const anchorDays = 7300;
 
-/** How long a serving certificate is valid. */
+/** How long a serving certificate is valid after it is issued. */
 export const servingDays = 90;
+
+const second = 1000;
+const day = 24 * 60 * 60 * second;
+
+// How long before its issue a serving certificate is valid. An Agent whose clock is behind the
+// Hub's refuses a certificate that is not valid yet by its own clock.
+const backdated = 60 * 60 * second;
 
 /** The Hub never serves a certificate with less than this many days left. */
 export const renewalDays = 30;
@@ -85,7 +92,7 @@ function couldNotOpenStdin(stderr: string): boolean {
 }
 
 // What `openssl` printed for one step. A step that could not open its standard input is tried again,
-// which is safe because no step writes anything but its output.
+// which is safe because each step reads the key before it writes anything.
 async function outputOf(
   run: RunOpenssl,
   step: string,
@@ -189,21 +196,33 @@ function subjectAltName(names: readonly string[]): string {
     .join(',');
 }
 
+// The time `ms` as `openssl ca` takes it, YYMMDDHHMMSSZ, the one form that LibreSSL documents.
+function certificateTime(ms: number): string {
+  return `${new Date(ms).toISOString().slice(2, 19).replaceAll(/[-:T]/gu, '')}Z`;
+}
+
+// `path` as a value in a configuration file of openssl, where `$`, `#` and quotes have a meaning.
+function configValue(path: string): string {
+  return path.replaceAll(/[^\p{L}\p{N}/._-]/gu, String.raw`\$&`);
+}
+
 /**
  * Issues a serving certificate for `names`, the DNS names and IP addresses the Hub is reached at,
- * signed by `anchor` and valid for `servingDays`, with a new key. `openssl` reads the request, the
- * anchor's certificate, and the extensions from files in `workFolder`, which hold nothing private
- * and are removed before this returns. Throws `TypeError` for a name that is neither, before
+ * signed by `anchor`, with a new key. It is valid from an hour before `now` until `servingDays` after
+ * it. `openssl` works on files in a new folder in `workFolder`, which hold nothing private and are
+ * removed before this returns. Throws `TypeError` for a name that is neither, before
  * `openssl` runs, and `OpensslError` when a step fails.
  */
 export async function issueServingCertificate({
   anchor,
   names,
+  now = new Date(),
   run,
   workFolder,
 }: {
   readonly anchor: TrustAnchor;
   readonly names: readonly string[];
+  readonly now?: Date;
   readonly run: RunOpenssl;
   /** A folder only the Hub's account reads, for the public files of one issue. */
   readonly workFolder: string;
@@ -216,15 +235,40 @@ export async function issueServingCertificate({
     ['req', '-new', '-key', '/dev/stdin', '-subj', '/CN=handspike-hub'],
     key,
   );
-  const tag = randomBytes(8).toString('hex');
+  const folder = mkdtempSync(join(workFolder, 'issue-'));
   const files = {
-    anchor: join(workFolder, `${tag}.anchor.pem`),
-    extensions: join(workFolder, `${tag}.ext`),
-    request: join(workFolder, `${tag}.csr`),
+    anchor: join(folder, 'anchor.pem'),
+    config: join(folder, 'config'),
+    database: join(folder, 'database'),
+    extensions: join(folder, 'extensions'),
+    request: join(folder, 'request.pem'),
+    serial: join(folder, 'serial'),
   };
   try {
     writeFileSync(files.request, request, { flag: 'wx', mode: 0o600 });
     writeFileSync(files.anchor, anchor.certificate, { flag: 'wx', mode: 0o600 });
+    // `openssl ca` keeps a record of what it issued. Each issue starts an empty one, because the
+    // Hub needs none.
+    writeFileSync(files.database, '', { flag: 'wx', mode: 0o600 });
+    // A positive 127-bit serial number, so no two certificates of one anchor share one.
+    const serial = randomBytes(16);
+    serial[0] = (serial[0] ?? 0) & 127;
+    writeFileSync(files.serial, `${serial.toString('hex')}\n`, { flag: 'wx', mode: 0o600 });
+    writeFileSync(
+      files.config,
+      [
+        '[ca]',
+        'default_ca=hub',
+        '[hub]',
+        `database=${configValue(files.database)}`,
+        `serial=${configValue(files.serial)}`,
+        'policy=subject',
+        '[subject]',
+        'commonName=supplied',
+        '',
+      ].join('\n'),
+      { flag: 'wx', mode: 0o600 },
+    );
     writeFileSync(
       files.extensions,
       [
@@ -241,26 +285,30 @@ export async function issueServingCertificate({
       ].join('\n'),
       { flag: 'wx', mode: 0o600 },
     );
-    // A positive 127-bit serial number, so no two certificates of one anchor share one.
-    const serial = randomBytes(16);
-    serial[0] = (serial[0] ?? 0) & 127;
+    // Of the commands that sign a request, only `ca` takes a start date in every openssl.
     const cert = await certificateFrom(
       run,
       "sign the Hub's serving certificate",
       [
-        'x509',
-        '-req',
+        'ca',
+        '-batch',
+        '-notext',
+        '-config',
+        files.config,
         '-in',
         files.request,
-        '-CA',
+        '-cert',
         files.anchor,
-        '-CAkey',
+        '-keyfile',
         '/dev/stdin',
-        '-set_serial',
-        `0x${serial.toString('hex')}`,
-        '-days',
-        String(servingDays),
-        '-sha256',
+        '-outdir',
+        folder,
+        '-startdate',
+        certificateTime(now.getTime() - backdated),
+        '-enddate',
+        certificateTime(now.getTime() + servingDays * day),
+        '-md',
+        'sha256',
         '-extfile',
         files.extensions,
       ],
@@ -268,13 +316,11 @@ export async function issueServingCertificate({
     );
     return { cert, expiresAt: new Date(new X509Certificate(cert).validTo), key };
   } finally {
-    for (const file of Object.values(files)) {
-      rmSync(file, { force: true });
-    }
+    rmSync(folder, { force: true, recursive: true });
   }
 }
 
 /** Whether `serving` has less than `renewalDays` left at `now`, so the Hub must issue another. */
 export function needsRenewal(serving: Pick<ServingCertificate, 'expiresAt'>, now: Date): boolean {
-  return serving.expiresAt.getTime() - now.getTime() < renewalDays * 24 * 60 * 60 * 1000;
+  return serving.expiresAt.getTime() - now.getTime() < renewalDays * day;
 }

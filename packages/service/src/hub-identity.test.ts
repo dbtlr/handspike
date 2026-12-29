@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { runOpenssl } from '@handspike/testing/openssl.js';
@@ -91,6 +91,36 @@ test('a serving certificate is signed by the anchor for the names it is given', 
   expect(life).toBeLessThanOrEqual(servingDays * day);
 });
 
+test('a serving certificate is valid from an hour before it is issued', async () => {
+  const anchor = await makeTrustAnchor(openssl);
+  const now = new Date('2027-03-01T00:30:15.900Z');
+  const serving = await issueServingCertificate({
+    anchor,
+    names: ['127.0.0.1'],
+    now,
+    run: openssl,
+    workFolder,
+  });
+  const certificate = new X509Certificate(serving.cert);
+  expect(new Date(certificate.validFrom).toISOString()).toBe('2027-02-28T23:30:15.000Z');
+  expect(new Date(certificate.validTo).toISOString()).toBe('2027-05-30T00:30:15.000Z');
+  expect(serving.expiresAt.toISOString()).toBe('2027-05-30T00:30:15.000Z');
+});
+
+test('a serving certificate is issued in a folder whose name openssl could misread', async () => {
+  const folder = join(workFolder, `a $b #c 'd' "e" \\f é;[g]=%h`);
+  mkdirSync(folder);
+  const anchor = await makeTrustAnchor(openssl);
+  const serving = await issueServingCertificate({
+    anchor,
+    names: ['127.0.0.1'],
+    run: openssl,
+    workFolder: folder,
+  });
+  expect(new X509Certificate(serving.cert).subject).toBe('CN=handspike-hub');
+  expect(readdirSync(folder)).toEqual([]);
+});
+
 test('each serving certificate has its own key and serial number', async () => {
   const anchor = await makeTrustAnchor(openssl);
   const issue = () =>
@@ -105,21 +135,26 @@ test('each serving certificate has its own key and serial number', async () => {
 test('the anchor key reaches openssl on standard input, never in an argument or a file', async () => {
   const anchor = await makeTrustAnchor(openssl);
   const calls: (readonly string[])[] = [];
-  const filesWhileRunning = new Set<string>();
+  let filesRead = 0;
   const watching: RunOpenssl = async (args, input) => {
     calls.push(args);
-    for (const name of readdirSync(workFolder)) {
-      filesWhileRunning.add(name.replace(/^[0-9a-f]+\./u, ''));
-      expect(readFileSync(join(workFolder, name), 'utf8')).not.toContain('PRIVATE KEY');
+    const result = await openssl(args, input);
+    for (const entry of readdirSync(workFolder, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile()) {
+        filesRead += 1;
+        expect(readFileSync(join(entry.parentPath, entry.name), 'utf8')).not.toContain(
+          'PRIVATE KEY',
+        );
+      }
     }
-    return openssl(args, input);
+    return result;
   };
   await issueServingCertificate({ anchor, names: ['127.0.0.1'], run: watching, workFolder });
   expect(calls.flat().join('\n')).not.toContain('PRIVATE KEY');
   // A step that macOS keeps from its standard input runs again, so the number of calls can differ.
-  expect(new Set(calls.map(([command]) => command))).toEqual(new Set(['req', 'x509']));
+  expect(new Set(calls.map(([command]) => command))).toEqual(new Set(['req', 'ca']));
   expect(calls.every((args) => args.includes('/dev/stdin'))).toBe(true);
-  expect([...filesWhileRunning].toSorted()).toEqual(['anchor.pem', 'csr', 'ext']);
+  expect(filesRead).toBeGreaterThan(0);
 });
 
 test('issuing leaves the work folder empty, also when openssl fails', async () => {
@@ -127,7 +162,7 @@ test('issuing leaves the work folder empty, also when openssl fails', async () =
   await issueServingCertificate({ anchor, names: ['127.0.0.1'], run: openssl, workFolder });
   expect(readdirSync(workFolder)).toEqual([]);
   const failing: RunOpenssl = async (args, input) =>
-    args[0] === 'x509' ? { code: 1, stderr: 'no', stdout: '' } : openssl(args, input);
+    args[0] === 'ca' ? { code: 1, stderr: 'no', stdout: '' } : openssl(args, input);
   await expect(
     issueServingCertificate({ anchor, names: ['127.0.0.1'], run: failing, workFolder }),
   ).rejects.toThrow(OpensslError);
