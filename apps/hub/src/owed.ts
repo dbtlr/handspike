@@ -15,12 +15,16 @@ export const work = z.strictObject({
   losses: z.number().int(),
   /** The items whose result was lost once, with the action that was sent for each. */
   lost: z.record(text, text),
+  /** The revision that a lost apply was sent with, until a plan of another revision replaced it. */
+  lostRevision: text.optional(),
   /** Requests run in this order on a Node, whatever the clock said when they were made. */
   order: z.number().int(),
   /** The definition of the schedule that asked for this. It must still stand when a task starts. */
   schedule: text.nullable(),
   /** The action that was sent and has no recorded result. */
   sent: z.strictObject({ authority, id: z.uuid(), keys: z.array(text), revision: text }).nullable(),
+  /** The uncertain steps whose items the latest plan shows with nothing left to do. */
+  unneeded: z.array(text).optional(),
   /** Set when the entry only waits for the result of an action already sent. */
   withdrawn: text.nullable(),
 });
@@ -39,6 +43,7 @@ export const reasons = {
   broken: 'The workspace or its recipe is invalid. Repair it.',
   checked: 'Checked after an interruption. The result of the action itself was lost.',
   dropped: 'The connection was lost. The work continues when the Node returns.',
+  edited: 'The result was lost, and the workspace has changed since. Check the Node.',
   inFlight: 'No verified reply yet.',
   lost: 'The result was lost and could not be established. Check the Node.',
   privileged:
@@ -164,10 +169,13 @@ export function lose<O extends string>(
   { whole }: { whole: boolean },
 ) {
   const { entry, work: owed } = row;
-  const { keys } = owed.sent!;
+  const { keys, revision } = owed.sent!;
   const again = owed.losses > 0 || keys.some((key) => Object.hasOwn(owed.lost, key));
   owed.sent = null;
-  owed.losses += whole ? 1 : 0;
+  if (whole) {
+    owed.losses += 1;
+    owed.lostRevision = revision;
+  }
   for (const step of entry.steps) {
     if (keys.includes(step.key)) {
       owed.lost[step.key] = step.action ?? 'action';
@@ -179,28 +187,44 @@ export function lose<O extends string>(
   }
 }
 
+/**
+ * Whether the workspace changed after a lost apply was sent. A plan without an action for a lost
+ * step then does not show that the step is done, because it may only be no longer wanted.
+ */
+const isEdited = (owed: Work, revision: string) => owed.lostRevision !== revision;
+
+/**
+ * Whether an entry is uncertain only about what ran, because its latest plan shows that nothing is
+ * left to do. An item that the plan leaves out may still need its action.
+ */
+export const leavesNothing = ({ entry, work: owed }: { entry: Entry<string>; work: Work }) =>
+  entry.outcome === 'uncertain' &&
+  entry.steps.every(
+    (s) => s.action === null || s.outcome === 'verified' || owed.unneeded?.includes(s.key),
+  );
+
 /** The planner found that nothing is left to do for an item whose result was lost. */
 function settleStep<S extends RunStep>({ reasonForOutcome: _old, ...step }: S, item: Item) {
   const found = { after: item.before, outcome: 'verified' as const };
   return { ...step, ...found, reasonForOutcome: reasons.checked };
 }
 
-/** Whether a new plan shows that a step whose result was lost is done. */
-const isDone = (owed: Work, item: Item | undefined): item is Item =>
-  item?.action === null && !item.held && Object.hasOwn(owed.lost, item.key);
-
 /**
- * Settle the lost steps that a new plan shows as done, when nothing else of that plan may run. The
- * other steps stay as they are.
+ * Settle the lost steps of an apply that a new plan shows as done, when nothing else of that plan
+ * may run. The other steps stay as they are, and so does every step after an edit.
  */
 export function settleDone(
   { entry, work: owed }: { entry: { steps: Attempt['steps'] }; work: Work },
   plan: Item[],
+  revision: string,
 ) {
+  if (isEdited(owed, revision)) {
+    return;
+  }
   const items = new Map(plan.map((item) => [item.key, item]));
   entry.steps = entry.steps.map((step) => {
     const item = items.get(step.key);
-    if (!isDone(owed, item)) {
+    if (item?.action !== null || item.held || !Object.hasOwn(owed.lost, step.key)) {
       return step;
     }
     delete owed.lost[step.key];
@@ -210,13 +234,20 @@ export function settleDone(
 
 /**
  * Merge a new plan into the steps so far. A step with a result stays. The plan settles every item
- * whose result was lost, and replaces the rest. `settled` lists the items it found finished.
+ * whose result was lost, and replaces the rest. `settled` lists the items it found finished. An
+ * apply gives the `revision` of the plan. A task gives none, because its planner holds or leaves
+ * out an item that it no longer considers.
  */
 export function replan(
   { entry, work: owed }: { entry: Entry<string>; work: Work },
   plan: Item[],
-  { whole }: { whole: boolean },
+  { revision, whole }: { revision?: string; whole: boolean },
 ) {
+  const edited = revision !== undefined && isEdited(owed, revision);
+  if (edited) {
+    // The steps now follow this plan, so undoing the edit would not make them the ones that ran.
+    delete owed.lostRevision;
+  }
   const items = new Map(plan.map((item) => [item.key, item]));
   const settled: Item[] = [];
   const kept: RunStep[] = [];
@@ -231,12 +262,19 @@ export function replan(
       unknown(step, item ? `${reasons.lost} Now held: ${item.reason}` : reasons.lost);
       delete owed.lost[step.key];
       kept.push(step);
+    } else if (item.action === null && edited) {
+      unknown(step, reasons.edited);
+      delete owed.lost[step.key];
+      kept.push(step);
     } else if (item.action === null) {
       kept.push(settleStep(step, item));
       settled.push(item);
       delete owed.lost[step.key];
     }
   }
+  owed.unneeded = kept
+    .filter((s) => s.outcome === 'uncertain' && items.get(s.key)?.action === null)
+    .map((s) => s.key);
   const done = new Set(kept.map((s) => s.key));
   const fresh = plan.filter((item) => !done.has(item.key));
   const quiet = whole ? [] : fresh.filter((i) => i.action === null && !i.held);

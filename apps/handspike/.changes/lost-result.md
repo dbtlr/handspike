@@ -1,0 +1,2 @@
+- Fix the history of an interrupted apply after an edit to `fleet.json` or the recipe. A step whose result was lost was recorded as `verified` when the edit no longer wanted it, although it may never have run. It is now `uncertain`.
+- Refuse a plan or a task whose planner returns an item with the key `__proto__`. The Hub could not keep records under that key, so an interrupted action could run twice.

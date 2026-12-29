@@ -184,6 +184,11 @@ test('only a step with an action can carry the mark for root', () => {
   expect(stepList.safeParse([{ ...install, privileged: false }]).success).toBe(false);
 });
 
+test('a key that no record keeps fails the plan, and one that every object has does not', () => {
+  expect(stepList.safeParse([{ ...install, key: '__proto__' }]).success).toBe(false);
+  expect(stepList.safeParse([{ ...install, key: 'constructor' }]).success).toBe(true);
+});
+
 test('a recipe with confirm asks for exact review and plans with what it confirms', async () => {
   const seen: unknown[] = [];
   let answer: { after: string; key: string; state: string | null }[] = [];
