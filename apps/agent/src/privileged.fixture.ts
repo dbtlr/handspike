@@ -1,5 +1,13 @@
 // A stand-in for the root helper of a Node: the same code behind a socket, without root or systemd.
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 // eslint-disable-next-line @loomcli/host-bypass -- The stand-in owns its files as the test's account.
 import { userInfo } from 'node:os';
@@ -153,6 +161,8 @@ export const changes=defineChanges({
     /** The planner sees that nothing is left to do for this item. */
     finish: (key: string) => writeFileSync(join(w.dir, `done-${key}`), ''),
     go: () => writeFileSync(go, ''),
+    /** How many requests reached the helper. */
+    helperAsked: () => requests.length,
     /** No request is left in the helper. */
     helperIdle: async () => Promise.all(requests),
     /** The steps no longer show the label. */
@@ -161,6 +171,11 @@ export const changes=defineChanges({
         w.source,
         readFileSync(w.source, 'utf8').replace('reason:label,', "reason:'fixed',"),
       ),
+    /** The socket of the helper is gone, until the answer is called. */
+    hideSocket: () => {
+      renameSync(paths.socket, `${paths.socket}.away`);
+      return () => renameSync(`${paths.socket}.away`, paths.socket);
+    },
     /** The process of the helper has the next request, but has not come to run yet. */
     holdHelper: () => (start = gate()),
     /** The next account lookup hangs, after `skip` others. An apply asks once in the Agent first. */
@@ -188,6 +203,9 @@ export const changes=defineChanges({
     },
     library: (text: string) => writeFileSync(library, `export const text='${text}'`),
     log: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
+    /** No step of the recipe needs root. */
+    ordinary: () =>
+      writeFileSync(w.source, readFileSync(w.source, 'utf8').replaceAll('{privileged:true}', '{}')),
     paths,
     privilegedHost: host,
     saved: () => existsSync(last),

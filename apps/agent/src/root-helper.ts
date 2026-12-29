@@ -1,12 +1,26 @@
 import { lstatSync } from 'node:fs';
 import { connect } from 'node:net';
+import { uptime } from 'node:os';
 
-import { inventoryLimit, reply, unknownCommand } from '@handspike/api/inventory.js';
+import {
+  collect,
+  command,
+  inventoryLimit,
+  reply,
+  unknownCommand,
+} from '@handspike/api/inventory.js';
 import { z } from 'zod';
 
 import { accountId } from './worker.js';
 import type { WorkerHost } from './worker.js';
 
+/**
+ * What the Agent sends to the root helper. An apply must start before its deadline, in seconds since
+ * the Node started, because a correction of the clock must not move it.
+ */
+export const helperRequest = z.union([collect, command.extend({ deadline: z.number() })]);
+// eslint-disable-next-line @loomcli/host-bypass -- The host does not tell it.
+export const secondsUp = () => uptime();
 const answer = z.union([unknownCommand, reply]);
 type Asked = { answer: string } | { closed: 'before' | 'after' };
 
@@ -16,6 +30,7 @@ export async function hasOwnAccount(host: WorkerHost, account: string, sudo: boo
   // eslint-disable-next-line @loomcli/host-bypass -- The host does not name the account.
   return recipes !== undefined && recipes !== process.geteuid?.();
 }
+export const tooLate = 'The change came too late to the root helper.';
 export const sharedAccount =
   'Run the Agent under an account of its own, with --inventory-sudo, for privileged steps.';
 

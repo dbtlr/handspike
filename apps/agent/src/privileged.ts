@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { changeTimeout } from '@handspike/api/changes.js';
-import { collect, command, reply } from '@handspike/api/inventory.js';
+import { reply } from '@handspike/api/inventory.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 import { savePrivate } from '@handspike/service/private-file.js';
@@ -10,10 +10,10 @@ import { z } from 'zod';
 
 import { needsRoot, refusal } from './approvals.js';
 import type { PrivilegedPaths } from './approvals.js';
+import { helperRequest, secondsUp, tooLate } from './root-helper.js';
 import { accountId, answerTo, runWorker } from './worker.js';
 import type { WorkerHost } from './worker.js';
 
-const message = z.union([collect, command]);
 const lastResult = 'last.json';
 const unknownIds = 'unknown.json';
 
@@ -41,20 +41,30 @@ export async function answerPrivileged(
   raw: string,
   signal: AbortSignal,
 ): Promise<string> {
-  const request = message.parse(JSON.parse(raw));
-  // Answer before the Agent and the Hub stop waiting for it.
-  const stop = AbortSignal.any([signal, AbortSignal.timeout(changeTimeout - 2000)]);
+  const request = helperRequest.parse(JSON.parse(raw));
   mkdirSync(paths.held, { mode: 0o700, recursive: true });
   const takeLock = () => takeExclusiveLock(join(paths.held, 'lock'));
-  return 'collect' in request
-    ? collectLast(paths, takeLock, request.collect, stop)
-    : apply(host, { account, paths }, takeLock, request, stop);
+  // Answer before the Agent and the Hub stop waiting for it.
+  const longest = changeTimeout - 2000;
+  const within = (ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+  if ('collect' in request) {
+    return collectLast(paths, takeLock, request.collect, within(longest));
+  }
+  const { deadline, ...task } = request;
+  const left = (deadline - secondsUp()) * 1000 - 1000;
+  return left > 0
+    ? apply(host, { account, paths }, takeLock, task, within(Math.min(left, longest)))
+    : answerTo(task, { kind: 'blocked', reason: tooLate });
 }
 
-/** The latest requests that were reported as unknown. The Hub plans again after such an answer. */
-function reportedUnknown({ held }: PrivilegedPaths): string[] {
+/**
+ * Every request that was reported as unknown since the Node started. The Hub plans again after such
+ * an answer, and nothing tells how long the process that has the request may still wait.
+ */
+function reportedUnknown({ held }: PrivilegedPaths): Set<string> {
   const file = join(held, unknownIds);
-  return existsSync(file) ? z.array(z.string()).parse(JSON.parse(readFileSync(file, 'utf8'))) : [];
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '[]';
+  return new Set(z.array(z.string()).parse(JSON.parse(text)));
 }
 
 /** The answer to the last change when it is this one. */
@@ -90,7 +100,7 @@ async function collectLast(
       return text;
     }
     // The process that has this request may not have come to run yet. It must not start afterwards.
-    savePrivate(paths.held, unknownIds, JSON.stringify([...reportedUnknown(paths), id].slice(-20)));
+    savePrivate(paths.held, unknownIds, JSON.stringify([...reportedUnknown(paths).add(id)]));
     return JSON.stringify({ id, unknown: true });
   } finally {
     lock.release();
@@ -118,7 +128,7 @@ async function apply(
     return refuse('Another privileged change is running on this Node. Plan again when it ended.');
   }
   try {
-    if (reportedUnknown(paths).includes(request.id)) {
+    if (reportedUnknown(paths).has(request.id)) {
       return refuse('This change started too late. Its result was already reported as lost.');
     }
     if (await openToOthers(host, paths, account)) {

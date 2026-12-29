@@ -4,12 +4,13 @@ import { platform } from '@handspike/api/inventory.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 import { buildRecipe } from '@handspike/hub/src/fleet.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
-import { expect, test } from 'vite-plus/test';
+import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { z } from 'zod';
 
 import { withdraw } from './approvals.js';
 import { privilegedSetup } from './privileged.fixture.js';
 import { answerPrivileged } from './privileged.js';
+import { secondsUp } from './root-helper.js';
 
 type Setup = Awaited<ReturnType<typeof privilegedSetup>>;
 const reasonOf = (attempt: { reason?: string | undefined }) => attempt.reason ?? '';
@@ -162,7 +163,7 @@ test('a change that the helper reported as unknown never starts late', async () 
   expect(w.log()).toEqual(['write a one']);
 });
 
-test('a change does not start once its Agent stopped or its time is over', async () => {
+test('a change does not start once its Agent stopped', async () => {
   const w = await privilegedSetup();
   await w.connectAgent();
   await w.allow('write');
@@ -179,6 +180,119 @@ test('a change does not start once its Agent stopped or its time is over', async
   expect(w.saved()).toBe(false);
   await w.connectAgent();
   expect((await ended(w)).at(-1)).toMatchObject({ outcome: 'verified' });
+  expect(w.log()).toEqual(['write a one']);
+});
+
+test('a change does not start once its time is over, wherever it waited', async () => {
+  const w = await privilegedSetup();
+  await w.connectAgent();
+  await w.allow('write');
+  const { planId } = await w.preview();
+  const lookup = w.holdLookup();
+  // The limit of the Agent, which ends a second before the one of the Hub.
+  const limit = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const timer = vi
+    .spyOn(AbortSignal, 'timeout')
+    .mockImplementation((ms) => (ms === 299_000 ? limit.signal : timeout(ms)));
+  onTestFinished(() => timer.mockRestore());
+  const request = w.apply(planId);
+  await lookup.entered;
+  limit.abort();
+  lookup.release();
+  expect(await request).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringMatching(/too late/u),
+  });
+  expect(w.log()).toEqual([]);
+});
+
+test('no number of later losses lets a change start that was reported as unknown', async () => {
+  const w = await privilegedSetup();
+  await w.connectAgent();
+  await w.allow('write');
+  const { planId } = await w.preview();
+  const helper = w.holdHelper();
+  const request = w.apply(planId);
+  await helper.entered;
+  await w.disconnect();
+  await request;
+  await w.connectAgent();
+  await ended(w);
+  const paths = { account: w.account, paths: w.paths };
+  for (let count = 0; count < 25; count += 1) {
+    const raw = JSON.stringify({ collect: crypto.randomUUID(), privileged: true });
+    // eslint-disable-next-line no-await-in-loop
+    await answerPrivileged(w.privilegedHost, paths, raw, new AbortController().signal);
+  }
+  helper.release();
+  await w.helperIdle();
+  expect(w.log()).toEqual(['write a one']);
+});
+
+test('only the helper can say that a privileged change is unknown', async () => {
+  const w = await privilegedSetup();
+  await w.connectAgent();
+  await w.allow('write');
+  const { planId } = await w.preview();
+  const helper = w.holdHelper();
+  const request = w.apply(planId);
+  await helper.entered;
+  await w.disconnect();
+  await request;
+  const show = w.hideSocket();
+  await w.connectAgent();
+  await Bun.sleep(400);
+  expect((await w.history()).entries.at(-1)).toMatchObject({ outcome: 'owed' });
+  expect(w.log()).toEqual([]);
+  show();
+  expect(await ended(w)).toMatchObject([{ outcome: 'verified' }]);
+  helper.release();
+  await w.helperIdle();
+  expect(w.log()).toEqual(['write a one']);
+});
+
+test('an interrupted apply without a privileged step never asks the helper', async () => {
+  const w = await privilegedSetup();
+  w.ordinary();
+  w.label('wait');
+  await w.connectAgent();
+  const request = w.apply((await w.preview()).planId);
+  await expect.poll(w.log).toHaveLength(1);
+  await w.disconnect();
+  await request;
+  w.go();
+  await w.connectAgent();
+  expect(await ended(w)).toMatchObject([{ outcome: 'verified' }]);
+  expect(w.helperAsked()).toBe(0);
+});
+
+test('a step that an edit no longer wants is not recorded as done', async () => {
+  const w = await privilegedSetup();
+  await w.connectAgent();
+  await w.allow('write', 'note');
+  expect((await w.apply((await w.preview()).planId)).outcome).toBe('verified');
+  w.label('mixed');
+  const { planId } = await w.preview();
+  const helper = w.holdHelper();
+  const request = w.apply(planId);
+  await helper.entered;
+  await w.disconnect();
+  await request;
+  // Back to what the Node has, and one more step. Nothing of the reviewed plan ran.
+  w.label('alpha');
+  w.addNote();
+  await w.connectAgent();
+  expect((await ended(w)).at(-1)).toMatchObject({
+    needsReview: true,
+    outcome: 'uncertain',
+    steps: [
+      { key: 'a', outcome: 'uncertain' },
+      { key: 'b', outcome: 'uncertain' },
+    ],
+  });
+  helper.release();
+  await w.helperIdle();
   expect(w.log()).toEqual(['write a one']);
 });
 
@@ -412,16 +526,17 @@ test('the helper itself refuses what the Agent should never send', async () => {
     { action: 'write', before: null, key: 'a', privileged: true as const, reason: 'alpha' },
   ];
   const change = { handBack: false, managed: {}, reviewed: steps };
-  const request: InventoryCommand = {
+  const request: InventoryCommand & { deadline: number } = {
     authority: { account: 'recipes', os: platform.parse(w.privilegedHost.platform) },
     change,
     code,
+    deadline: secondsUp() + 60,
     groups: { common: { label: 'alpha' } },
     id: crypto.randomUUID(),
     revision: 'r',
   };
   const never = new AbortController().signal;
-  const ask = async (edit: Partial<InventoryCommand>, host = w.privilegedHost) => {
+  const ask = async (edit: Partial<typeof request>, host = w.privilegedHost) => {
     const raw = JSON.stringify({ ...request, ...edit });
     return kinds.parse(
       JSON.parse(await answerPrivileged(host, { account: 'recipes', paths: w.paths }, raw, never)),
@@ -465,6 +580,15 @@ test('the helper itself refuses what the Agent should never send', async () => {
     reason: expect.stringMatching(/Another privileged change/u),
   });
   lock.release();
+  const late = { kind: 'blocked', reason: expect.stringMatching(/too late/u) };
+  expect(await ask({ deadline: secondsUp() })).toMatchObject(late);
+  // The time ends while the helper still checks the request.
+  const lookup = w.holdLookup();
+  const slow = ask({ deadline: secondsUp() + 2.5, id: crypto.randomUUID() });
+  await lookup.entered;
+  await Bun.sleep(1600);
+  lookup.release();
+  expect(await slow).toBeNull();
   expect(w.log()).toEqual([]);
   // The same request passes once nothing is wrong with it, so the refusals above mean something.
   expect(await ask({})).toMatchObject({ kind: 'applied' });

@@ -66,7 +66,11 @@ export const command = z.strictObject({
 });
 export type InventoryCommand = z.infer<typeof command>;
 /** Ask for the result of an action that was sent before, by its command ID. */
-export const collect = z.strictObject({ collect: z.uuid() });
+export const collect = z.strictObject({
+  collect: z.uuid(),
+  /** The action needed root, so only the root helper can say what became of it. */
+  privileged: z.literal(true).optional(),
+});
 /** The Agent holds no result for that command, so the result is lost. */
 export const unknownCommand = z.strictObject({ id: z.uuid(), unknown: z.literal(true) });
 export const reply = z.strictObject({

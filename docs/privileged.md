@@ -11,6 +11,8 @@ A recipe [marks each step that needs root](changes.md#recipe-interface). A previ
 systemd starts the helper when the Agent connects to a socket that only the Agent's own account can open. Before the helper loads any recipe code it checks that:
 
 - the request is a reviewed apply with at least one marked action
+- the time that the Hub waits for the apply is not over
+- the helper has not reported this request as unknown before
 - the SHA-256 of the code it received is in the approval list
 - that approval names every action in the request, marked or not
 - the request is for the recipe account that root named in the service unit
@@ -75,10 +77,10 @@ sudo handspike-agent withdraw apt
 
 The next privileged apply of that code is refused, including one reviewed earlier and one [owed](owed.md) to a Node that was away. The attempt ends as `refused` with a reason, and nothing runs. If an earlier result of it was lost, nothing more runs, and it ends with what can still be established about that result, usually `uncertain`. A change that is already running finishes.
 
-To close the path for all recipes, run `systemctl disable --now handspike-privileged.socket` as root. Wait for a running change to end first. Without the socket, a restarted Agent cannot collect its result.
+To close the path for all recipes, run `systemctl disable --now handspike-privileged.socket` as root. Wait for a running change to end first. Without the socket, a restarted Agent cannot collect its result, and the attempt ends as `uncertain`.
 
 ## When the Agent stops during a change
 
-A privileged change does not end with the Agent or its connection, because a package change can restart services. The helper keeps the result of its last change until the next one or a reboot. When the Agent is back, the Hub [asks for that result](owed.md#interrupted-work) before it does anything else on the Node, and waits while the change still runs. Once the helper has answered that it has no result, it refuses that change if it would start later, so it never runs beside a new plan. The helper stops a change at the same time limit as any other apply, so this wait is bounded. A program of the change that ignores the stop can go on for up to 90 seconds more, while another change may start.
+A privileged change does not end with the Agent or its connection, because a package change can restart services. The helper keeps the result of its last change until the next one or a reboot. When the Agent is back, the Hub [asks for that result](owed.md#interrupted-work) before it does anything else on the Node, and waits while the change still runs. Only the helper can say that it has no result, and it then refuses that change if it would start later. So a change never runs beside a new plan. The time limit of an apply counts from the moment the Agent takes it on. The helper starts nothing after it, and stops a change that still runs, so this wait is bounded. A program of the change that ignores the stop can go on for up to 90 seconds more, while another change may start.
 
 Start the Agent again with the same options. An Agent without `--inventory-as` cannot ask the helper, so the apply stays owed until an Agent with that option returns.

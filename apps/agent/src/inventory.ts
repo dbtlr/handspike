@@ -1,3 +1,4 @@
+import { changeTimeout } from '@handspike/api/changes.js';
 import { collect, permission, command } from '@handspike/api/inventory.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 import type { Host } from '@loomcli/core';
@@ -5,7 +6,14 @@ import { z } from 'zod';
 
 import { needsRoot, privilegedPaths, refusal } from './approvals.js';
 import type { PrivilegedPaths } from './approvals.js';
-import { askHelper, hasOwnAccount, helperProblem, sharedAccount } from './root-helper.js';
+import {
+  askHelper,
+  hasOwnAccount,
+  helperProblem,
+  secondsUp,
+  sharedAccount,
+  tooLate,
+} from './root-helper.js';
 import { answerTo, limitOf, runWorker } from './worker.js';
 
 type Result = Awaited<ReturnType<typeof runWorker>>;
@@ -36,29 +44,37 @@ export function inventoryRunner(
     }
     return true;
   }
-  /** A privileged change outlives the Agent that sent it, so its result may wait in the helper. */
-  async function collectFromHelper(id: string, signal: AbortSignal) {
-    const unknown = JSON.stringify({ id, unknown: true });
-    // Whatever the options of this Agent are, the helper may still run the change.
-    if (helperProblem(paths.socket)) {
-      return unknown;
+  /**
+   * A privileged change outlives the Agent that sent it, so its result may wait in the helper,
+   * whatever the options of this Agent are. The change may still run or start, so only the helper
+   * can say that it is unknown, which allows a new plan. Ask until it answers.
+   */
+  async function collectFromHelper(id: string, connected: AbortSignal) {
+    const stop = AbortSignal.any([connected, AbortSignal.timeout(changeTimeout - 1000)]);
+    const text = JSON.stringify({ collect: id });
+    while (!stop.aborted) {
+      const answer = helperProblem(paths.socket)
+        ? 'before'
+        : // eslint-disable-next-line no-await-in-loop
+          await askHelper(paths.socket, { id, text }, stop);
+      if (typeof answer === 'object') {
+        return JSON.stringify(answer);
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await Bun.sleep(1000);
     }
-    const answer = await askHelper(
-      paths.socket,
-      { id, text: JSON.stringify({ collect: id }) },
-      signal,
-    );
-    if (answer === 'after') {
-      // The change may still run, so this must not read as a lost result, which allows a new plan.
-      throw new Error('No answer from the root helper');
-    }
-    return answer === 'before' ? unknown : JSON.stringify(answer);
+    throw new Error('No answer from the root helper');
   }
   /** An action already sent outlives its connection, so a brief loss never kills an upgrade. */
   async function run(raw: unknown, connected: AbortSignal, serving: AbortSignal = connected) {
     const task = message.parse(raw);
     if ('collect' in task) {
-      return kept?.id === task.collect ? kept.answer : collectFromHelper(task.collect, connected);
+      if (kept?.id === task.collect) {
+        return kept.answer;
+      }
+      return task.privileged
+        ? collectFromHelper(task.collect, connected)
+        : JSON.stringify({ id: task.collect, unknown: true });
     }
     const acts = Boolean(task.task?.item ?? task.change?.reviewed);
     const previous = last;
@@ -81,9 +97,10 @@ export function inventoryRunner(
     ) {
       return null;
     }
-    const stop = AbortSignal.any([signal, AbortSignal.timeout(limitOf(task) - 1000)]);
+    const limit = limitOf(task) - 1000;
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(limit)]);
     if (needsRoot(task.change?.reviewed)) {
-      return applyAsRoot(task, stop);
+      return applyAsRoot({ ...task, deadline: secondsUp() + limit / 1000 }, stop);
     }
     // The recipe helper trusts this Agent's own permission, never the Hub's claim.
     const own = task.task ? { ...task, task: { ...task.task, allowApply } } : task;
@@ -101,18 +118,17 @@ export function inventoryRunner(
     return own ? helperProblem(paths.socket) : sharedAccount;
   }
   /** The helper decides for itself. Without it nothing runs, and never under the recipe account. */
-  async function applyAsRoot(task: InventoryCommand, stop: AbortSignal): Promise<Result> {
+  async function applyAsRoot(
+    task: InventoryCommand & { deadline: number },
+    stop: AbortSignal,
+  ): Promise<Result> {
     const problem = await cannotUseHelper();
     if (problem) {
       return blocked(problem);
     }
     const answer = await askHelper(paths.socket, { id: task.id, text: JSON.stringify(task) }, stop);
     if (answer === 'before') {
-      return blocked(
-        stop.aborted
-          ? 'The change did not reach the root helper in time.'
-          : 'Cannot reach the root helper of this Node.',
-      );
+      return blocked(stop.aborted ? tooLate : 'Cannot reach the root helper of this Node.');
     }
     return answer === 'after' || 'unknown' in answer ? null : answer.result;
   }

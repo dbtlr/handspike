@@ -198,7 +198,11 @@ export function connections(
         return outlives ? 'interrupted' : 'unknown';
       }
       return socket?.data.reported
-        ? exchange(socket, JSON.stringify({ collect: id }), { id, limit, revision })
+        ? exchange(socket, JSON.stringify({ collect: id, privileged: outlives || undefined }), {
+            id,
+            limit,
+            revision,
+          })
         : 'interrupted';
     },
     /** Identifies the live connection, so a run can tell that a Node reconnected. */

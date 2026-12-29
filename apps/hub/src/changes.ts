@@ -627,8 +627,17 @@ export async function advanceApply(
         continue;
       }
       if (!privilegedAsReviewed(approved, steps, revision)) {
-        change(context, place, (row) => settleDone(row, planned));
-        return end(approved.steps.length ? 'stale' : 'refused', reasons.privileged, true);
+        const outcome = approved.steps.length ? 'stale' : 'refused';
+        // In one save, because work that is owed with a settled step could run that step again.
+        change(context, place, (row) => {
+          // After an edit, no action can also mean that the step is no longer wanted.
+          if (revision === approved.revision) {
+            settleDone(row, planned);
+          }
+          const review = { needsReview: true, reason: reasons.privileged };
+          conclude(row, iso(context), outcome, review);
+        });
+        return 'ended';
       }
     }
     const planned = steps;

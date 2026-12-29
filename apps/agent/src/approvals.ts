@@ -10,7 +10,7 @@ import { z } from 'zod';
 /** Fixed, because whoever chooses these paths decides what runs as root. */
 export const privilegedPaths = {
   approvals: '/etc/handspike/approvals.json',
-  /** The lock and the last result of the root helper. */
+  /** The lock and the last result of the root helper, and the requests it reported as unknown. */
   held: '/run/handspike',
   /** The only account that may own them: root. */
   owner: 0,
