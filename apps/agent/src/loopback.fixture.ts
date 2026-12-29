@@ -99,7 +99,7 @@ export async function setup() {
     optIn = true,
     allowApply = false,
     allowScheduled = false,
-    privileged?: { host: typeof host; paths: PrivilegedPaths },
+    privileged?: { host: typeof host; paths: PrivilegedPaths; sudo: boolean },
   ) => {
     control.abort();
     control = new AbortController();
@@ -111,7 +111,7 @@ export async function setup() {
         ? inventoryRunner(
             privileged?.host ?? host,
             account,
-            Boolean(privileged),
+            privileged?.sudo ?? false,
             allowApply,
             allowScheduled,
             privileged?.paths,

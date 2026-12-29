@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { needsRoot, privilegedPaths, refusal } from './approvals.js';
 import type { PrivilegedPaths } from './approvals.js';
-import { askHelper, helperProblem } from './root-helper.js';
+import { askHelper, hasOwnAccount, helperProblem, sharedAccount } from './root-helper.js';
 import { answerTo, limitOf, runWorker } from './worker.js';
 
 type Result = Awaited<ReturnType<typeof runWorker>>;
@@ -39,7 +39,8 @@ export function inventoryRunner(
   /** A privileged change outlives the Agent that sent it, so its result may wait in the helper. */
   async function collectFromHelper(id: string, signal: AbortSignal) {
     const unknown = JSON.stringify({ id, unknown: true });
-    if (helperProblem(paths.socket, sudo)) {
+    // Whatever the options of this Agent are, the helper may still run the change.
+    if (helperProblem(paths.socket)) {
       return unknown;
     }
     const answer = await askHelper(
@@ -89,15 +90,19 @@ export function inventoryRunner(
     const result = await runWorker(host, own, { account: sudo ? account : undefined }, stop);
     if (result && 'kind' in result && result.kind === 'planned' && needsRoot(result.steps)) {
       const { steps } = result;
-      const reason = helperProblem(paths.socket, sudo) ?? refusal(paths, task.code, steps);
+      const reason = (await cannotUseHelper()) ?? refusal(paths, task.code, steps);
       // Keep what else the recipe answered, such as the lost steps that it confirmed.
       return reason ? { ...result, kind: 'blocked', reason } : result;
     }
     return result;
   }
+  async function cannotUseHelper() {
+    const own = await hasOwnAccount(host, account, sudo);
+    return own ? helperProblem(paths.socket) : sharedAccount;
+  }
   /** The helper decides for itself. Without it nothing runs, and never under the recipe account. */
   async function applyAsRoot(task: InventoryCommand, stop: AbortSignal): Promise<Result> {
-    const problem = helperProblem(paths.socket, sudo);
+    const problem = await cannotUseHelper();
     if (problem) {
       return blocked(problem);
     }

@@ -10,7 +10,7 @@ import { z } from 'zod';
 
 import { needsRoot, refusal } from './approvals.js';
 import type { PrivilegedPaths } from './approvals.js';
-import { answerTo, runWorker } from './worker.js';
+import { accountId, answerTo, runWorker } from './worker.js';
 import type { WorkerHost } from './worker.js';
 
 const message = z.union([collect, command]);
@@ -20,13 +20,9 @@ const lastResult = 'last.json';
 async function openToOthers(host: WorkerHost, { socket }: PrivilegedPaths, account: string) {
   try {
     const info = lstatSync(socket);
-    const found = await host.spawn('/usr/bin/id', ['-u', '--', account]).exited;
-    const recipes = found.kind === 'exited' && found.code === 0 ? found.stdout.text.trim() : '';
+    const recipes = await accountId(host, account);
     return (
-      !info.isSocket() ||
-      (info.mode & 0o077) !== 0 ||
-      !/^\d+$/u.test(recipes) ||
-      Number(recipes) === info.uid
+      !info.isSocket() || (info.mode & 0o077) !== 0 || recipes === undefined || recipes === info.uid
     );
   } catch {
     return true;

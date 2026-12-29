@@ -153,6 +153,32 @@ test('a lost result is confirmed without root, and what is left still needs the 
   expect(w.log()).toEqual(['write a one', 'write b one']);
 });
 
+test('an Agent that shares its account with recipes offers no plan for a privileged step', async () => {
+  const w = await privilegedSetup();
+  await w.allow('write');
+  await w.connectAgent({ shared: true });
+  const refused = await w.preview();
+  expect(refused.planId).toBeNull();
+  expect(reasonOf(refused)).toContain('account of its own');
+});
+
+test('an Agent back without the account switch still reports a change that runs', async () => {
+  const w = await privilegedSetup();
+  w.label('wait');
+  await w.connectAgent();
+  await w.allow('write');
+  const request = w.apply((await w.preview()).planId);
+  await expect.poll(w.log).toHaveLength(1);
+  await w.disconnect();
+  await request;
+  await w.connectAgent({ sudo: false });
+  await Bun.sleep(500);
+  expect((await w.history()).entries.at(-1)).toMatchObject({ outcome: 'owed' });
+  w.go();
+  expect(await ended(w)).toMatchObject([{ outcome: 'verified', steps: [{ after: 'one' }] }]);
+  expect(w.log()).toHaveLength(1);
+});
+
 test('a Node without a private helper refuses, and never falls back to the recipe account', async () => {
   const w = await privilegedSetup();
   await w.connectAgent();

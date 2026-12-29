@@ -1,6 +1,6 @@
 import type { reply, unknownCommand } from '@handspike/api/inventory.js';
 import { Command } from '@loomcli/core';
-import { json } from '@loomcli/plugins/format/views';
+import { jsonl } from '@loomcli/plugins/format/views';
 import type { z } from 'zod';
 
 import { privilegedPaths } from '../approvals.js';
@@ -13,7 +13,8 @@ export const privilegedCommand = new Command('privileged', {
   hidden: true,
 })
   .stdin({ description: 'The request.', required: true })
-  .result<Answer>({ views: { json: json() } })
+  // Compact, because the Agent and the Hub limit the size of an answer.
+  .result<Answer>({ views: { jsonl: jsonl() } })
   .action(async ({ host, out, signal, stdin }) => {
     // eslint-disable-next-line @loomcli/host-bypass -- The host does not name the account.
     if (process.geteuid?.() !== privilegedPaths.owner) {

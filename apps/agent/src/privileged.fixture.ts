@@ -103,7 +103,16 @@ export const changes=defineChanges({
     ...w,
     allow: async (...actions: string[]) =>
       approve(paths, 'sample', { actions, bundle: await digestNow() }),
-    connectAgent: async () => w.connect(true, true, false, { host, paths }),
+    connectAgent: async ({ shared = false, sudo = true } = {}) => {
+      const own: typeof host = {
+        ...host,
+        spawn: (name, args, options) =>
+          name === '/usr/bin/id'
+            ? w.host.spawn('/bin/echo', [String(paths.owner)], options)
+            : host.spawn(name, args, options),
+      };
+      return w.connect(true, true, false, { host: shared ? own : host, paths, sudo });
+    },
     /** The helper stops in the middle of a change and leaves no result, as in a power failure. */
     crash: async () => {
       ending.abort();

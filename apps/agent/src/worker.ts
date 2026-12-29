@@ -50,6 +50,16 @@ function expected({ change, task }: InventoryCommand) {
 }
 
 export type WorkerHost = Pick<Host, 'program' | 'spawn'>;
+/** The user ID of an account on this Node. */
+export async function accountId(host: WorkerHost, account: string) {
+  try {
+    const found = await host.spawn('/usr/bin/id', ['-u', '--', account]).exited;
+    const text = found.kind === 'exited' && found.code === 0 ? found.stdout.text.trim() : '';
+    return /^\d+$/u.test(text) ? Number(text) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 type Identity = {
   /** Switch to this account with sudo. The worker otherwise keeps the account of this process. */
   account?: string | undefined;
