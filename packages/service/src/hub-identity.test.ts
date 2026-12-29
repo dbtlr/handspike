@@ -107,8 +107,9 @@ test('a serving certificate is valid from an hour before it is issued', async ()
   expect(serving.expiresAt.toISOString()).toBe('2027-05-30T00:30:15.000Z');
 });
 
-test('a serving certificate is issued in a folder whose name openssl could misread', async () => {
-  const folder = join(workFolder, `a $b #c 'd' "e" \\f é;[g]=%h`);
+test('a serving certificate is issued in a folder with a long and unusual name', async () => {
+  // OpenSSL keeps the names of the files of `openssl ca` in a buffer of 256 bytes.
+  const folder = join(workFolder, `a $b #c 'd' "e" \\f é;[g]=%h\n${'i'.repeat(200)}`);
   mkdirSync(folder);
   const anchor = await makeTrustAnchor(openssl);
   const serving = await issueServingCertificate({
@@ -136,9 +137,9 @@ test('the anchor key reaches openssl on standard input, never in an argument or 
   const anchor = await makeTrustAnchor(openssl);
   const calls: (readonly string[])[] = [];
   let filesRead = 0;
-  const watching: RunOpenssl = async (args, input) => {
+  const watching: RunOpenssl = async (args, input, cwd) => {
     calls.push(args);
-    const result = await openssl(args, input);
+    const result = await openssl(args, input, cwd);
     for (const entry of readdirSync(workFolder, { recursive: true, withFileTypes: true })) {
       if (entry.isFile()) {
         filesRead += 1;
@@ -161,8 +162,8 @@ test('issuing leaves the work folder empty, also when openssl fails', async () =
   const anchor = await makeTrustAnchor(openssl);
   await issueServingCertificate({ anchor, names: ['127.0.0.1'], run: openssl, workFolder });
   expect(readdirSync(workFolder)).toEqual([]);
-  const failing: RunOpenssl = async (args, input) =>
-    args[0] === 'ca' ? { code: 1, stderr: 'no', stdout: '' } : openssl(args, input);
+  const failing: RunOpenssl = async (args, input, cwd) =>
+    args[0] === 'ca' ? { code: 1, stderr: 'no', stdout: '' } : openssl(args, input, cwd);
   await expect(
     issueServingCertificate({ anchor, names: ['127.0.0.1'], run: failing, workFolder }),
   ).rejects.toThrow(OpensslError);
@@ -195,10 +196,10 @@ test.each([
   let failures = 0;
   // Each of the three calls fails once before the real openssl runs.
   const failed = new Set<string>();
-  const flaky: RunOpenssl = async (args, input) => {
+  const flaky: RunOpenssl = async (args, input, cwd) => {
     const call = args.join(' ');
     if (failed.has(call)) {
-      return openssl(args, input);
+      return openssl(args, input, cwd);
     }
     failed.add(call);
     failures += 1;

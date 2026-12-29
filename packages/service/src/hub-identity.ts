@@ -40,12 +40,14 @@ export type ServingCertificate = {
 };
 
 /**
- * Runs `openssl` with `args`, writing `input` to its standard input, and answers what it printed.
+ * Runs `openssl` with `args` in the folder `cwd`, or in the caller's own when there is none, writing
+ * `input` to its standard input, and answers what it printed.
  * `code` is its exit code, and `undefined` when it did not start.
  */
 export type RunOpenssl = (
   args: readonly string[],
   input: string,
+  cwd?: string,
 ) => Promise<{
   readonly code: number | undefined;
   readonly stdout: string;
@@ -98,10 +100,11 @@ async function outputOf(
   step: string,
   args: readonly string[],
   key: string,
+  cwd?: string,
 ): Promise<string> {
   for (let attempt = 1; ; attempt += 1) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- one attempt after the other.
-    const result = await run(args, key);
+    const result = await run(args, key, cwd);
     if (result.code === 0) {
       return result.stdout;
     }
@@ -126,8 +129,9 @@ async function certificateFrom(
   step: string,
   args: readonly string[],
   key: string,
+  cwd?: string,
 ): Promise<string> {
-  const output = await outputOf(run, step, args, key);
+  const output = await outputOf(run, step, args, key, cwd);
   try {
     return new X509Certificate(output).toString();
   } catch {
@@ -196,14 +200,9 @@ function subjectAltName(names: readonly string[]): string {
     .join(',');
 }
 
-// The time `ms` as `openssl ca` takes it, YYMMDDHHMMSSZ, the one form that LibreSSL documents.
+// The time `ms` as `openssl ca` takes it, YYMMDDHHMMSSZ, which stands for a year before 2050.
 function certificateTime(ms: number): string {
   return `${new Date(ms).toISOString().slice(2, 19).replaceAll(/[-:T]/gu, '')}Z`;
-}
-
-// `path` as a value in a configuration file of openssl, where `$`, `#` and quotes have a meaning.
-function configValue(path: string): string {
-  return path.replaceAll(/[^\p{L}\p{N}/._-]/gu, String.raw`\$&`);
 }
 
 /**
@@ -236,41 +235,35 @@ export async function issueServingCertificate({
     key,
   );
   const folder = mkdtempSync(join(workFolder, 'issue-'));
-  const files = {
-    anchor: join(folder, 'anchor.pem'),
-    config: join(folder, 'config'),
-    database: join(folder, 'database'),
-    extensions: join(folder, 'extensions'),
-    request: join(folder, 'request.pem'),
-    serial: join(folder, 'serial'),
+  const write = (name: string, content: string) => {
+    writeFileSync(join(folder, name), content, { flag: 'wx', mode: 0o600 });
   };
   try {
-    writeFileSync(files.request, request, { flag: 'wx', mode: 0o600 });
-    writeFileSync(files.anchor, anchor.certificate, { flag: 'wx', mode: 0o600 });
+    write('request.pem', request);
+    write('anchor.pem', anchor.certificate);
     // `openssl ca` keeps a record of what it issued. Each issue starts an empty one, because the
     // Hub needs none.
-    writeFileSync(files.database, '', { flag: 'wx', mode: 0o600 });
+    write('database', '');
     // A positive 127-bit serial number, so no two certificates of one anchor share one.
     const serial = randomBytes(16);
     serial[0] = (serial[0] ?? 0) & 127;
-    writeFileSync(files.serial, `${serial.toString('hex')}\n`, { flag: 'wx', mode: 0o600 });
-    writeFileSync(
-      files.config,
+    write('serial', `${serial.toString('hex')}\n`);
+    write(
+      'config',
       [
         '[ca]',
         'default_ca=hub',
         '[hub]',
-        `database=${configValue(files.database)}`,
-        `serial=${configValue(files.serial)}`,
+        'database=database',
+        'serial=serial',
         'policy=subject',
         '[subject]',
         'commonName=supplied',
         '',
       ].join('\n'),
-      { flag: 'wx', mode: 0o600 },
     );
-    writeFileSync(
-      files.extensions,
+    write(
+      'extensions',
       [
         'basicConstraints=critical,CA:FALSE',
         'keyUsage=critical,digitalSignature',
@@ -283,9 +276,9 @@ export async function issueServingCertificate({
         `subjectAltName=${altName}`,
         '',
       ].join('\n'),
-      { flag: 'wx', mode: 0o600 },
     );
-    // Of the commands that sign a request, only `ca` takes a start date in every openssl.
+    // Of the commands that sign a request, only `ca` takes a start date in every openssl. It runs in
+    // the folder of its files, because OpenSSL refuses a long path to them.
     const cert = await certificateFrom(
       run,
       "sign the Hub's serving certificate",
@@ -294,15 +287,15 @@ export async function issueServingCertificate({
         '-batch',
         '-notext',
         '-config',
-        files.config,
+        'config',
         '-in',
-        files.request,
+        'request.pem',
         '-cert',
-        files.anchor,
+        'anchor.pem',
         '-keyfile',
         '/dev/stdin',
         '-outdir',
-        folder,
+        '.',
         '-startdate',
         certificateTime(now.getTime() - backdated),
         '-enddate',
@@ -310,9 +303,10 @@ export async function issueServingCertificate({
         '-md',
         'sha256',
         '-extfile',
-        files.extensions,
+        'extensions',
       ],
       anchor.key,
+      folder,
     );
     return { cert, expiresAt: new Date(new X509Certificate(cert).validTo), key };
   } finally {

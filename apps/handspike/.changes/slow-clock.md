@@ -1,1 +1,1 @@
-- Let a Node whose clock is up to an hour behind the Hub's connect right after the Hub starts or renews its certificate. The Agent refused the new certificate until its own clock reached the time of issue.
+- Let a Node whose clock is up to an hour behind the Hub's connect right after the Hub restarts or renews its certificate. The Agent refused the new certificate until its own clock reached the time of issue. The first start of a new Hub still has this delay.
