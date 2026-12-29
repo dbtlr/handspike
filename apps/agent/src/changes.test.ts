@@ -245,3 +245,28 @@ test('inventory-only Agents retain the original permission frame', () => {
   expect(JSON.parse(frame)).toEqual({ account, os: host.platform });
   expect(inventoryRunner(host, account, false, true).permit.allowApply).toBe(true);
 });
+
+test('a blocked plan shows its steps without an ID, and owed work that meets it changes nothing', async () => {
+  const w = await changeSetup();
+  const step = `{key:'a',action:'claim',before:null,proposed:{version:'2'},reason:'beta'}`;
+  writeFileSync(
+    w.source,
+    w.sourceText.replace('return [{', `return {blocked:'Not yet.',steps:[${step}]}; return [{`),
+  );
+  const away = await w.preview();
+  expect(away).toMatchObject({ planId: expect.any(String), steps: [] });
+  expect((await w.apply(away.planId)).outcome).toBe('owed');
+  await w.connect(true, true);
+  await expect
+    .poll(async () => (await w.history()).entries.find((e) => e.kind === 'apply'))
+    .toMatchObject({ outcome: 'refused', reason: 'Not yet.', steps: [] });
+  await w.idle();
+  const blocked = await w.preview();
+  expect(blocked).toMatchObject({
+    planId: null,
+    reason: 'Not yet.',
+    steps: [{ action: 'claim', before: null, key: 'a', proposed: { version: '2' } }],
+  });
+  expect((await w.history()).entries.at(-1)).toEqual(blocked);
+  expect(await Bun.file(w.marker).exists()).toBe(false);
+}, 30000);

@@ -71,11 +71,20 @@ export type ChangeResult<S> =
   | { outcome: 'failed' | 'uncertain'; reason: string };
 export type { Step } from './changes.js';
 
+/** Drop unset optional fields, as in the steps that a review sends back. */
+function publicSteps(proposed: Step[]) {
+  // Validate first: the conversion would turn a value that JSON cannot hold into another one.
+  const encoded = JSON.stringify(steps.parse(proposed));
+  return steps.parse(JSON.parse(encoded));
+}
+
 /** Recompute the reviewed steps in the worker. Only this invocation can apply them. */
 export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: {
   input: I;
   state: S;
-  plan: (context: ChangeContext<z.output<I>, z.output<S>>) => Promise<Step[] | { blocked: string }>;
+  plan: (
+    context: ChangeContext<z.output<I>, z.output<S>>,
+  ) => Promise<Step[] | { blocked: string; steps?: Step[] }>;
   apply: (
     item: Step,
     context: ChangeContext<z.output<I>, z.output<S>>,
@@ -98,9 +107,13 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
     }
     const proposed = await recipe.plan(context);
     if (!Array.isArray(proposed)) {
-      return { kind: 'blocked', reason: publicReason.parse(proposed.blocked) };
+      return {
+        kind: 'blocked',
+        reason: publicReason.parse(proposed.blocked),
+        ...(proposed.steps ? { steps: publicSteps(proposed.steps) } : {}),
+      };
     }
-    const current = steps.parse(proposed);
+    const current = publicSteps(proposed);
     if (!request.reviewed) {
       return { kind: 'planned', steps: current };
     }

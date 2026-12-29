@@ -1,7 +1,7 @@
 import { expect, test } from 'vite-plus/test';
 
+import type { Reader } from '../../../examples/inventory/recipes/apt-native.js';
 import { aptInventory } from '../../../examples/inventory/recipes/apt.js';
-import type { Reader } from '../../../examples/inventory/recipes/apt.js';
 
 const listing = [
   'tool\tarm64\thold ok installed\t1:1.0-1',

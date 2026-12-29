@@ -96,7 +96,8 @@ async function preview(
       (reply.kind === 'blocked' || reply.kind === 'invalid')
         ? reply.reason
         : 'Cannot plan. Check the Agent account, recipe and inputs.';
-    return { ...entry, reason };
+    const shown = typeof reply === 'object' && 'steps' in reply ? reply.steps : undefined;
+    return { ...entry, reason, steps: shown ?? [] };
   }
   entry.steps = reply.steps;
   if (!links.canApply(node, local)) {

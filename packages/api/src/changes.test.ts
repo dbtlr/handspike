@@ -2,6 +2,7 @@ import { expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
 import { defineChanges } from './recipe.js';
+import type { Step } from './recipe.js';
 
 const before = { installed: true, version: '1' };
 const keep = { action: null, before, key: 'kept', reason: 'common' };
@@ -111,4 +112,66 @@ test('state that fails validation after JSON conversion is uncertain', async () 
   expect(await run({}, { handBack: false, managed: {}, reviewed: [install] })).toMatchObject({
     results: [{ outcome: 'uncertain' }],
   });
+});
+
+test('a proposed value is part of the review, and a blocked plan can show its steps', async () => {
+  let version = '2';
+  const calls: string[] = [];
+  const run = defineChanges({
+    async apply(step) {
+      calls.push(step.key);
+      return { after: true, outcome: 'verified', state: null };
+    },
+    input: z.any(),
+    async plan({ handBack }) {
+      const proposed: Step[] = [
+        { ...install, proposed: { version } },
+        { ...keep, proposed: undefined },
+      ];
+      return handBack ? { blocked: 'Not allowed', steps: proposed } : proposed;
+    },
+    state: z.any(),
+  });
+  const review = { handBack: false, managed: {} };
+  const planned = await run({}, review);
+  expect(planned).toStrictEqual({
+    kind: 'planned',
+    steps: [{ ...install, proposed: { version: '2' } }, keep],
+  });
+  const reviewed = planned.kind === 'planned' ? planned.steps : [];
+  version = '3';
+  expect(await run({}, { ...review, reviewed })).toEqual({ kind: 'stale' });
+  version = '2';
+  expect(await run({}, { ...review, handBack: true, reviewed })).toStrictEqual({
+    kind: 'blocked',
+    reason: 'Not allowed',
+    steps: reviewed,
+  });
+  expect(calls).toEqual([]);
+  expect(await run({}, { ...review, reviewed })).toMatchObject({ kind: 'applied' });
+  expect(calls).toEqual(['new']);
+});
+
+test.each([
+  ['a number that JSON cannot hold', { size: Number.NaN }],
+  ['a date', new Date(0)],
+  ['a nested field without a value', { version: undefined }],
+])('a step with %s is refused, never converted', async (_case, value) => {
+  for (const field of ['before', 'proposed'] as const) {
+    const run = defineChanges({
+      async apply() {
+        return { after: true, outcome: 'verified', state: null };
+      },
+      input: z.any(),
+      async plan({ handBack }) {
+        const invalid = [{ ...install, [field]: value }];
+        return handBack ? { blocked: 'Not allowed', steps: invalid } : invalid;
+      },
+      state: z.any(),
+    });
+    // eslint-disable-next-line no-await-in-loop
+    await expect(run({}, { handBack: false, managed: {} })).rejects.toThrow();
+    // eslint-disable-next-line no-await-in-loop
+    await expect(run({}, { handBack: true, managed: {} })).rejects.toThrow();
+  }
 });

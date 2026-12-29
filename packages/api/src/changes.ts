@@ -8,6 +8,8 @@ export const step = z.strictObject({
   action: text.nullable(),
   before: z.json(),
   key: text,
+  /** What the step is meant to leave, when the action and the item do not say it. */
+  proposed: z.json().optional(),
   reason: text,
 });
 export type Step = z.infer<typeof step>;
@@ -35,7 +37,7 @@ export const invalidWorkspace = z.strictObject({
 });
 export const changeReply = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('planned'), steps }),
-  z.strictObject({ kind: z.literal('blocked'), reason: publicReason }),
+  z.strictObject({ kind: z.literal('blocked'), reason: publicReason, steps: steps.optional() }),
   invalidWorkspace,
   z.strictObject({ kind: z.literal('stale') }),
   z.strictObject({ kind: z.literal('applied'), results: z.array(result) }),

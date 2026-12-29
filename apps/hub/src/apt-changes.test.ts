@@ -1,0 +1,584 @@
+import { expect, test } from 'vite-plus/test';
+
+import { aptChanges } from '../../../examples/inventory/recipes/apt-changes.js';
+import type { Reader } from '../../../examples/inventory/recipes/apt-native.js';
+
+// The reports below have the form that apt 3.0.4 on Debian 13 and apt 3.2.2 on Ubuntu 26.04 print.
+// Debian order of the versions used here, oldest first.
+const order = ['1.0', '2.0', '9.0', '1:1.0'];
+
+type World = {
+  /** `apt-cache policy` candidates by key; `phased` marks one that is released in phases. */
+  candidates: Record<string, { version: string; phased?: boolean; statusOnly?: boolean }>;
+  essential: string[];
+  /** The fields of each dpkg-query line: name, architecture, status and, when known, version. */
+  packages: [string, string, string, string?][];
+  /** Simulation bodies by their operands, or `upgrade`. */
+  simulations: Record<string, string>;
+};
+const ok = 'install ok installed';
+const nothing = '0 upgraded, 0 newly installed, 0 to remove and 60 not upgraded.';
+
+function setup(world: Partial<World>) {
+  const { candidates = {}, essential = [], packages = [], simulations = {} } = world;
+  const calls: string[][] = [];
+  const broken = new Set<string>();
+  const files = new Map([
+    ['/lists/main', 1],
+    ['/var/lib/dpkg/status', 1],
+  ]);
+  const read = async (args: string[]): Promise<string | undefined> => {
+    calls.push(args);
+    const [program, ...rest] = args;
+    if (broken.has(program!) || rest.some((arg) => broken.has(arg))) {
+      return undefined;
+    }
+    if (rest[0] === '--print-architecture') {
+      return 'arm64';
+    }
+    if (rest[0] === '--compare-versions') {
+      const [left, right] = [order.indexOf(rest[1]!), order.indexOf(rest[3]!)];
+      const holds = { eq: left === right, gt: left > right, lt: left < right }[rest[2]!];
+      return holds ? '' : undefined;
+    }
+    if (program === 'dpkg-query') {
+      return rest.some((arg) => arg.includes('Essential'))
+        ? packages
+            .map(([name, arch]) => `${essential.includes(name) ? 'yes' : 'no'}no\t${name}\t${arch}`)
+            .join('\n')
+        : packages.map((line) => [...line, ''].slice(0, 4).join('\t')).join('\n');
+    }
+    if (rest.includes('indextargets')) {
+      return rest.includes('Optional: yes') ? '' : '/lists/main';
+    }
+    if (program === 'apt-cache') {
+      return rest
+        .slice(rest.indexOf('policy') + 1)
+        .flatMap((key) => {
+          const found = candidates[key];
+          const source = found?.statusOnly
+            ? '        100 /var/lib/dpkg/status'
+            : '        500 https://example.com/debian stable/main arm64 Packages';
+          return found
+            ? [
+                `${key.replace(/:arm64$/u, '')}:`,
+                `  Candidate: ${found.version}`,
+                '  Version table:',
+                `     ${found.version} 500${found.phased ? ' (phased 10%)' : ''}`,
+                source,
+              ]
+            : [];
+        })
+        .join('\n');
+    }
+    return { install: nothing, ...simulations }[
+      rest.slice(rest.indexOf('--simulate') + 1).join(' ')
+    ];
+  };
+  const reader: Reader = {
+    modified: async (file) => files.get(file),
+    read,
+    release: async () => undefined,
+  };
+  const change = aptChanges(reader);
+  const plan = (packagesByGroup: Record<string, string[]>, managed = {}, handBack = false) =>
+    change(
+      Object.fromEntries(Object.entries(packagesByGroup).map(([k, v]) => [k, { packages: v }])),
+      { handBack, managed },
+    );
+  return { broken, calls, change, files, plan };
+}
+const record = { adopted: false, sources: ['old'], version: '1.0' };
+const previewOnly = 'Preview only. This recipe cannot change packages yet.';
+type Reply = Awaited<ReturnType<ReturnType<typeof setup>['plan']>>;
+const step = (reply: Reply, key: string) =>
+  'steps' in reply ? reply.steps?.find((s) => s.key === key) : undefined;
+
+test('one preview covers an install, an upgrade across an epoch, their new dependency and an adoption', async () => {
+  const { calls, plan } = setup({
+    candidates: {
+      'app:arm64': { version: '1.0' },
+      'epoch:arm64': { version: '1:1.0' },
+      'kept:arm64': { version: '2.0' },
+      'tool+:arm64': { version: '1.0' },
+    },
+    packages: [
+      ['epoch', 'arm64', ok, '9.0'],
+      ['kept', 'all', ok, '2.0'],
+    ],
+    simulations: {
+      'install app:arm64 epoch:arm64 tool+:arm64': `The following NEW packages will be installed:
+  app newlib tool+
+1 upgraded, 3 newly installed, 0 to remove and 59 not upgraded.
+Inst newlib (1.0 Lab:lab, Lab:lab-security [all]) [app:arm64 ]
+Inst app (1.0 Lab:lab [arm64]) []
+Inst epoch [9.0] (1:1.0 Lab:lab [arm64])
+Inst tool+ (1.0 Lab:lab [arm64])
+Conf newlib (1.0 Lab:lab [all])
+Conf app (1.0 Lab:lab [arm64])
+Conf epoch (1:1.0 Lab:lab [arm64])
+Conf tool+ (1.0 Lab:lab [arm64])`,
+    },
+  });
+  const reply = await plan({ base: ['app', 'epoch', 'kept'], more: ['tool+', 'app:arm64'] });
+  const missing = { architecture: 'arm64', held: false, status: 'missing' };
+  expect(reply).toStrictEqual({
+    kind: 'blocked',
+    reason: previewOnly,
+    steps: [
+      {
+        action: 'install',
+        before: missing,
+        key: 'app:arm64',
+        proposed: { architecture: 'arm64', version: '1.0' },
+        reason: 'Selected by base, more. This brings it under management.',
+      },
+      {
+        action: 'upgrade',
+        before: { architecture: 'arm64', held: false, status: 'installed', version: '9.0' },
+        key: 'epoch:arm64',
+        proposed: { architecture: 'arm64', version: '1:1.0' },
+        reason: 'Selected by base. This brings it under management.',
+      },
+      {
+        action: 'adopt',
+        before: { architecture: 'all', held: false, status: 'installed', version: '2.0' },
+        key: 'kept:arm64',
+        reason: 'Selected by base. This brings it under management.',
+      },
+      {
+        action: 'install',
+        before: missing,
+        key: 'tool+:arm64',
+        proposed: { architecture: 'arm64', version: '1.0' },
+        reason: 'Selected by more. This brings it under management.',
+      },
+      {
+        action: 'install',
+        before: { ...missing, architecture: 'all' },
+        key: 'newlib:arm64',
+        proposed: { architecture: 'all', version: '1.0' },
+        reason: 'Apt adds it for this plan. It stays unmanaged.',
+      },
+    ],
+  });
+  const apt = calls.filter(([program]) => program!.startsWith('apt'));
+  for (const args of apt) {
+    expect(args.join(' ')).toContain('Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=');
+    expect(args.some((arg) => ['--simulate', 'policy', 'indextargets'].includes(arg))).toBe(true);
+  }
+});
+
+test('a converged list has no action, asks apt for nothing and is not blocked', async () => {
+  const { calls, plan } = setup({
+    candidates: {
+      'app:arm64': { version: '1.0' },
+      'local:arm64': { statusOnly: true, version: '2.0' },
+    },
+    packages: [
+      ['app', 'arm64', ok, '1.0'],
+      ['local', 'arm64', ok, '2.0'],
+    ],
+  });
+  const reply = await plan(
+    { base: ['app', 'local'] },
+    { 'app:arm64': record, 'local:arm64': record },
+  );
+  expect(reply).toMatchObject({
+    kind: 'planned',
+    steps: [
+      { action: null, reason: 'Selected by base.' },
+      {
+        action: null,
+        reason:
+          'Selected by base. Version changed locally from 1.0. Apt has no candidate from an index.',
+      },
+    ],
+  });
+  expect(calls.filter((args) => args.includes('--simulate')).map((args) => args.at(-1))).toEqual([
+    'install',
+  ]);
+});
+
+test('a dropped selection is uninstalled, and a replacement that apt would install is shown', async () => {
+  const { plan } = setup({
+    packages: [
+      ['gone', 'arm64', 'deinstall ok config-files', '1.0'],
+      ['impl-a', 'arm64', ok, '1.0'],
+    ],
+    simulations: {
+      'install impl-a:arm64-': `0 upgraded, 1 newly installed, 1 to remove and 60 not upgraded.
+Inst impl-b (1.0 Lab:lab [arm64])
+Remv impl-a [1.0]
+Conf impl-b (1.0 Lab:lab [arm64])`,
+    },
+  });
+  const managed = { 'gone:arm64': record, 'impl-a:arm64': { ...record, adopted: true } };
+  const reply = await plan({}, managed);
+  expect(reply).toMatchObject({ kind: 'blocked', reason: previewOnly });
+  expect(step(reply, 'gone:arm64')).toMatchObject({ action: 'release' });
+  expect(step(reply, 'impl-a:arm64')).toMatchObject({
+    action: 'uninstall',
+    proposed: null,
+    reason: 'Last selection lost. Originally adopted. Last verified for old.',
+  });
+  expect(step(reply, 'impl-b:arm64')).toMatchObject({ action: 'install' });
+
+  const back = await plan({}, managed, true);
+  expect(step(back, 'gone:arm64')).toMatchObject({ action: 'release' });
+  expect(step(back, 'impl-a:arm64')).toMatchObject({ action: 'hand-back' });
+});
+
+// eslint-disable-next-line no-template-curly-in-string
+const essentialQuery = '-f=${Essential}${Protected}\\t${Package}\\t${Architecture}\\n';
+const demo = (body: string, counts: string) => `${counts} and 60 not upgraded.\n${body}`;
+test.each([
+  [
+    'an upgrade of an undeclared package',
+    demo(
+      'Inst lib [1.0] (2.0 Lab:lab [arm64])\nInst app (1.0 Lab:lab [arm64])',
+      '1 upgraded, 1 newly installed, 0 to remove',
+    ),
+    'lib:arm64',
+    'upgrade',
+    'Apt would upgrade lib:arm64, which no group selects.',
+  ],
+  [
+    'a removal of an undeclared package',
+    demo(
+      'Remv lib [1.0]\nInst app (1.0 Lab:lab [arm64])',
+      '0 upgraded, 1 newly installed, 1 to remove',
+    ),
+    'lib:arm64',
+    'remove',
+    'Apt would remove lib:arm64, which no group selects.',
+  ],
+  [
+    'a removal of a selected package, even with its configuration',
+    demo(
+      'Purg other [1.0] [lib:arm64 ]\nInst app (1.0 Lab:lab [arm64])',
+      '0 upgraded, 1 newly installed, 1 to remove',
+    ),
+    'other:arm64',
+    'remove',
+    'Apt would remove other:arm64, which a group selects.',
+  ],
+  [
+    'a change of a package on hold',
+    demo(
+      'Inst held [1.0] (2.0 Lab:lab [arm64])\nInst app (1.0 Lab:lab [arm64])',
+      '1 upgraded, 1 newly installed, 0 to remove',
+    ),
+    'held:arm64',
+    'upgrade',
+    'Apt would upgrade held:arm64, which is on hold.',
+  ],
+  [
+    'a reinstallation of a selected package',
+    demo(
+      'Inst other [1.0] (1.0 Lab:lab [arm64])\nInst app (1.0 Lab:lab [arm64])',
+      '0 upgraded, 1 newly installed, 1 reinstalled, 0 to remove',
+    ),
+    'other:arm64',
+    'reinstall',
+    'Apt would reinstall other:arm64, which a group selects.',
+  ],
+  [
+    'a downgrade of an undeclared package',
+    demo(
+      'Inst new [2.0] (1.0 Lab:lab [arm64])\nInst app (1.0 Lab:lab [arm64])',
+      '0 upgraded, 1 newly installed, 1 downgraded, 0 to remove',
+    ),
+    'new:arm64',
+    'downgrade',
+    'Apt would downgrade new:arm64, which no group selects.',
+  ],
+])(
+  '%s stops the plan and shows the whole transaction',
+  async (_case, report, key, action, reason) => {
+    const { plan } = setup({
+      candidates: {
+        'app:arm64': { version: '1.0' },
+        'held:arm64': { version: '2.0' },
+        'other:arm64': { version: '1.0' },
+      },
+      packages: [
+        ['held', 'arm64', 'hold ok installed', '1.0'],
+        ['lib', 'arm64', ok, '1.0'],
+        ['new', 'arm64', ok, '2.0'],
+        ['other', 'arm64', ok, '1.0'],
+      ],
+      simulations: { 'install app:arm64': report },
+    });
+    const reply = await plan({ base: ['app', 'held', 'other'] });
+    expect(reply).toMatchObject({ kind: 'blocked', reason });
+    expect(step(reply, key)).toMatchObject({ action });
+    // An action that always stops the plan never brings a package under management.
+    if (action !== 'upgrade') {
+      expect(step(reply, key)?.reason).not.toContain('under management');
+    }
+    expect(step(reply, 'app:arm64')).toMatchObject({
+      action: 'install',
+      reason: 'Selected by base. This brings it under management.',
+    });
+  },
+);
+
+test('the reviewed removal of an essential or held package is stopped or held', async () => {
+  const { plan } = setup({
+    essential: ['base-tool'],
+    packages: [
+      ['base-tool', 'arm64', ok, '1.0'],
+      ['pinned', 'arm64', 'hold ok installed', '1.0'],
+    ],
+    simulations: {
+      'install base-tool:arm64-': demo(
+        'Remv base-tool [1.0]',
+        '0 upgraded, 0 newly installed, 1 to remove',
+      ),
+    },
+  });
+  const managed = { 'base-tool:arm64': record, 'pinned:arm64': record };
+  const reply = await plan({}, managed);
+  expect(reply).toMatchObject({ reason: 'Apt would remove base-tool:arm64, which is essential.' });
+  expect(step(reply, 'pinned:arm64')).toMatchObject({
+    action: null,
+    reason: expect.stringContaining('On hold in dpkg, so it stays installed and managed.'),
+  });
+  expect(step(await plan({}, managed, true), 'pinned:arm64')).toMatchObject({
+    action: 'hand-back',
+  });
+});
+
+test('holds and phased upgrades stay out of the request, and each says why', async () => {
+  const upgrade = `Calculating upgrade...
+The following upgrades have been deferred due to phasing:
+  other-phased phased
+The following packages have been kept back:
+  ready
+0 upgraded, 0 newly installed, 0 to remove and 3 not upgraded.`;
+  const { calls, plan } = setup({
+    candidates: {
+      'held:arm64': { version: '2.0' },
+      'phased:arm64': { phased: true, version: '2.0' },
+      'ready:arm64': { phased: true, version: '2.0' },
+    },
+    packages: [
+      ['absent', 'arm64', 'hold ok not-installed'],
+      ['held', 'arm64', 'hold ok installed', '1.0'],
+      ['phased', 'arm64', ok, '1.0'],
+      ['ready', 'arm64', ok, '1.0'],
+    ],
+    simulations: {
+      'install ready:arm64': demo(
+        'Inst ready [1.0] (2.0 Lab:lab [arm64])\nConf ready (2.0 Lab:lab [arm64])',
+        '1 upgraded, 0 newly installed, 0 to remove',
+      ),
+      upgrade,
+    },
+  });
+  const reply = await plan(
+    { base: ['absent', 'held', 'phased', 'ready'] },
+    { 'phased:arm64': record },
+  );
+  expect(calls.filter((args) => args.includes('install')).map((args) => args.at(-1))).toEqual([
+    'ready:arm64',
+  ]);
+  expect(step(reply, 'absent:arm64')).toMatchObject({
+    action: null,
+    reason: 'Selected by base. On hold in dpkg, so it is not installed.',
+  });
+  expect(step(reply, 'held:arm64')).toMatchObject({
+    action: 'adopt',
+    reason: 'Selected by base. This brings it under management. On hold in dpkg. 2.0 waits.',
+  });
+  expect(step(reply, 'phased:arm64')).toMatchObject({
+    action: null,
+    reason: 'Selected by base. The upgrade to 2.0 is phased and not offered to this machine yet.',
+  });
+  expect(step(reply, 'ready:arm64')).toMatchObject({ action: 'upgrade' });
+});
+
+test('an absent package that lost its selection and returns as a dependency gives up its record', async () => {
+  const { plan } = setup({
+    candidates: { 'app:arm64': { version: '1.0' } },
+    packages: [['base', 'arm64', ok, '1.0']],
+    simulations: {
+      'install app:arm64': demo(
+        'Inst lib (1.0 Lab:lab [arm64])\nInst app (1.0 Lab:lab [arm64])',
+        '0 upgraded, 2 newly installed, 0 to remove',
+      ),
+    },
+  });
+  const reply = await plan({ base: ['app'] }, { 'lib:arm64': record });
+  expect(step(reply, 'lib:arm64')).toMatchObject({
+    action: 'install',
+    reason: expect.stringContaining('Its record is retired.'),
+  });
+});
+
+test('missing evidence gives a reason and never steps, while a handback still works', async () => {
+  const managed = { 'old:arm64': record };
+  const world: Partial<World> = {
+    candidates: { 'app:arm64': { version: '1.0' } },
+    packages: [['old', 'arm64', ok, '1.0']],
+    simulations: {
+      'install app:arm64 old:arm64-': demo(
+        'Remv old [1.0]\nInst app (1.0 Lab:lab [arm64])',
+        '0 upgraded, 1 newly installed, 1 to remove',
+      ),
+    },
+  };
+  const good = await setup(world).plan({ base: ['app'] }, managed);
+  expect(good).toMatchObject({ reason: previewOnly, steps: expect.any(Array) });
+
+  const lost = setup(world);
+  lost.files.delete('/lists/main');
+  const unfinished = setup({
+    ...world,
+    packages: [
+      ...world.packages!,
+      ['half', 'arm64', 'install ok unpacked', '1.0'],
+      ['bad', 'arm64', 'install reinstreq installed', '1.0'],
+    ],
+  });
+  const failing = (what: string) => {
+    const w = setup(world);
+    w.broken.add(what);
+    return w;
+  };
+  const cases: [ReturnType<typeof setup>, string][] = [
+    [lost, 'package indexes are missing'],
+    [unfinished, 'half:arm64 (unpacked), bad:arm64 (reinstreq)'],
+    [failing('indextargets'), 'package indexes are missing or unreadable'],
+    [failing('apt-cache'), 'candidate versions'],
+    [failing('--simulate'), 'Apt cannot simulate any change'],
+    [failing(essentialQuery), 'essential'],
+  ];
+  for (const [w, reason] of cases) {
+    // eslint-disable-next-line no-await-in-loop
+    expect(await w.plan({ base: ['app'] }, managed)).toStrictEqual({
+      kind: 'blocked',
+      reason: expect.stringContaining(reason),
+    });
+    // eslint-disable-next-line no-await-in-loop
+    expect(step(await w.plan({ base: ['app'] }, managed, true), 'old:arm64')).toMatchObject({
+      action: 'hand-back',
+    });
+  }
+  const unread = failing('dpkg-query');
+  expect(await unread.plan({}, managed, true)).toStrictEqual({
+    kind: 'blocked',
+    reason: 'Cannot read the dpkg package database.',
+  });
+});
+
+test('a name that no index offers is reported and never handed to apt, which would match another', async () => {
+  const { calls, plan } = setup({
+    candidates: { 'libx1:arm64': { version: '1.0' } },
+    packages: [['base', 'arm64', ok, '1.0']],
+  });
+  expect(await plan({ base: ['lib.1', 'virtual', 'libx1:armhf'] })).toStrictEqual({
+    kind: 'blocked',
+    reason:
+      'Apt has no candidate from an index for lib.1:arm64, libx1:armhf, virtual:arm64. Check the names, the sources and the pins.',
+  });
+  expect(calls.some((args) => args.includes('--simulate'))).toBe(false);
+});
+
+const simple = 'Inst app (1.0 Lab:lab [arm64])\nConf app (1.0 Lab:lab [arm64])';
+const one = '0 upgraded, 1 newly installed, 0 to remove';
+test.each([
+  ['has no total', simple],
+  ['has a line it cannot read', demo(`${simple}\nInst other 1.0`, one)],
+  ['counts more changes than it lists', demo(simple, '1 upgraded, 1 newly installed, 0 to remove')],
+  [
+    'counts more removals than it lists',
+    demo(simple, '0 upgraded, 1 newly installed, 1 to remove'),
+  ],
+  [
+    'configures a package that it does not install',
+    demo(`${simple}\nConf half (1.0 Lab:lab [arm64])`, one),
+  ],
+  ['leaves out the request', demo('Inst other (1.0 Lab:lab [arm64])', one)],
+  [
+    'removes the requested package',
+    demo('Remv app [1.0]', '0 upgraded, 0 newly installed, 1 to remove'),
+  ],
+  [
+    'knows another installed version than dpkg',
+    demo(
+      `${simple}\nInst base [2.0] (9.0 Lab:lab [arm64])`,
+      '1 upgraded, 1 newly installed, 0 to remove',
+    ),
+  ],
+  [
+    'names an installed package that dpkg lacks',
+    demo(`${simple}\nRemv ghost [1.0]`, '0 upgraded, 1 newly installed, 1 to remove'),
+  ],
+  [
+    'treats an installed package as new',
+    demo(
+      `${simple}\nInst base (9.0 Lab:lab [arm64])`,
+      '0 upgraded, 2 newly installed, 0 to remove',
+    ),
+  ],
+])('a simulation that %s cannot become steps', async (_case, report) => {
+  const { plan } = setup({
+    candidates: { 'app:arm64': { version: '1.0' } },
+    packages: [['base', 'arm64', ok, '1.0']],
+    simulations: { 'install app:arm64': report },
+  });
+  expect(await plan({ base: ['app'] })).toStrictEqual({
+    kind: 'blocked',
+    reason: expect.stringContaining('cannot be read in full or disagrees'),
+  });
+});
+
+test('a foreign architecture has its own step, and no preview can be applied', async () => {
+  const { change, plan } = setup({
+    candidates: { 'multi:armhf': { version: '2.0' } },
+    packages: [
+      ['multi', 'arm64', ok, '1.0'],
+      ['multi', 'armhf', ok, '1.0'],
+    ],
+    simulations: {
+      'install multi:armhf': demo(
+        'Inst multi [1.0] (2.0 Lab:lab [arm64]) [multi:arm64 on multi:armhf] [multi:armhf ]\nInst multi:armhf [1.0] (2.0 Lab:lab [armhf])',
+        '2 upgraded, 0 newly installed, 0 to remove',
+      ),
+    },
+  });
+  const reply = await plan({ base: ['multi:armhf'] });
+  expect(reply).toMatchObject({ reason: 'Apt would upgrade multi:arm64, which no group selects.' });
+  expect(step(reply, 'multi:armhf')).toMatchObject({ action: 'upgrade' });
+  const reviewed = 'steps' in reply ? reply.steps! : [];
+  expect(
+    await change(
+      { base: { packages: ['multi:armhf'] } },
+      { handBack: false, managed: {}, reviewed },
+    ),
+  ).toMatchObject({ kind: 'blocked' });
+});
+
+test('installed packages with broken dependencies block even a converged list, and nothing requested is blamed', async () => {
+  const world: Partial<World> = {
+    candidates: { 'app:arm64': { version: '1.0' }, 'new:arm64': { version: '1.0' } },
+    packages: [['app', 'arm64', ok, '1.0']],
+  };
+  const broken = setup(world);
+  broken.broken.add('--simulate');
+  const healthy = setup(world);
+  const blocked = {
+    kind: 'blocked',
+    reason:
+      'Apt cannot simulate any change. Installed packages may have unmet dependencies. Run "apt-get --simulate install" on the Node to see why.',
+  };
+  expect(await broken.plan({ base: ['app'] }, { 'app:arm64': record })).toStrictEqual(blocked);
+  expect(await broken.plan({ base: ['new'] })).toStrictEqual(blocked);
+  expect(await healthy.plan({ base: ['app', 'new'] })).toStrictEqual({
+    kind: 'blocked',
+    reason:
+      'Apt cannot satisfy the dependencies of new:arm64. Simulate the change on the Node to see why.',
+  });
+});

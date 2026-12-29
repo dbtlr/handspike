@@ -1,0 +1,2 @@
+- Preview apt changes on Debian 13 and Ubuntu 26.04 with `handspike plan` and the apt example, through the CLI or MCP. See every package that apt would install, upgrade or remove for your declared list, with its current and proposed version, and why a change is held or stopped. The example cannot carry out a change yet.
+- Let a recipe show the steps of a plan that it blocks, and add a `proposed` value to a step. A changed proposed value makes a reviewed plan stale.
