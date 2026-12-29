@@ -8,6 +8,8 @@ export const step = z.strictObject({
   action: text.nullable(),
   before: z.json(),
   key: text,
+  /** The action needs root. The Node runs it only for a bundle and actions that it approved. */
+  privileged: z.literal(true).optional(),
   /** What the step is meant to leave, when the action and the item do not say it. */
   proposed: z.json().optional(),
   reason: text,
@@ -15,7 +17,8 @@ export const step = z.strictObject({
 export type Step = z.infer<typeof step>;
 export const steps = z
   .array(step)
-  .refine((items) => new Set(items.map((i) => i.key)).size === items.length, 'Duplicate step key');
+  .refine((items) => new Set(items.map((i) => i.key)).size === items.length, 'Duplicate step key')
+  .refine((items) => items.every((i) => i.action !== null || !i.privileged), 'No action to mark');
 export const managed = z.record(text, z.json());
 export const changeRequest = z.strictObject({
   handBack: z.boolean(),

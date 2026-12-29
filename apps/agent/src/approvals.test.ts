@@ -1,0 +1,79 @@
+import { chmodSync, readFileSync, statSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+import { bundleDigest } from '@handspike/service/bundle-digest.js';
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
+import { mockProcess } from '@loomcli/testing';
+import { expect, test } from 'vite-plus/test';
+
+import { agent } from './application.js';
+import { approve, readApprovals, refusal, withdraw } from './approvals.js';
+import { makeList, privilegedNode } from './privileged.fixture.js';
+
+const [one, two] = ['one', 'two'].map(bundleDigest) as [string, string];
+const step = (action: string) => ({ action, before: null, key: action, reason: 'selected' });
+
+async function run(...argv: string[]) {
+  const mock = mockProcess({ argv });
+  return { code: await agent.run({ process: mock }), text: mock.stderr.text };
+}
+
+test('an approval holds one bundle and its actions, and a new one under its name replaces both', () => {
+  const paths = privilegedNode(makeScratchDirectory('approvals'));
+  expect(refusal(paths, 'one', [step('add')])).toContain(one);
+  approve(paths, 'apt', { actions: ['add', 'add'], bundle: one });
+  expect(readApprovals(paths)).toMatchObject({ apt: { actions: ['add'], bundle: one } });
+  expect(refusal(paths, 'one', [step('add')])).toBeUndefined();
+  expect(refusal(paths, 'one', [step('add'), step('drop')])).toMatch(/not for: drop/u);
+  approve(paths, 'apt', { actions: ['drop'], bundle: two });
+  expect(refusal(paths, 'one', [step('add')])).toContain('has not approved');
+  expect(refusal(paths, 'two', [step('add')])).toMatch(/not for: add/u);
+});
+
+test('a bundle has one name, so withdrawing that name ends its approval', () => {
+  const paths = privilegedNode(makeScratchDirectory('approvals'));
+  approve(paths, 'trial', { actions: ['add', 'drop'], bundle: one });
+  expect(approve(paths, 'apt', { actions: ['add'], bundle: one })).toBe('trial');
+  expect(Object.keys(readApprovals(paths))).toEqual(['trial']);
+  expect(withdraw(paths, 'apt')).toBe(false);
+  expect(withdraw(paths, 'constructor')).toBe(false);
+  expect(withdraw(paths, 'trial')).toBe(true);
+  expect(refusal(paths, 'one', [step('add')])).toContain('has not approved');
+});
+
+test('everyone can read the list, and only its owner can change it', () => {
+  const paths = privilegedNode(makeScratchDirectory('approvals'));
+  // A strict umask in the operator's shell must not hide the list from the Agent.
+  const umask = process.umask(0o077);
+  try {
+    approve(paths, 'apt', { actions: ['add'], bundle: one });
+  } finally {
+    process.umask(umask);
+  }
+  expect(statSync(paths.approvals).mode & 0o777).toBe(0o644);
+  expect(statSync(dirname(paths.approvals)).mode & 0o777).toBe(0o755);
+  for (const path of [paths.approvals, dirname(paths.approvals)]) {
+    const { mode } = statSync(path);
+    chmodSync(path, 0o777);
+    expect(refusal(paths, 'one', [step('add')])).toContain('others than root');
+    expect(() => approve(paths, 'more', { actions: ['add'], bundle: two })).toThrow();
+    chmodSync(path, mode);
+  }
+  expect(refusal({ ...paths, owner: paths.owner + 1 }, 'one', [step('add')])).toContain('others');
+});
+
+test('a damaged list approves nothing and is not replaced', () => {
+  const paths = privilegedNode(makeScratchDirectory('approvals'));
+  makeList(paths, '{"apt":');
+  expect(refusal(paths, 'one', [step('add')])).toContain('unreadable');
+  expect(() => approve(paths, 'apt', { actions: ['add'], bundle: one })).toThrow();
+  expect(readFileSync(paths.approvals, 'utf8')).toBe('{"apt":');
+});
+
+test('the commands reject a short digest, no action, and a root helper started by hand', async () => {
+  expect((await run('approve', 'apt', '--bundle', 'abc', '--action', 'add')).code).not.toBe(0);
+  expect((await run('approve', 'apt', '--bundle', one)).text).toContain('--action');
+  const mock = mockProcess({ argv: ['privileged'], stdin: '{}' });
+  expect(await agent.run({ process: mock })).toBe(1);
+  expect(mock.stderr.text).toContain('runs as root');
+});

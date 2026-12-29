@@ -71,7 +71,7 @@ export function connectAgent(
           socket.send(answer);
         }
       } catch {
-        warn('Invalid inventory request.');
+        warn('Cannot answer a request of the Hub.');
       }
     }
     socket.addEventListener('message', (event) => {

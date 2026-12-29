@@ -1,6 +1,7 @@
 import { expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
+import { steps as stepList } from './changes.js';
 import { defineChanges } from './recipe.js';
 import type { Step } from './recipe.js';
 
@@ -174,4 +175,11 @@ test.each([
     // eslint-disable-next-line no-await-in-loop
     await expect(run({}, { handBack: true, managed: {} })).rejects.toThrow();
   }
+});
+
+test('only a step with an action can carry the mark for root', () => {
+  const marked = { ...install, privileged: true } as const;
+  expect(stepList.safeParse([marked]).success).toBe(true);
+  expect(stepList.safeParse([{ ...marked, action: null }]).success).toBe(false);
+  expect(stepList.safeParse([{ ...install, privileged: false }]).success).toBe(false);
 });
