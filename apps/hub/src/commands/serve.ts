@@ -1,9 +1,28 @@
 import { once } from 'node:events';
 import { resolve } from 'node:path';
 
+import type { RunOpenssl } from '@handspike/service/hub-identity.js';
 import { Command } from '@loomcli/core';
+import type { Host } from '@loomcli/core';
 
 import { startHub } from '../hub.js';
+
+// The exit codes of a shell for a program it could not run and for one it did not find.
+const notStarted = new Set([126, 127]);
+
+// Runs the openssl on the Hub's PATH, which opens /dev/stdin by path to read a private key. On Linux
+// `host.spawn` gives a child a socket as standard input, and Linux refuses to open one by path. The
+// shell gives openssl a pipe instead, and the key stays out of every argument and file. This works
+// around Loom: start openssl directly once Loom's LM-s193 is released.
+function opensslOf(host: Pick<Host, 'spawn'>): RunOpenssl {
+  return async (args, input) => {
+    const script = '/bin/cat | openssl "$@"';
+    const result = await host.spawn('/bin/sh', ['-c', script, 'sh', ...args], { input }).exited;
+    return result.kind === 'exited' && !notStarted.has(result.code)
+      ? { code: result.code, stderr: result.stderr.text, stdout: result.stdout.text }
+      : { code: undefined, stderr: '', stdout: '' };
+  };
+}
 
 export const serveCommand = new Command('serve', {
   description: 'Start the Hub in the foreground.',
@@ -19,12 +38,7 @@ export const serveCommand = new Command('serve', {
     const server = await startHub(
       resolve(host.cwd, options.state),
       options.listen,
-      async (args, input) => {
-        const result = await host.spawn('openssl', args, { input }).exited;
-        return result.kind === 'exited'
-          ? { code: result.code, stderr: result.stderr.text, stdout: result.stdout.text }
-          : { code: undefined, stderr: '', stdout: '' };
-      },
+      opensslOf(host),
       (message) => {
         void out.warn(message);
       },
