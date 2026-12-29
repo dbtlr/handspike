@@ -90,7 +90,8 @@ export function inventoryRunner(
     if (result && 'kind' in result && result.kind === 'planned' && needsRoot(result.steps)) {
       const { steps } = result;
       const reason = helperProblem(paths.socket, sudo) ?? refusal(paths, task.code, steps);
-      return reason ? { kind: 'blocked', reason, steps } : result;
+      // Keep what else the recipe answered, such as the lost steps that it confirmed.
+      return reason ? { ...result, kind: 'blocked', reason } : result;
     }
     return result;
   }

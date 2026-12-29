@@ -93,6 +93,28 @@ test('an apply with a lost result adopts what it did, names it, and finishes the
   ]);
 });
 
+test('a step found done after a lost result is verified without a claim about its cause', async () => {
+  const w = await packages('slow');
+  w.on('go');
+  await w.connect(true, true);
+  await w.apply();
+  w.off('go');
+  writeFileSync(join(w.dir, 'installed.json'), '[]');
+  const request = w.apply();
+  await expect.poll(w.actions).toEqual(['install slow', 'install slow']);
+  await w.disconnect();
+  await request;
+  w.on('go');
+  await w.connect(true, true);
+  const last = (await ended(w)).at(-1);
+  expect(last).toMatchObject({
+    outcome: 'verified',
+    steps: [{ action: 'install', attribution: 'unconfirmed', key: 'slow', outcome: 'verified' }],
+  });
+  expect(last).not.toHaveProperty('needsReview');
+  expect(await w.plan()).not.toHaveProperty('exact');
+});
+
 test('a second lost result ends an apply without another plan', async () => {
   const w = await packages('slow');
   await w.connect(true, true);
@@ -144,7 +166,7 @@ test('a reviewed plan that waits for a busy Hub keeps its exact steps and its st
   w.want('jq', 'unseen');
   w.on('go');
   expect((await first).outcome).toBe('verified');
-  expect((await second).outcome).toBe('stale');
+  expect(await second).toMatchObject({ needsReview: true, outcome: 'stale' });
   expect(w.actions()).toEqual(['install slow']);
 });
 

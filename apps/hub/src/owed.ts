@@ -5,6 +5,11 @@ import { z } from 'zod';
 const text = z.string();
 /** What the Hub needs to continue an entry that is still owed. It never appears in history. */
 export const work = z.strictObject({
+  /**
+   * With exact review, what an apply that was sent is bound to. The revision follows the managed
+   * records that this apply saved itself.
+   */
+  approval: z.strictObject({ authority, revision: text }).optional(),
   /** How often the result of a whole command was lost. It limits an apply. */
   losses: z.number().int(),
   /** The items whose result was lost once, with the action that was sent for each. */
@@ -36,7 +41,9 @@ export const reasons = {
   inFlight: 'No verified reply yet.',
   lost: 'The result was lost and could not be established. Check the Node.',
   queued: 'Waiting for its turn.',
+  review: 'What is left differs from what was approved. Plan again.',
   undefined: 'Restore the missing Node definition.',
+  unreviewed: 'This recipe changes only what was reviewed. Plan again while the Node is connected.',
   withdrawn: 'Waiting for the result of the action already sent.',
 } as const;
 export const newWork = (order: number, schedule: string | null = null): Work => ({

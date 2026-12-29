@@ -1,5 +1,5 @@
 // A stand-in for the root helper of a Node: the same code behind a socket, without root or systemd.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 // eslint-disable-next-line @loomcli/host-bypass -- The stand-in owns its files as the test's account.
 import { userInfo } from 'node:os';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 
 import { buildRecipe } from '@handspike/hub/src/fleet.js';
 import { bundleDigest } from '@handspike/service/bundle-digest.js';
-import { onTestFinished } from 'vite-plus/test';
+import { expect, onTestFinished } from 'vite-plus/test';
 
 import { approve } from './approvals.js';
 import type { PrivilegedPaths } from './approvals.js';
@@ -23,8 +23,17 @@ export function privilegedNode(dir: string): PrivilegedPaths {
   };
 }
 
-/** `write` needs root and `note` does not. The label of the group chooses the steps. */
-export async function privilegedSetup() {
+const CONFIRM = `,
+ async confirm(lost){
+  const done=readFileSync(LOG,'utf8')
+  return lost.filter(s=>done.includes(s.action+' '+s.key+' ')).map(s=>({key:s.key,after:'seen',state:s.reason}))
+ }`;
+
+/**
+ * `write` needs root and `note` does not. The label of the group chooses the steps. With `confirms`
+ * the recipe requires exact review, and its log tells which steps are done.
+ */
+export async function privilegedSetup({ confirms = false } = {}) {
   const w = await changeSetup();
   const paths = privilegedNode(w.dir);
   const log = join(w.dir, 'log');
@@ -38,19 +47,19 @@ export async function privilegedSetup() {
     `${inventory}
 import {defineChanges} from '@handspike/api/recipe.js'
 import {text} from './library.js'
-import {appendFileSync,existsSync} from 'node:fs'
+import {appendFileSync,existsSync,readFileSync} from 'node:fs'
 export const changes=defineChanges({
  input:z.strictObject({label:z.string()}), state:z.string(),
  async plan({groups,managed}){
   const label=groups.common?.label??'none'
   const step=(key,action,extra={})=>({key,before:managed[key]??null,action:managed[key]===label?null:action,reason:label,...(managed[key]===label?{}:extra)})
-  return [step('a','write',{privileged:true}),...(label.startsWith('mixed')?[step('b','note')]:[])]
+  return [step('a','write',{privileged:true}),...(label.startsWith('mixed')?[step('b','note')]:label.startsWith('both')?[step('b','write',{privileged:true})]:[])]
  },
  async apply(step){
   appendFileSync(${JSON.stringify(log)},step.action+' '+step.key+' '+text+'\\n')
-  while(step.reason==='wait'&&!existsSync(${JSON.stringify(go)})) await Bun.sleep(20)
+  while(step.reason.endsWith('wait')&&!existsSync(${JSON.stringify(go)})) await Bun.sleep(20)
   return {outcome:'verified',state:step.reason,after:text}
- }
+ }${confirms ? CONFIRM.replace('LOG', JSON.stringify(log)) : ''}
 })`,
   );
   // Without real accounts: run the switched command as it is, and let `id` name another account.
@@ -66,7 +75,7 @@ export const changes=defineChanges({
         : w.host.spawn(name, args, options);
     },
   };
-  const ending = new AbortController();
+  let ending = new AbortController();
   const server = createServer({ allowHalfOpen: true }, (peer) => {
     const chunks: Buffer[] = [];
     peer.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -88,12 +97,20 @@ export const changes=defineChanges({
     ending.abort();
     server.close();
   });
+  const last = join(paths.held, 'last.json');
   const digestNow = async () => bundleDigest(await buildRecipe(w, 'sample'));
   return {
     ...w,
     allow: async (...actions: string[]) =>
       approve(paths, 'sample', { actions, bundle: await digestNow() }),
     connectAgent: async () => w.connect(true, true, false, { host, paths }),
+    /** The helper stops in the middle of a change and leaves no result, as in a power failure. */
+    crash: async () => {
+      ending.abort();
+      ending = new AbortController();
+      await expect.poll(() => existsSync(last)).toBe(true);
+      rmSync(last);
+    },
     digestNow,
     go: () => writeFileSync(go, ''),
     label: (label: string) => {
@@ -104,7 +121,7 @@ export const changes=defineChanges({
     log: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
     paths,
     privilegedHost: host,
-    saved: () => existsSync(join(paths.held, 'last.json')),
+    saved: () => existsSync(last),
   };
 }
 

@@ -183,3 +183,56 @@ test('only a step with an action can carry the mark for root', () => {
   expect(stepList.safeParse([{ ...marked, action: null }]).success).toBe(false);
   expect(stepList.safeParse([{ ...install, privileged: false }]).success).toBe(false);
 });
+
+test('a recipe with confirm asks for exact review and plans with what it confirms', async () => {
+  const seen: unknown[] = [];
+  let answer: { after: string; key: string; state: string | null }[] = [];
+  const run = defineChanges({
+    async apply() {
+      return { outcome: 'failed', reason: 'Not used.' };
+    },
+    async confirm(lost, context) {
+      seen.push([lost.map((s) => s.key), context.managed]);
+      return answer;
+    },
+    input: z.number(),
+    async plan({ managed }) {
+      seen.push(managed);
+      return Object.hasOwn(managed, 'stop') ? { blocked: 'Stopped.' } : [keep];
+    },
+    state: z.string(),
+  });
+  expect(await run(groups, request)).toEqual({ exact: true, kind: 'planned', steps: [keep] });
+  answer = [
+    { after: '1', key: 'new', state: 'mine' },
+    { after: 'gone', key: 'old', state: null },
+  ];
+  const lost = [install, remove];
+  seen.length = 0;
+  expect(await run(groups, { ...request, lost })).toEqual({
+    confirmed: answer,
+    exact: true,
+    kind: 'planned',
+    steps: [keep],
+  });
+  expect(seen).toEqual([[['new', 'old'], { old: 'existing' }], { new: 'mine' }]);
+  const stop = { ...install, key: 'stop' };
+  answer = [{ after: '1', key: 'stop', state: 'x' }];
+  expect(await run(groups, { ...request, lost: [stop] })).toEqual({
+    confirmed: answer,
+    exact: true,
+    kind: 'blocked',
+    reason: 'Stopped.',
+  });
+  // A key that was not asked for, one that is repeated and a state that the schema rejects.
+  await expect(run(groups, { ...request, lost })).rejects.toThrow();
+  answer = [answer[0]!, answer[0]!];
+  await expect(run(groups, { ...request, lost: [stop] })).rejects.toThrow();
+  answer = JSON.parse('[{"after":"1","key":"stop","state":5}]');
+  await expect(run(groups, { ...request, lost: [stop] })).rejects.toThrow();
+});
+
+test('a recipe without confirm confirms nothing and reports no exact review', async () => {
+  const { run } = fixture();
+  expect(await run(groups, { ...request, lost: [install] })).toEqual({ kind: 'planned', steps });
+});

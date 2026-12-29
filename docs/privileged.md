@@ -6,7 +6,7 @@ This needs Linux with systemd. On any other Node a privileged step is always ref
 
 ## How a privileged change runs
 
-A recipe [marks each step that needs root](changes.md#recipe-interface). A preview shows the mark as `"privileged": true`. When a reviewed apply has a marked action, the Agent sends the whole apply to a root helper, and the other steps of that apply run as root too. So every action that such an apply can hold needs approval, marked or not. An apply without a marked action runs under the recipe account, as before. Inventory, previews and [tasks](tasks.md) never use the helper.
+A recipe [marks each step that needs root](changes.md#recipe-interface). A preview shows the mark as `"privileged": true`. When a reviewed apply has a marked action, the Agent sends the whole apply to a root helper, and the other steps of that apply run as root too. So every action that such an apply can hold needs approval, marked or not. An apply without a marked action runs under the recipe account, as before. Inventory, previews, [tasks](tasks.md) and the [confirmation](changes.md#exact-review) of a lost result never use the helper.
 
 systemd starts the helper when the Agent connects to a socket that only the Agent's own account can open. Before the helper loads any recipe code it checks that:
 
@@ -25,7 +25,7 @@ It then runs the recipe's planner as root and compares every step with the revie
 - **An approval does not cover inputs.** The groups in `fleet.json` are not part of the bundle. An edit there needs a new plan and review, not a new approval. The Node does not check who chose the inputs. The Hub sends them, so approve only code that is safe as root for every input it accepts. Keep declarations and public keys in the inputs, not in recipe code.
 - **The Agent's account is trusted to pass on the review.** A process under that account can ask approved code for approved actions, with inputs of its choice, without a review. It cannot make the helper load code that is not approved. So give the Agent an account that runs nothing else.
 
-An approval replaces no other permission. The Agent still needs `--allow-apply`, and each plan still needs review.
+This code approval replaces no other permission. The Agent still needs `--allow-apply`, and each plan still needs its own review and approval.
 
 ## Prepare a Node
 

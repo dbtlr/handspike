@@ -1,0 +1,2 @@
+- Let a recipe require exact review with the optional `confirm` callback of its `changes`. An owed change of that recipe runs only as the steps you approved, also after a disconnect, a restart or a lost result, and otherwise ends and asks for a new review. The apt example requires it. Recipes without the callback still follow `fleet.json`.
+- Show in the results of `handspike plan`, `handspike apply` and `handspike history`, through the CLI or MCP, when a plan is bound to its `exact` steps, when a verified step has an `unconfirmed` cause, and when an apply `needsReview`.

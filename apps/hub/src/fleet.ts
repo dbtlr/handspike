@@ -188,6 +188,7 @@ export async function resolveFleet(
   const code = await buildRecipe(source, name);
   const bundle = bundleDigest(code);
   return {
+    bundle,
     code,
     nodes: new Set(Object.keys(workspace.parse(config).nodes)),
     settings,

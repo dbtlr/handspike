@@ -123,6 +123,36 @@ test('a change that ended while no Agent ran is reported by the next one', async
   expect(w.log()).toHaveLength(1);
 });
 
+test('a lost result is confirmed without root, and what is left still needs the approval', async () => {
+  const w = await privilegedSetup({ confirms: true });
+  w.label('both wait');
+  await w.connectAgent();
+  await w.allow('write');
+  const request = w.apply((await w.preview()).planId);
+  await expect.poll(w.log).toEqual(['write a one']);
+  await w.disconnect();
+  await request;
+  await w.crash();
+  withdraw(w.paths, 'sample');
+  await w.connectAgent();
+  const [attempt] = await ended(w);
+  expect(attempt).toMatchObject({
+    steps: [
+      { after: 'seen', attribution: 'unconfirmed', key: 'a', outcome: 'verified' },
+      { key: 'b' },
+    ],
+  });
+  expect(reasonOf(attempt!)).toContain('has not approved');
+  expect(w.log()).toEqual(['write a one']);
+  // The confirmed step stays recorded, so the next review holds only the other one.
+  w.go();
+  await w.allow('write');
+  const next = await w.preview();
+  expect(next.steps).toMatchObject([{ action: null, key: 'a' }, { action: 'write' }]);
+  expect((await w.apply(next.planId)).outcome).toBe('verified');
+  expect(w.log()).toEqual(['write a one', 'write b one']);
+});
+
 test('a Node without a private helper refuses, and never falls back to the recipe account', async () => {
   const w = await privilegedSetup();
   await w.connectAgent();
