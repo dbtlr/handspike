@@ -11,8 +11,7 @@ const env = {
   PATH: '/usr/sbin:/usr/bin:/sbin:/bin',
 };
 const options = [
-  // The recipe waits for a lock itself. Apt 3.2 would add a wait of its own.
-  ['DPkg::Lock::Timeout', '0'],
+  ['DPkg::Lock::Timeout', '60'],
   // Keep a configuration file that was edited on the Node.
   ['Dpkg::Options::', '--force-confdef'],
   ['Dpkg::Options::', '--force-confold'],

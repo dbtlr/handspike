@@ -191,9 +191,9 @@ echo 'DPkg::Pre-Install-Pkgs:: "echo site-hook >> /srv/out/config";' > /etc/apt/
   expect((await plan()).steps.every((step) => step.action === null)).toBe(true);
   note('an approved install with a new dependency matches the log of dpkg');
 
-  // Differences that appear after the last plan on the Node, while apt waits for the lock. The Node
-  // also drops every hook of the list, as a site may do.
-  await must(`echo '#clear DPkg::Pre-Install-Pkgs;' > /etc/apt/apt.conf.d/99lab`);
+  // Differences that appear after the last plan on the Node, while apt waits for the lock. The hooks
+  // of the Node stay, and one of them runs the configuration script of every new package.
+  const dropHooks = '/etc/apt/apt.conf.d/99lab';
   const races: {
     change: string;
     name: string;
@@ -204,8 +204,10 @@ echo 'DPkg::Pre-Install-Pkgs:: "echo site-hook >> /srv/out/config";' > /etc/apt/
     reason: RegExp;
   }[] = [
     {
+      after: `rm ${dropHooks}`,
+      before: `echo '#clear DPkg::Pre-Install-Pkgs;' > ${dropHooks}`,
       change: `deb dep 2.0 arm64 'Conflicts: bystander\\n'; index`,
-      name: 'an extra removal',
+      name: 'an extra removal, on a Node that drops all hooks',
       reason: /remove bystander:arm64/u,
     },
     {
@@ -312,7 +314,11 @@ rm -f /run/race /srv/out/race; : > /srv/out/config`);
     const scripts = await must('cat /srv/out/config');
     // eslint-disable-next-line no-await-in-loop
     const files = await must('ls -d /var/lib/handspike-apt-* 2>/dev/null || true');
-    const quiet = ['an extra removal', 'a replacement for a dependency', 'a failed download'];
+    const quiet = [
+      'an extra removal, on a Node that drops all hooks',
+      'a replacement for a dependency',
+      'a failed download',
+    ];
     // eslint-disable-next-line no-await-in-loop
     const kept = !quiet.includes(name) || (await database()) === known;
     // eslint-disable-next-line no-await-in-loop
