@@ -8,6 +8,7 @@ test('parseArgs reads up with repeated --only, and status and down alone', () =>
     command: 'up',
     only: ['macos', 'linux'],
   });
+  expect(parseArgs(['up', '--only', 'ubuntu'])).toEqual({ command: 'up', only: ['ubuntu'] });
   expect(parseArgs(['status'])).toEqual({ command: 'status' });
   expect(parseArgs(['down'])).toEqual({ command: 'down' });
 });

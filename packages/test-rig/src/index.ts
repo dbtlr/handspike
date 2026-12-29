@@ -1,3 +1,4 @@
+import { DEFAULT_CACHE_DIR, prepareCloudImage } from './cloud.ts';
 import { systemHost } from './host.ts';
 import { down as rigDown, status as rigStatus, up as rigUp } from './rig.ts';
 import type { DownOptions, RigDeps, RigOptions, UpOptions } from './rig.ts';
@@ -14,7 +15,11 @@ function generatePassword(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(18))).toString('base64url');
 }
 
-const deps: RigDeps = { generatePassword, host: systemHost };
+const deps: RigDeps = {
+  generatePassword,
+  host: systemHost,
+  prepareCloudImage: (image) => prepareCloudImage(systemHost, image, DEFAULT_CACHE_DIR),
+};
 
 /** Start the test machines; resolves once each accepts a password login with sudo. */
 export function up(options: UpOptions = {}): Promise<Rig> {

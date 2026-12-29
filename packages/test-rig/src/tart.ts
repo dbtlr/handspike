@@ -49,17 +49,29 @@ export async function cloneVm(host: Host, image: string, name: string): Promise<
   await tart(host, ['clone', image, name]);
 }
 
+/** Create a Linux VM with an empty disk. */
+export async function createVm(host: Host, name: string, diskGb: number): Promise<void> {
+  await tart(host, ['create', name, '--linux', '--disk-size', String(diskGb)]);
+}
+
+/** Size a new VM and, when given one, put a copy of a raw disk in it. */
 export async function configureVm(
   host: Host,
   name: string,
   size: { cpu: number; memoryMb: number },
+  disk?: string,
 ): Promise<void> {
-  await tart(host, ['set', name, '--cpu', String(size.cpu), '--memory', String(size.memoryMb)]);
+  const sizes = ['--cpu', String(size.cpu), '--memory', String(size.memoryMb)];
+  await tart(host, ['set', name, ...sizes, ...(disk === undefined ? [] : ['--disk', disk])]);
 }
 
-/** Boot the VM in the background with no window and no shared clipboard. */
-export function startVm(host: Host, name: string, logFile: string): Launched {
-  return host.launch(['tart', 'run', name, '--no-graphics', '--no-clipboard'], logFile);
+/**
+ * Boot the VM in the background with no window and no shared clipboard. `seed` is a disc that the
+ * VM can read and not write.
+ */
+export function startVm(host: Host, name: string, logFile: string, seed?: string): Launched {
+  const disc = seed === undefined ? [] : [`--disk=${seed}:ro`];
+  return host.launch(['tart', 'run', name, '--no-graphics', '--no-clipboard', ...disc], logFile);
 }
 
 /** The VM's address on the Mac's private network; waits up to `waitSeconds` for it. */

@@ -2,10 +2,11 @@
 
 The test rig starts throwaway test machines on the development Mac, so that work on the Hub and the Agent is tried on a fresh machine before it touches a real Node.
 
-The rig has two test machines, both [Tart](https://tart.run) virtual machines cloned from Cirrus Labs base images pinned by digest:
+The rig has three test machines, all [Tart](https://tart.run) virtual machines on arm64. The first two start by default:
 
-- `handspike-rig-linux-<owner>`: Debian 13, booting systemd.
-- `handspike-rig-macos-<owner>`: macOS 15, with Remote Login on.
+- `handspike-rig-linux-<owner>`: Debian 13, booting systemd. Cloned from a Cirrus Labs base image pinned by digest.
+- `handspike-rig-macos-<owner>`: macOS 15, with Remote Login on. Cloned from a Cirrus Labs base image pinned by digest.
+- `handspike-rig-ubuntu-<owner>`: Ubuntu 26.04 LTS, started with `--only ubuntu`. Made from Ubuntu's own cloud image, as [The Ubuntu image](#the-ubuntu-image) describes.
 
 `<owner>` is eight hexadecimal digits, a hash of the path of the state directory that the rig was started with. The name of a test machine therefore tells which state directory it belongs to, and which checkout when that is the checkout's default state directory.
 
@@ -13,7 +14,7 @@ The rig mounts no Mac folder into a test machine, and starts it with `--no-graph
 
 Each test machine accepts an SSH password login to an administrator account named `user`, whose `sudo` asks for the same password. That password is the test machine's bootstrap credential. The rig generates it when the test machine starts and keeps it only in the rig's state directory, so the repository holds no credential. It reaches the test machine on the standard input of `tart exec`, never in a command's arguments or environment on the Mac.
 
-The base images come with an account named `admin` whose password is publicly known. Before `up` returns, the rig configures each test machine to refuse SSH logins to it. Until then, from boot, that login is open on the test machine's address on the Mac's private network. The rig keeps using `admin` only through `tart exec`, which acts as the machine's console.
+The Cirrus Labs base images come with an account named `admin` whose password is publicly known. Before `up` returns, the rig configures each test machine to refuse SSH logins to it. Until then, from boot, that login is open on the test machine's address on the Mac's private network. The rig keeps using `admin` only through `tart exec`, which acts as the machine's console. The Ubuntu test machine has no such account: `user` is its only account with a password, and `tart exec` acts as root.
 
 Each start generates new SSH host keys, so every test machine has an identity of its own.
 
@@ -21,16 +22,16 @@ On macOS, SSH access does not imply a desktop session. Run the Agent in the fore
 
 ## Requirements
 
-- macOS on Apple silicon, with Tart 2.42 or later. The first start pulls the base images: about 2 GB for Debian and 30 GB for macOS.
+- macOS on Apple silicon, with Tart 2.42 or later. The first start pulls the base images: about 2 GB for Debian and 30 GB for macOS. The first Ubuntu start downloads 0.9 GB.
 - OpenSSH 8.4 or later, for `SSH_ASKPASS_REQUIRE`.
 
-macOS runs at most two macOS virtual machines at once, and other projects on the Mac may hold one of them. When none is free, the macOS test machine cannot start, and `up` fails with Tart's error. The Linux test machine does not count against that limit.
+macOS runs at most two macOS virtual machines at once, and other projects on the Mac may hold one of them. When none is free, the macOS test machine cannot start, and `up` fails with Tart's error. The Debian and Ubuntu test machines do not count against that limit.
 
 ## Commands
 
 Run these from the repository root.
 
-- `bun run rig:up`: start both test machines, then print how to reach each. Add `--only linux` or `--only macos` to start one.
+- `bun run rig:up`: start the Debian and macOS test machines, then print how to reach each. Add `--only linux`, `--only macos` or `--only ubuntu` to start one. Repeat `--only` to start several, such as `--only linux --only ubuntu`.
 - `bun run rig:status`: print how to reach this checkout's test machines, or `No test rig runs.` when no test machine exists on the Mac. It exits with status 1 when this checkout's state and its virtual machines disagree, and names `rig:down`. It also exits with status 1 when only another rig exists, and names that rig's owner.
 - `bun run rig:down`: stop and remove this checkout's test machines and the rig's state. It never removes a test machine that another checkout started. When only those exist and this checkout has no state to clear, it removes nothing, names their owner, and exits with status 1.
 - `bun run rig:down --guest <name>`: remove one test machine, whoever started it. Read [Remove an abandoned test machine](#remove-an-abandoned-test-machine) first.
@@ -39,9 +40,20 @@ There is one rig on the Mac at a time. `up` refuses to start while any test mach
 
 `down` succeeds when no test machine exists, and when it only clears state that an earlier rig of this checkout left behind. It needs no `rig.json`, so it also removes the test machines of an interrupted `up`. It keeps the state and exits with status 1 when `rig.json` names a test machine that still exists but whose `<owner>` is not this checkout's. That happens when the checkout was moved while its rig ran, or when an older version of the rig, which gave names no `<owner>`, started it. [Remove an abandoned test machine](#remove-an-abandoned-test-machine) says what to do.
 
-When `up` fails partway, it removes the virtual machines it cloned and its own state files before it reports the failure. If a virtual machine's `tart run` ends while `up` waits on it, `up` stops waiting on that machine and fails with Tart's log, once the other test machine has finished starting. When a failed `up` leaves a test machine of its own behind, its error names it and `rig:down`; when removing them fails too, the error gives both failures and `rig:down`.
+When `up` fails partway, it removes the virtual machines it cloned and its own state files before it reports the failure. If a virtual machine's `tart run` ends while `up` waits on it, `up` stops waiting on that machine and fails with Tart's log, once the other test machines have finished starting. When a failed `up` leaves a test machine of its own behind, its error names it and `rig:down`; when removing them fails too, the error gives both failures and `rig:down`.
 
-Once the base images are cached, `up` starts both test machines in about 30 seconds, and `down` removes them in under a second.
+Once the base images are cached, `up` starts the default test machines in about 30 seconds, and `down` removes them in under a second.
+
+### The Ubuntu image
+
+Cirrus Labs publishes no image for Ubuntu 26.04, so the rig starts from the cloud image that Canonical publishes. `src/machines.ts` pins the image and the package of Tart's guest agent by SHA-256. The first start downloads and checks both, then keeps two files in `~/Library/Caches/handspike-test-rig/`, which every checkout shares:
+
+- The image as a raw disk, because Tart cannot run the published qcow2 format. The disk has never booted, and each test machine starts from its own copy.
+- A cloud-init seed disc, which the test machine can only read. It installs the guest agent at the first boot and creates no account. It holds no secret.
+
+A changed pin makes a new folder there. Delete the old one by hand when no Ubuntu test machine runs, because a running one still has its seed disc attached.
+
+To move to a newer image, or when the pinned one is no longer published, take a dated folder from <https://cloud-images.ubuntu.com/releases/resolute/>, check the signature of its `SHA256SUMS` against the key that `src/machines.ts` names, and change the URL and the checksum together. Then run the integration test.
 
 ### Wait for a busy rig
 
@@ -105,7 +117,7 @@ The rig keeps its state in `.scratch/test-rig/` at the repository root, which gi
 Tests import the same operations from `@handspike/test-rig`.
 
 ```ts
-type MachineKind = 'linux' | 'macos';
+type MachineKind = 'linux' | 'macos' | 'ubuntu';
 
 type Machine = {
   name: string; // handspike-rig-<kind>-<owner>
@@ -129,7 +141,7 @@ type RigOptions = {
 };
 
 type UpOptions = RigOptions & {
-  only?: MachineKind[]; // defaults to both
+  only?: MachineKind[]; // defaults to linux and macos
 };
 
 type DownOptions = RigOptions & {
@@ -155,7 +167,7 @@ Leave `HANDSPIKE_RIG` unset for `bun run verify`. Only run the real integration 
 
 When you add or change a rig test, break the part it covers once and see the test fail. Otherwise it can pass because something else produced the expected result.
 
-`bun run test` runs the unit tests. With no rig running, run the integration test from `packages/test-rig`. It starts a real rig, logs in to each test machine with its password, and removes the rig, twice:
+`bun run test` runs the unit tests. With no rig running, run the integration test from `packages/test-rig`. It starts a real rig of all three test machines, logs in to each with its password, and removes the rig, twice:
 
 ```sh
 HANDSPIKE_RIG=1 bun --bun vp test --run src/rig.integration.test.ts

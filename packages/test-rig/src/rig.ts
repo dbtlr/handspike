@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { CLOUD_DISK_GB } from './cloud.ts';
+import type { CloudImage, PreparedImage } from './cloud.ts';
 import { HOST_KEYS_COMMAND, parseHostKeys, setupScript } from './guest.ts';
 import type { Host, Launched } from './host.ts';
 import {
@@ -34,6 +36,7 @@ import type { Machine, Rig } from './state.ts';
 import {
   cloneVm,
   configureVm,
+  createVm,
   deleteVm,
   execInVm,
   listVms,
@@ -50,7 +53,7 @@ export type RigOptions = {
 };
 
 export type UpOptions = RigOptions & {
-  /** The test machines to start; both when omitted. */
+  /** The test machines to start; Debian and macOS when omitted. */
   only?: MachineKind[];
 };
 
@@ -63,6 +66,7 @@ export type DownOptions = RigOptions & {
 export type RigDeps = {
   host: Host;
   generatePassword: () => string;
+  prepareCloudImage: (image: CloudImage) => Promise<PreparedImage>;
 };
 
 /** A failure the operator resolves, such as a rig that already exists. */
@@ -146,7 +150,7 @@ function watchVm(name: string, launched: Launched, log: string): VmWatch {
 type Started = { machine: Machine; vm: VmWatch };
 
 /**
- * Clone, boot, and set up one test machine, up to the point where SSH should accept a login.
+ * Create, boot, and set up one test machine, up to the point where SSH should accept a login.
  * Adds the VM's name to `cloned` as soon as it exists, so a failed `up` removes only its own VMs.
  */
 async function startMachine(
@@ -160,11 +164,19 @@ async function startMachine(
   const password = deps.generatePassword();
   writeCredential(stateDir, name, password);
 
-  await cloneVm(host, spec.image, name);
-  cloned.push(name);
-  await configureVm(host, name, spec);
+  const { image } = spec;
+  let prepared: PreparedImage | undefined;
+  if (typeof image === 'string') {
+    await cloneVm(host, image, name);
+    cloned.push(name);
+  } else {
+    prepared = await deps.prepareCloudImage(image);
+    await createVm(host, name, CLOUD_DISK_GB);
+    cloned.push(name);
+  }
+  await configureVm(host, name, spec, prepared?.disk);
   const log = logPath(stateDir, name);
-  const vm = watchVm(name, startVm(host, name, log), log);
+  const vm = watchVm(name, startVm(host, name, log, prepared?.seed), log);
   const { signal } = vm;
 
   try {

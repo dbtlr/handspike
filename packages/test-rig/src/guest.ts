@@ -3,8 +3,8 @@ import type { MachineKind } from './machines.ts';
 
 // Each script runs as root inside a fresh test machine, through `tart exec -i <vm> sudo sh -c`.
 // It reads the bootstrap credential from its standard input, so the password never appears in a
-// command line on the Mac. It creates the rig's administrator, refuses SSH logins to the image's
-// account, and replaces the host keys that every clone of the image shares.
+// command line on the Mac. It creates the rig's administrator, refuses SSH logins to the
+// account that Cirrus Labs images ship with, and replaces the host keys that every clone of the image shares.
 
 const LINUX_SETUP = `set -eu
 IFS= read -r password
@@ -28,7 +28,7 @@ ssh-keygen -A >/dev/null
 `;
 
 export function setupScript(kind: MachineKind): string {
-  return kind === 'linux' ? LINUX_SETUP : MACOS_SETUP;
+  return kind === 'macos' ? MACOS_SETUP : LINUX_SETUP;
 }
 
 /** Prints every SSH host public key, one per line. */

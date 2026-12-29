@@ -1,9 +1,9 @@
 import { down, status, up } from './index.ts';
-import { isMachineKind } from './machines.ts';
+import { isMachineKind, MACHINE_KINDS } from './machines.ts';
 import type { MachineKind } from './machines.ts';
 import { formatRig } from './report.ts';
 
-const USAGE = 'usage: rig up [--only linux|macos]... | rig status | rig down [--guest <name>]\n';
+const USAGE = `usage: rig up [--only ${MACHINE_KINDS.join('|')}]... | rig status | rig down [--guest <name>]\n`;
 
 export type CliCommand =
   | { command: 'up'; only: MachineKind[] }
@@ -48,7 +48,7 @@ export function parseArgs(args: readonly string[]): CliCommand {
       throw new UsageError(`unknown option ${flag}`);
     }
     if (value === undefined || !isMachineKind(value)) {
-      throw new UsageError('--only takes linux or macos');
+      throw new UsageError(`--only takes one of ${MACHINE_KINDS.join(', ')}`);
     }
     only.push(value);
   }

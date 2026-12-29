@@ -7,6 +7,7 @@ import { describe, expect, test } from 'vite-plus/test';
 import { systemHost } from './host.ts';
 import { askpassEnv, down, sshArgs, status, up } from './index.ts';
 import type { Machine, Rig } from './index.ts';
+import { MACHINE_KINDS } from './machines.ts';
 import { readPassword } from './state.ts';
 
 // Starts real VMs, so it runs only on a Mac with Tart, and only when asked: HANDSPIKE_RIG=1.
@@ -28,6 +29,18 @@ async function loginReport(rig: Rig, machine: Machine): Promise<string> {
   return result.stdout;
 }
 
+/** The accounts on a Linux test machine that a password can log in to. */
+async function accountsWithPassword(rig: Rig, kind: Machine['kind']): Promise<string[]> {
+  const name = rig.machines.find((machine) => machine.kind === kind)?.name ?? '';
+  const shadow = await systemHost.run(['tart', 'exec', name, 'sudo', 'cat', '/etc/shadow']);
+  expect(shadow.code).toBe(0);
+  return shadow.stdout
+    .split('\n')
+    .map((line) => line.split(':'))
+    .filter(([, hash]) => hash !== undefined && !/^[!*]/u.test(hash))
+    .map(([account]) => account!);
+}
+
 /** A login that trusts an empty known_hosts file must be refused before any password is sent. */
 async function refusedWithoutRecordedKeys(
   machine: Machine,
@@ -43,11 +56,13 @@ async function refusedWithoutRecordedKeys(
 
 /** One full cycle: up, a password login with sudo on each test machine, down. Returns the host keys. */
 async function cycle(stateDir: string): Promise<string[]> {
-  const rig = await up({ stateDir });
+  const rig = await up({ only: [...MACHINE_KINDS], stateDir });
   try {
-    expect(rig.machines.map((machine) => machine.kind)).toEqual(['linux', 'macos']);
+    expect(rig.machines.map((machine) => machine.kind)).toEqual([...MACHINE_KINDS]);
     const reports = await Promise.all(rig.machines.map((machine) => loginReport(rig, machine)));
-    expect(reports).toEqual(['user\ndenyusers admin\n', 'user\ndenyusers admin\n']);
+    expect(reports).toEqual(rig.machines.map(() => 'user\ndenyusers admin\n'));
+    // Debian's image has an account of its own, which the rig bars from SSH instead.
+    expect(await accountsWithPassword(rig, 'ubuntu')).toEqual(['user']);
     // Outside the state directory, so `down` still leaves that directory empty and removes it.
     const emptyKnownHosts = join(makeScratchDirectory('test-rig-known-hosts'), 'empty_known_hosts');
     writeFileSync(emptyKnownHosts, '');
