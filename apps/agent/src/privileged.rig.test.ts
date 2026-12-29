@@ -375,7 +375,9 @@ SH`);
     .poll(async () => (await hub.attempts()).at(-1)?.outcome, { timeout: 60_000 })
     .toBe('verified');
   await must('touch /run/late-go');
-  await expect.poll(async () => must(`${active} || true`), { timeout: 20_000 }).toBe('0');
+  // A helper that still waits is not `running`, so look for any.
+  const helpers = "systemctl list-units --all --plain --no-legend 'handspike-privileged@*' | wc -l";
+  await expect.poll(async () => must(helpers), { timeout: 30_000 }).toBe('0');
   expect((await log()).split('\n').filter((line) => line.startsWith('late '))).toHaveLength(1);
   note('a change whose helper started late did not run a second time');
 
