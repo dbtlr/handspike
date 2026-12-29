@@ -10,5 +10,6 @@ WorkingDirectory=/
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
-# A little more than the limit of the helper itself. It ends a change whose program keeps the helper open.
+# A little more than the limit of a change. A helper that only collects a result can end earlier than
+# its own limit, and the Agent asks again. It ends a change whose program keeps the helper open.
 RuntimeMaxSec=2790

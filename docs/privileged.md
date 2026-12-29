@@ -2,7 +2,7 @@
 
 Some changes need root, such as a system package. Handspike never gives root to the account that runs recipes. Instead, the Node keeps a list of the exact recipe code that may make privileged changes, and of the actions it may be asked for. Only root on that Node can change the list. The Hub cannot.
 
-This needs Linux with systemd. On any other Node a privileged step is always refused.
+This needs Linux with systemd and the unified control group hierarchy (cgroup v2), as on Debian 13 and Ubuntu 26.04. On a Node without systemd a privileged step is always refused.
 
 ## How a privileged change runs
 
@@ -17,7 +17,7 @@ systemd starts the helper when the Agent connects to a socket that only the Agen
 - that approval names every action in the request, marked or not
 - the request is for the recipe account that root named in the service unit
 - the socket is open only to its owner, and the owner is not that recipe account
-- no other privileged change holds the helper.
+- no other privileged change holds the helper, and no program of the last one still runs.
 
 It then runs the recipe's planner as root and compares every step with the steps that the Hub sent as reviewed, as [every apply does](changes.md#recipe-interface). A difference refuses the whole plan.
 
@@ -97,5 +97,5 @@ A step or a native change that has started may go on until 45 minutes. Then the 
 No other privileged change starts while a program of the last one still runs, however that one ended. It is refused as busy:
 
 - If the recipe ended without a result, the helper waits for the programs that it left, for as long as the change may take.
-- If the recipe returned a result, the helper passes it on and ends. A program that the recipe left is then stopped by systemd, within 90 seconds. If that program holds the output of the recipe open, the recipe counts as still running.
+- If the recipe returned a result, the helper passes it on and ends. A program that the recipe left is then stopped by systemd, within 90 seconds. If that program holds the output of the recipe open, the recipe counts as still running. systemd then ends the change after 46 minutes and 30 seconds, and the result that the recipe returned counts.
 - If the helper itself was killed, systemd stops its programs in the same way.
