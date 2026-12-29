@@ -547,6 +547,7 @@ export function aptChanges(
 ) {
   return defineChanges({
     async applyAll(steps, context, { startWithin }) {
+      const startBefore = performance.now() + startWithin;
       const { groups, managed } = context;
       const { native } = (await readPackages(reader, [])) ?? {};
       if (!native) {
@@ -558,7 +559,7 @@ export function aptChanges(
         patience,
         replan: async () => plan(reader, context),
         selected: ({ key }) => wanted.has(key),
-        startWithin,
+        startWithin: startBefore - performance.now(),
         stateOf: ({ action, key, proposed }) => {
           const sources = wanted.get(key);
           // An upgraded package without a record was there before, so it is adopted.

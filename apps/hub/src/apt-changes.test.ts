@@ -1,6 +1,11 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { aptChanges } from '../../../examples/inventory/recipes/apt-changes.js';
+import { readArchive } from '../../../examples/inventory/recipes/apt-native.js';
 import type { Reader } from '../../../examples/inventory/recipes/apt-native.js';
 import type { AptRun, RunApt } from '../../../examples/inventory/recipes/apt-transaction.js';
 
@@ -36,6 +41,7 @@ function setup(world: Partial<World>) {
     simulations = {},
   } = world;
   const calls: string[][] = [];
+  let delay = 0;
   const broken = new Set<string>();
   const files = new Map([
     ['/lists/main', 1],
@@ -48,6 +54,7 @@ function setup(world: Partial<World>) {
       return undefined;
     }
     if (rest[0] === '--print-architecture') {
+      await Bun.sleep(delay);
       return 'arm64';
     }
     if (rest[0] === '--compare-versions') {
@@ -55,7 +62,7 @@ function setup(world: Partial<World>) {
       const holds = { eq: left === right, gt: left > right, lt: left < right }[rest[2]!];
       return holds ? '' : undefined;
     }
-    if (program === '/bin/sh') {
+    if (program === '/bin/bash') {
       const file = rest.at(-1)!;
       const [name, , arch] = file.replace('/a/', '').replace('.deb', '').split('_');
       return ['', ...(archives[file] ?? own(name!, arch!))].map((path) => `.${path}`).join('\n');
@@ -135,7 +142,11 @@ function setup(world: Partial<World>) {
     const { exact: _, ...rest } = reply;
     return rest;
   };
-  return { apt, broken, calls, change, files, plan };
+  /** Let dpkg take this long to name its architecture, once per listing. */
+  const slow = (ms: number) => {
+    delay = ms;
+  };
+  return { apt, broken, calls, change, files, plan, slow };
 }
 const record = { adopted: false, sources: ['old'], version: '1.0' };
 const previewOnly = 'Preview only. This recipe can install and upgrade packages, but not yet';
@@ -1095,7 +1106,7 @@ test('two architectures of one library do not count as owners of the paths of ea
 test('paths that cannot be read stop the change', async () => {
   const w = transactionWorld();
   w.apt.run = async (_operands, { check }) => {
-    w.broken.add('/bin/sh');
+    w.broken.add('/bin/bash');
     expect(await check(listed(...reviewedList))).toBe(false);
     return ran();
   };
@@ -1128,4 +1139,78 @@ test.each<[string, (w: ReturnType<typeof transactionWorld>) => void, string]>([
     reason: expect.stringContaining(what),
     results: [verified, verified, verified],
   });
+});
+
+test('the time to start counts from the call, also while dpkg is slow to answer', async () => {
+  const w = transactionWorld();
+  let given = Infinity;
+  w.apt.run = async (_operands, { startWithin }) => {
+    given = startWithin;
+    return ran({ asked: false, late: true });
+  };
+  w.slow(40);
+  await w.apply({ startWithin: 5000 });
+  // The planner and the recipe itself have each asked dpkg by then.
+  expect(given).toBeLessThan(4925);
+});
+
+test.each<[string, (w: ReturnType<typeof transactionWorld>, name: string) => void, string]>([
+  ['outside the steps', (w, name) => w.dpkg(name, ok, '2.0'), 'applied'],
+  ['that is unfinished', () => {}, 'stale'],
+])('a reason with very long names %s is cut and loses no result', async (_case, change, kind) => {
+  const w = transactionWorld();
+  const names = ['x', 'y', 'z'].map((letter) => letter.repeat(200));
+  for (const name of names) {
+    w.dpkg(name, ok, '1.0');
+  }
+  w.apt.run = async (_operands, { check }) => {
+    if (kind === 'stale') {
+      for (const name of names) {
+        w.dpkg(name, 'install ok half-configured', '1.0');
+      }
+      return ran({ asked: false, messages: 'E: Whatever apt says.' });
+    }
+    await check(listed(...reviewedList));
+    w.finish();
+    for (const name of names) {
+      change(w, name);
+    }
+    return ran();
+  };
+  const reply = await w.apply();
+  expect(reply.kind).toBe(kind);
+  expect('reason' in reply && reply.reason).toHaveLength(512);
+  if (reply.kind === 'applied') {
+    expect(reply.results.every((result) => result.outcome === 'verified')).toBe(true);
+  }
+});
+
+test('the list of an archive counts only when every program that reads it succeeds', async () => {
+  const folder = makeScratchDirectory('archive');
+  const file = join(folder, 'whole.tar');
+  writeFileSync(join(folder, 'one'), '1');
+  writeFileSync(join(folder, 'two'), '2');
+  await Bun.spawn(['tar', '-cf', file, './one', './two'], { cwd: folder }).exited;
+  // A stand-in for dpkg-deb. It can stop between two files, where tar takes the rest for the end.
+  const path = join(folder, 'bin');
+  mkdirSync(path);
+  const program = (text: string) =>
+    writeFileSync(join(path, 'dpkg-deb'), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const reader: Reader = {
+    modified: async () => 1,
+    read: async (args) => {
+      const child = Bun.spawn(
+        // The tar of macOS does not know the option.
+        args.map((arg) => arg.replace(' --quoting-style=literal', '')),
+        { env: { PATH: `${path}:/usr/bin:/bin` }, stderr: 'ignore' },
+      );
+      const text = await new Response(child.stdout).text();
+      return (await child.exited) === 0 ? text.trimEnd() : undefined;
+    },
+    release: async () => undefined,
+  };
+  program('cat "$2"');
+  expect(await readArchive(reader, file)).toEqual(['/one', '/two']);
+  program('head -c 1024 "$2"; exit 2');
+  expect(await readArchive(reader, file)).toBeUndefined();
 });

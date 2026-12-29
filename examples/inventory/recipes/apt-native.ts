@@ -410,8 +410,9 @@ export async function readPaths(reader: Reader, native: string) {
 
 /** The paths in an archive, written as dpkg lists them and without the root, or undefined. */
 export async function readArchive(reader: Reader, file: string) {
-  const list = 'dpkg-deb --fsys-tarfile "$1" | tar -t --quoting-style=literal';
-  const report = await reader.read(['/bin/sh', '-c', list, 'sh', file]);
+  // tar takes an archive that stops between two files for a whole one, so dpkg-deb must succeed too.
+  const list = 'set -o pipefail; dpkg-deb --fsys-tarfile "$1" | tar -t --quoting-style=literal';
+  const report = await reader.read(['/bin/bash', '-c', list, 'bash', file]);
   return report
     ?.split('\n')
     .map((path) => `/${path.replace(/^\.?\//u, '').replace(/\/$/u, '')}`)

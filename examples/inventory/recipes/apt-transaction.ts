@@ -23,6 +23,10 @@ export type RunApt = (
   how: { check: (list: string) => Promise<boolean>; startWithin: number },
 ) => Promise<AptRun>;
 
+/** Fit a public reason, because one that is too long would discard the whole answer. */
+const brief = (reason: string) => reason.slice(0, 512);
+const stale = (reason: string) => ({ kind: 'stale' as const, reason: brief(reason) });
+
 /** One entry of the list: what is installed now, what apt would leave, and its archive. */
 type Entry = { file: string; from: string | null; key: string; to: z.infer<typeof target> | null };
 
@@ -160,7 +164,6 @@ async function removable(
 }
 
 type Refusal = { kind: 'stale' | 'blocked'; reason: string };
-const stale = (reason: string) => ({ kind: 'stale' as const, reason: reason.slice(0, 512) });
 
 /**
  * Refuse the transaction that apt is about to start, or answer with the packages before it. The list
@@ -198,7 +201,9 @@ async function judge(
   }
   return {
     kind: 'blocked',
-    reason: `dpkg could remove ${some(lost)} by itself, because other packages would have all of its files. No package changed. Leave out the package that takes them over.`,
+    reason: brief(
+      `dpkg could remove ${some(lost)} by itself, because other packages would have all of its files. No package changed. Leave out the package that takes them over.`,
+    ),
   };
 }
 
@@ -227,11 +232,11 @@ async function explain(
   // The texts of apt differ by release, so look for what changed since the review instead.
   const moved = await drift(reader, steps);
   if (typeof moved === 'string') {
-    return { kind: 'stale', reason: moved };
+    return stale(moved);
   }
   const now = await replan();
   if (!Array.isArray(now)) {
-    return { kind: 'stale', reason: now.blocked };
+    return stale(now.blocked);
   }
   return Bun.deepEquals(
     now.filter((step) => step.action !== null),
@@ -265,7 +270,9 @@ function others(before: Package[], after: Package[], steps: Step[]) {
     return `${key} (${row.installed ? row.version : row.status})`;
   });
   return names.length
-    ? `Changed outside the review, by this change or by another package tool: ${some(names)}.`
+    ? brief(
+        `Changed outside the review, by this change or by another package tool: ${some(names)}.`,
+      )
     : undefined;
 }
 
