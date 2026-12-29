@@ -1,3 +1,4 @@
+import type { Attempt } from '@handspike/api/changes.js';
 import { authority } from '@handspike/api/inventory.js';
 import type { Item, RunStep } from '@handspike/api/tasks.js';
 import { z } from 'zod';
@@ -178,6 +179,35 @@ export function lose<O extends string>(
   }
 }
 
+/** The planner found that nothing is left to do for an item whose result was lost. */
+function settleStep<S extends RunStep>({ reasonForOutcome: _old, ...step }: S, item: Item) {
+  const found = { after: item.before, outcome: 'verified' as const };
+  return { ...step, ...found, reasonForOutcome: reasons.checked };
+}
+
+/** Whether a new plan shows that a step whose result was lost is done. */
+const isDone = (owed: Work, item: Item | undefined): item is Item =>
+  item?.action === null && !item.held && Object.hasOwn(owed.lost, item.key);
+
+/**
+ * Settle the lost steps that a new plan shows as done, when nothing else of that plan may run. The
+ * other steps stay as they are.
+ */
+export function settleDone(
+  { entry, work: owed }: { entry: { steps: Attempt['steps'] }; work: Work },
+  plan: Item[],
+) {
+  const items = new Map(plan.map((item) => [item.key, item]));
+  entry.steps = entry.steps.map((step) => {
+    const item = items.get(step.key);
+    if (!isDone(owed, item)) {
+      return step;
+    }
+    delete owed.lost[step.key];
+    return { ...settleStep(step, item), attribution: 'unconfirmed' as const };
+  });
+}
+
 /**
  * Merge a new plan into the steps so far. A step with a result stays. The plan settles every item
  * whose result was lost, and replaces the rest. `settled` lists the items it found finished.
@@ -202,9 +232,7 @@ export function replan(
       delete owed.lost[step.key];
       kept.push(step);
     } else if (item.action === null) {
-      const { reasonForOutcome: _old, ...rest } = step;
-      const checked = { after: item.before, reasonForOutcome: reasons.checked };
-      kept.push({ ...rest, ...checked, outcome: 'verified' });
+      kept.push(settleStep(step, item));
       settled.push(item);
       delete owed.lost[step.key];
     }

@@ -321,6 +321,7 @@ printf '${text}' > /etc/systemd/system/${unit}.d/test.conf; systemctl daemon-rel
       authority: { account, os: 'linux' },
       change: { handBack: false, managed: {}, reviewed: [step] },
       code,
+      deadline: 1e12,
       groups: { common: { label: 'forged' } },
       id: crypto.randomUUID(),
       revision: 'r',
@@ -353,6 +354,78 @@ printf '${text}' > /etc/systemd/system/${unit}.d/test.conf; systemctl daemon-rel
   hub.label('last');
   expect((await hub.apply()).outcome).toBe('verified');
   note('a large result arrived, and a held helper ended at its limit');
+
+  // systemd accepts a change but starts its helper late, while the Agent restarts and asks for it.
+  await must(`cat > /srv/late.sh <<'SH'
+if mkdir /run/late 2>/dev/null; then
+  while [ ! -e /run/late-go ]; do sleep 0.1; done
+fi
+SH`);
+  await dropIn(
+    'handspike-privileged@.service',
+    String.raw`[Service]\nExecStartPre=/bin/sh /srv/late.sh\n`,
+  );
+  hub.label('late');
+  const starting = hub.apply();
+  await expect
+    .poll(async () => must('ls -d /run/late 2>/dev/null || true'), { timeout: 20_000 })
+    .toBe('/run/late');
+  await must('systemctl restart handspike-agent');
+  expect((await starting).outcome).toBe('owed');
+  await expect
+    .poll(async () => (await hub.attempts()).at(-1)?.outcome, { timeout: 60_000 })
+    .toBe('verified');
+  await must('touch /run/late-go');
+  // A helper that still waits is not `running`, so look for any.
+  const helpers = "systemctl list-units --all --plain --no-legend 'handspike-privileged@*' | wc -l";
+  await expect.poll(async () => must(helpers), { timeout: 30_000 }).toBe('0');
+  expect((await log()).split('\n').filter((line) => line.startsWith('late '))).toHaveLength(1);
+  note('a change whose helper started late did not run a second time');
+
+  // The account lookup of one process hangs: of the helper, and then of the Agent.
+  await must(`rm -r /etc/systemd/system/handspike-privileged@.service.d; systemctl daemon-reload
+mkdir -m 777 /srv/slow; mv /usr/bin/id /usr/bin/id.real; cat > /usr/bin/id <<'SH'
+#!/bin/bash
+if [ "$1" = -u ] && rmdir /srv/slow/$EUID 2>/dev/null; then
+  touch /srv/slow/entered
+  while [ ! -e /srv/slow/go ]; do sleep 0.1; done
+fi
+exec -a id /usr/bin/id.real "$@"
+SH
+chmod 755 /usr/bin/id`);
+  const slowly = async (label: string, account: string) => {
+    hub.label(label);
+    const id = (await hub.plan()).planId!;
+    await must(
+      `rm -f /srv/slow/go /srv/slow/entered; mkdir -m 777 /srv/slow/$(getent passwd ${account} | cut -d: -f3)`,
+    );
+    const ending = applyPlan(hub.state, 'sample', id);
+    await expect.poll(async () => must('ls /srv/slow'), { timeout: 20_000 }).toBe('entered');
+    return { ending, release: async () => must('touch /srv/slow/go') };
+  };
+  const lookup = await slowly('lookup', 'root');
+  await must('systemctl restart handspike-agent');
+  expect((await lookup.ending).outcome).toBe('owed');
+  await hub.status('connected');
+  await Bun.sleep(1500);
+  expect((await hub.attempts()).at(-1)?.outcome).toBe('owed');
+  await lookup.release();
+  await expect
+    .poll(async () => (await hub.attempts()).at(-1)?.outcome, { timeout: 60_000 })
+    .toBe('verified');
+  // The result of the change itself, and not of another one after a loss.
+  expect((await hub.attempts()).at(-1)?.steps[0]?.reasonForOutcome).toBeUndefined();
+  expect((await log()).split('\n').filter((line) => line.startsWith('lookup '))).toHaveLength(1);
+  note('the next Agent waited for a change whose helper had not started it');
+
+  // This takes the whole time limit of an apply, five minutes.
+  const over = await slowly('over', 'handspike');
+  expect((await over.ending).outcome).not.toBe('verified');
+  await over.release();
+  await Bun.sleep(3000);
+  expect(await must(helpers)).toBe('0');
+  expect(await log()).not.toContain('over ');
+  note('a change whose time was over did not start');
 
   // Approving and withdrawing at the same moment never undo each other.
   const races = await must(`A=/usr/local/bin/handspike-agent; bad=0; done=0
@@ -390,5 +463,5 @@ test.runIf(enabled)(
       await down({ stateDir });
     }
   },
-  900_000,
+  1_500_000,
 );

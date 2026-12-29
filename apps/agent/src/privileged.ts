@@ -1,8 +1,8 @@
-import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { changeTimeout } from '@handspike/api/changes.js';
-import { collect, command, reply } from '@handspike/api/inventory.js';
+import { reply } from '@handspike/api/inventory.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 import { savePrivate } from '@handspike/service/private-file.js';
@@ -10,11 +10,12 @@ import { z } from 'zod';
 
 import { needsRoot, refusal } from './approvals.js';
 import type { PrivilegedPaths } from './approvals.js';
+import { helperRequest, secondsUp, tooLate } from './root-helper.js';
 import { accountId, answerTo, runWorker } from './worker.js';
 import type { WorkerHost } from './worker.js';
 
-const message = z.union([collect, command]);
 const lastResult = 'last.json';
+const unknownIds = 'unknown.json';
 
 /** Refuse a socket that others than its owner can open, or whose owner also runs recipes. */
 async function openToOthers(host: WorkerHost, { socket }: PrivilegedPaths, account: string) {
@@ -40,19 +41,45 @@ export async function answerPrivileged(
   raw: string,
   signal: AbortSignal,
 ): Promise<string> {
-  const request = message.parse(JSON.parse(raw));
-  // Answer before the Agent and the Hub stop waiting for it.
-  const stop = AbortSignal.any([signal, AbortSignal.timeout(changeTimeout - 2000)]);
+  const request = helperRequest.parse(JSON.parse(raw));
   mkdirSync(paths.held, { mode: 0o700, recursive: true });
   const takeLock = () => takeExclusiveLock(join(paths.held, 'lock'));
-  return 'collect' in request
-    ? collectLast(paths, takeLock, request.collect, stop)
-    : apply(host, { account, paths }, takeLock, request, stop);
+  // Answer before the Agent and the Hub stop waiting for it.
+  const longest = changeTimeout - 2000;
+  const within = (ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+  if ('collect' in request) {
+    return collectLast(paths, takeLock, request.collect, within(longest));
+  }
+  const { deadline, ...task } = request;
+  const left = (deadline - secondsUp()) * 1000 - 1000;
+  return left > 0
+    ? apply(host, { account, paths }, takeLock, task, within(Math.min(left, longest)))
+    : answerTo(task, { kind: 'blocked', reason: tooLate });
+}
+
+/**
+ * Every request that was reported as unknown since the Node started. The Hub plans again after such
+ * an answer, and nothing tells how long the process that has the request may still wait.
+ */
+function reportedUnknown({ held }: PrivilegedPaths): Set<string> {
+  const file = join(held, unknownIds);
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '[]';
+  return new Set(z.array(z.string()).parse(JSON.parse(text)));
+}
+
+/** The answer to the last change when it is this one. */
+function answerOfLast({ held }: PrivilegedPaths, id: string) {
+  try {
+    const text = readFileSync(join(held, lastResult), 'utf8');
+    return reply.parse(JSON.parse(text)).id === id ? text : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The result of the last change, once it has ended. */
 async function collectLast(
-  { held }: PrivilegedPaths,
+  paths: PrivilegedPaths,
   takeLock: () => ReturnType<typeof takeExclusiveLock>,
   id: string,
   stop: AbortSignal,
@@ -68,9 +95,12 @@ async function collectLast(
     throw new Error('The change did not end in time');
   }
   try {
-    const text = readFileSync(join(held, lastResult), 'utf8');
-    return reply.parse(JSON.parse(text)).id === id ? text : JSON.stringify({ id, unknown: true });
-  } catch {
+    const text = answerOfLast(paths, id);
+    if (text !== undefined) {
+      return text;
+    }
+    // The process that has this request may not have come to run yet. It must not start afterwards.
+    savePrivate(paths.held, unknownIds, JSON.stringify([...reportedUnknown(paths).add(id)]));
     return JSON.stringify({ id, unknown: true });
   } finally {
     lock.release();
@@ -92,14 +122,18 @@ async function apply(
   if (request.authority.account !== account) {
     return refuse('The service unit of the root helper names another recipe account.');
   }
-  if (await openToOthers(host, paths, account)) {
-    return refuse('Accounts other than the one of the Agent can reach the root helper.');
-  }
+  // Before anything that waits, so that the next Agent finds this change running and not unknown.
   const lock = takeLock();
   if (!lock) {
     return refuse('Another privileged change is running on this Node. Plan again when it ended.');
   }
   try {
+    if (reportedUnknown(paths).has(request.id)) {
+      return refuse('This change started too late. Its result was already reported as lost.');
+    }
+    if (await openToOthers(host, paths, account)) {
+      return refuse('Accounts other than the one of the Agent can reach the root helper.');
+    }
     const reason = refusal(paths, request.code, reviewed);
     if (reason) {
       return refuse(reason);
