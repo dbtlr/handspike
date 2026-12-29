@@ -29,9 +29,10 @@ async function readCluster(file: FileHandle, entry: bigint, clusterBits: number)
 }
 
 /**
- * Write the disk inside a qcow2 file as a raw disk of `diskBytes`, which is the only format Tart
- * runs. It covers what a published cloud image uses, a single file with zlib compression, and
- * refuses anything else, so the rig needs no QEMU on the Mac. Unused space stays a hole.
+ * Write the disk inside a qcow2 file as a raw disk of `diskBytes`, because Tart cannot run
+ * qcow2. It covers what a published cloud image uses, a single file with zlib compression, and
+ * refuses formats and features it does not know, so the rig needs no QEMU on the Mac. It does not
+ * notice a damaged file: the caller checks the content first. Unused space stays a hole.
  */
 export async function convertQcow2(
   source: string,

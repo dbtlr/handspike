@@ -16,7 +16,7 @@ export const RIG_PREFIX = 'handspike-rig-';
 /** The administrator account the rig creates on each test machine. */
 export const RIG_USER = 'user';
 
-/** The account the base images ship with, whose password is publicly known. */
+/** The account the Cirrus Labs images ship with, whose password is publicly known. */
 export const IMAGE_USER = 'admin';
 
 export const SSH_PORT = 22;

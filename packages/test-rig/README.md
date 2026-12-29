@@ -40,7 +40,7 @@ There is one rig on the Mac at a time. `up` refuses to start while any test mach
 
 `down` succeeds when no test machine exists, and when it only clears state that an earlier rig of this checkout left behind. It needs no `rig.json`, so it also removes the test machines of an interrupted `up`. It keeps the state and exits with status 1 when `rig.json` names a test machine that still exists but whose `<owner>` is not this checkout's. That happens when the checkout was moved while its rig ran, or when an older version of the rig, which gave names no `<owner>`, started it. [Remove an abandoned test machine](#remove-an-abandoned-test-machine) says what to do.
 
-When `up` fails partway, it removes the virtual machines it cloned and its own state files before it reports the failure. If a virtual machine's `tart run` ends while `up` waits on it, `up` stops waiting on that machine and fails with Tart's log, once the other test machine has finished starting. When a failed `up` leaves a test machine of its own behind, its error names it and `rig:down`; when removing them fails too, the error gives both failures and `rig:down`.
+When `up` fails partway, it removes the virtual machines it cloned and its own state files before it reports the failure. If a virtual machine's `tart run` ends while `up` waits on it, `up` stops waiting on that machine and fails with Tart's log, once the other test machines have finished starting. When a failed `up` leaves a test machine of its own behind, its error names it and `rig:down`; when removing them fails too, the error gives both failures and `rig:down`.
 
 Once the base images are cached, `up` starts the default test machines in about 30 seconds, and `down` removes them in under a second.
 
@@ -48,7 +48,7 @@ Once the base images are cached, `up` starts the default test machines in about 
 
 Cirrus Labs publishes no image for Ubuntu 26.04, so the rig starts from the cloud image that Canonical publishes. `src/machines.ts` pins the image and the package of Tart's guest agent by SHA-256. The first start downloads and checks both, then keeps two files in `~/Library/Caches/handspike-test-rig/`, which every checkout shares:
 
-- The image as a raw disk, the only format Tart runs. The disk has never booted, and each test machine starts from its own copy.
+- The image as a raw disk, because Tart cannot run the published qcow2 format. The disk has never booted, and each test machine starts from its own copy.
 - A cloud-init seed disc, which the test machine can only read. It installs the guest agent at the first boot and creates no account. It holds no secret.
 
 A changed pin makes a new folder there. Delete the old one by hand when no Ubuntu test machine runs, because a running one still has its seed disc attached.

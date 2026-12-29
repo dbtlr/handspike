@@ -39,7 +39,6 @@ import {
   createVm,
   deleteVm,
   execInVm,
-  fillDisk,
   listVms,
   startVm,
   stopVm,
@@ -166,20 +165,18 @@ async function startMachine(
   writeCredential(stateDir, name, password);
 
   const { image } = spec;
-  let seed: string | undefined;
+  let prepared: PreparedImage | undefined;
   if (typeof image === 'string') {
     await cloneVm(host, image, name);
     cloned.push(name);
   } else {
-    const prepared = await deps.prepareCloudImage(image);
-    ({ seed } = prepared);
+    prepared = await deps.prepareCloudImage(image);
     await createVm(host, name, CLOUD_DISK_GB);
     cloned.push(name);
-    await fillDisk(host, name, prepared.disk);
   }
-  await configureVm(host, name, spec);
+  await configureVm(host, name, spec, prepared?.disk);
   const log = logPath(stateDir, name);
-  const vm = watchVm(name, startVm(host, name, log, seed), log);
+  const vm = watchVm(name, startVm(host, name, log, prepared?.seed), log);
   const { signal } = vm;
 
   try {

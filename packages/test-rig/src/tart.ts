@@ -1,6 +1,3 @@
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-
 import type { CommandResult, Host, Launched } from './host.ts';
 
 export type VmEntry = { name: string; running: boolean };
@@ -52,30 +49,20 @@ export async function cloneVm(host: Host, image: string, name: string): Promise<
   await tart(host, ['clone', image, name]);
 }
 
-/** Where Tart keeps a VM's disk. No Tart command puts an existing disk in a VM. */
-function diskPath(name: string): string {
-  return join(process.env.TART_HOME ?? join(homedir(), '.tart'), 'vms', name, 'disk.img');
-}
-
 /** Create a Linux VM with an empty disk. */
 export async function createVm(host: Host, name: string, diskGb: number): Promise<void> {
   await tart(host, ['create', name, '--linux', '--disk-size', String(diskGb)]);
 }
 
-/** Give a new VM a copy of a raw disk, which shares the disk's blocks until the VM writes to them. */
-export async function fillDisk(host: Host, name: string, disk: string): Promise<void> {
-  const copied = await host.run(['cp', '-c', disk, diskPath(name)]);
-  if (copied.code !== 0) {
-    throw new TartError(describeFailure(`copying the disk of ${name}`, copied));
-  }
-}
-
+/** Size a new VM and, when given one, put a copy of a raw disk in it. */
 export async function configureVm(
   host: Host,
   name: string,
   size: { cpu: number; memoryMb: number },
+  disk?: string,
 ): Promise<void> {
-  await tart(host, ['set', name, '--cpu', String(size.cpu), '--memory', String(size.memoryMb)]);
+  const sizes = ['--cpu', String(size.cpu), '--memory', String(size.memoryMb)];
+  await tart(host, ['set', name, ...sizes, ...(disk === undefined ? [] : ['--disk', disk])]);
 }
 
 /**

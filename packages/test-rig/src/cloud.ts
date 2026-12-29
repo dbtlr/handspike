@@ -91,7 +91,7 @@ async function download(host: Host, file: PinnedFile, target: string): Promise<v
 
 /**
  * The raw disk and the cloud-init seed disc of a cloud image, made once and then kept in
- * `cacheDir` under a name that both pins decide. A folder there is always complete, because the
+ * `cacheDir` under a name that both pins and the cloud-init texts decide. A folder there is always complete, because the
  * files are made beside it and moved into place last.
  */
 export async function prepareCloudImage(

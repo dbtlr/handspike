@@ -44,8 +44,8 @@ class FakeMac implements Host {
   stopFails = false;
   /** When true, `tart clone` creates its VM and then fails, as when Tart's pruning fails. */
   cloneFailsAfterCreate = false;
-  /** When true, the copy of a prepared disk into its VM fails. */
-  copyFails = false;
+  /** When true, `tart set` fails, as when the Mac has no room for the disk. */
+  setFails = false;
   /** When set, the next `tart exec` ends the VM's `tart run`, as a VM that dies after booting. */
   exitOnExec: ((code: number) => void) | undefined;
   /** When true, `tart run` keeps running until the first `tart exec`. */
@@ -73,10 +73,6 @@ class FakeMac implements Host {
               ),
             ].join(''),
           );
-    }
-
-    if (argv[0] === 'cp') {
-      return this.copyFails ? fail('no space left') : ok();
     }
 
     const [, command, ...rest] = argv;
@@ -107,6 +103,9 @@ class FakeMac implements Host {
         return this.cloneFailsAfterCreate ? fail('pruning the cache failed') : ok();
       }
       case 'set': {
+        if (this.setFails) {
+          return fail('no space left');
+        }
         return vmNamed(rest[0]) ? ok() : fail('no such VM');
       }
       case 'ip': {
@@ -263,8 +262,8 @@ describe('up', () => {
     expect(rig.machines).toMatchObject([{ kind: 'ubuntu', name: ubuntuName, user: 'user' }]);
     expect(mac.commandLines()).toContain(`tart create ${ubuntuName} --linux --disk-size 20`);
     expect(mac.commandLines().some((line) => line.startsWith('tart clone'))).toBe(false);
-    expect(mac.calls.find(({ argv }) => argv[0] === 'cp')?.argv.at(-1)).toMatch(
-      new RegExp(`/vms/${ubuntuName}/disk\\.img$`),
+    expect(mac.commandLines()).toContain(
+      `tart set ${ubuntuName} --cpu 2 --memory 2048 --disk /cache/disk.img`,
     );
     expect(launched).toEqual([
       `tart run ${ubuntuName} --no-graphics --no-clipboard --disk=/cache/seed.iso:ro`,
@@ -274,7 +273,7 @@ describe('up', () => {
   });
 
   test('a failed up removes an Ubuntu VM that never got its disk', async () => {
-    mac.copyFails = true;
+    mac.setFails = true;
 
     await expect(up({ only: ['ubuntu'], stateDir }, deps)).rejects.toThrow('no space left');
     expect(mac.vms.size).toBe(0);
