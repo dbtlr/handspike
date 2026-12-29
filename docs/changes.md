@@ -22,7 +22,7 @@ To withdraw, keep the recipe entry and module. For example, with `"on": {"tagsAn
 
 ## Nodes that are away
 
-This section describes the default. A recipe that requires [exact review](#exact-review) differs.
+This section describes the default. A recipe that requires [exact review](#exact-review) differs, and so does an apply with a [privileged action](privileged.md#how-a-privileged-change-runs), which runs only as reviewed.
 
 The Hub cannot run a recipe, so it cannot list the steps of a disconnected Node. `plan` gives such a Node an entry with a plan ID, no steps and a reason that says so. The checks that the Hub can make still apply. A changed account or platform or a missing Node definition gives no ID.
 
@@ -81,7 +81,7 @@ Supply `input` and `state` schemas alongside the callbacks. The recipe chooses a
 
 A step may carry a `proposed` value, the public state that the step is meant to leave, such as a version. Set it when the outcome depends on more than the action and the item, so that the reviewer sees it and a changed outcome makes the plan stale.
 
-A step whose action needs root carries `privileged: true`. The mark is part of the review. An apply with a marked action runs as a whole through the [root helper](privileged.md), and only if the Node approved this exact bundle and every action in the apply, marked or not. Without that approval the preview shows the steps with the reason and no plan ID, and an apply ends as `refused`. A step with a null action cannot carry the mark, and a plan with such a step fails. Never call sudo from a recipe.
+A step whose action needs root carries `privileged: true`. The mark is part of the review. An apply with a marked action runs as a whole through the [root helper](privileged.md), and only if the Node approved this exact bundle and every action in the apply, marked or not. Without that approval the preview shows the steps with the reason and no plan ID, and an apply that sent nothing ends as `refused`. A step with a null action cannot carry the mark, and a plan with such a step fails. Never call sudo from a recipe.
 
 Supplying `confirm` requires [exact review](#exact-review) for every change of the recipe. After a lost result it receives the approved steps with an action whose result is unknown, and returns those whose intended effect the Node shows now, each with the `after` and `state` that a verified result would carry. Leave out a step when the effect is absent, partial or not observable, such as an adoption, which changes nothing on the machine. The planner then decides whether it is still to do. `confirm` only reads. It establishes a state, never who caused it. The helper calls it before the planner in the same invocation, and the planner sees the confirmed state in `managed`. A thrown error, a key that was not asked for or an invalid state fails the invocation, and nothing is recorded as done. If the code changed since the review, the current `confirm` answers, and a recipe that no longer has one confirms nothing.
 
@@ -132,7 +132,7 @@ A Node without a definition uses its saved account and a null revision. `finishe
 
 - `exact` on a plan: the Hub knows that the current code of the recipe requires [exact review](#exact-review), from this Node’s answer or an earlier one of any Node.
 - `attribution: 'unconfirmed'` on a `verified` step: its result was lost, and the state was established by looking at the Node afterwards. The step says what is there, not that this attempt caused it.
-- `needsReview` on an attempt that ended: the approval does not cover what is left, because the workspace, the recipe or the Node changed since the review, or because the recipe requires exact review and nothing was reviewed. It is set with every `stale` outcome. An attempt that already acted has the outcome of its actions, such as `verified` or `uncertain`, with `needsReview` beside it. A reviewed attempt that ended only for another reason, such as a missing permission, a blocked planner or a failed action, does not have it.
+- `needsReview` on an attempt that ended: the approval does not cover what is left, because the workspace, the recipe or the Node changed since the review, because nothing was reviewed and the new plan has a privileged action, or because the recipe requires exact review and nothing was reviewed. It is set with every `stale` outcome. An attempt that already acted has the outcome of its actions, such as `verified` or `uncertain`, with `needsReview` beside it. A reviewed attempt that ended only for another reason, such as a missing permission, a blocked planner or a failed action, does not have it.
 
 Each attempt repeats the actions, before values and proposed values of the plan it carried out. With exact review these are always the approved steps. Only verified steps have after values. Mark null actions and steps skipped after a stop as unattempted. A known failure following verified steps gives a partial attempt. An uncertain step makes the attempt uncertain. A lost reply leaves it [owed](owed.md#interrupted-work). A stale plan or permission refusal runs no steps. An attempt that sent no action because its new plan had none is unchanged. A step whose item the new plan omits after a lost result stays in the attempt as uncertain. The plan ID links the attempt to its preview.
 

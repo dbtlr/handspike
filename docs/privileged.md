@@ -15,14 +15,13 @@ systemd starts the helper when the Agent connects to a socket that only the Agen
 - that approval names every action in the request, marked or not
 - the request is for the recipe account that root named in the service unit
 - the socket is open only to its owner, and the owner is not that recipe account
-- no other privileged change is running.
+- no other privileged change holds the helper.
 
-It then runs the recipe's planner as root and compares every step with the review, as [every apply does](changes.md#recipe-interface). A difference refuses the whole plan.
+It then runs the recipe's planner as root and compares every step with the steps that the Hub sent as reviewed, as [every apply does](changes.md#recipe-interface). A difference refuses the whole plan.
 
-A marked action runs only if a review showed it:
+When an apply has a marked action, in its review or in a new plan on the Node, only reviewed actions run, and only through the helper. Every action of the new plan must equal a reviewed step on every field, and at least one must carry the mark, because the helper accepts no other apply. If not, the apply ends with [`needsReview`](changes.md#hub-record) and nothing more is sent. A new plan without any action ends the apply as usual. A missing approval or permission ends it for that reason, without `needsReview`.
 
-- Work [owed](owed.md) to a Node that was away normally follows the workspace. If the new plan on the Node has a marked action that no reviewed step equals, the apply ends with [`needsReview`](changes.md#hub-record) and nothing is sent. So a plan ID without steps never allows a marked action.
-- After a lost result with [exact review](changes.md#exact-review), only actions without a mark can be left of an apply that had one. They were reviewed to run as root. The apply ends with `needsReview`, and they are not run under the recipe account instead.
+This also holds for work [owed](owed.md) to a Node that was away, which otherwise follows the workspace. So a plan ID without steps never allows a marked action.
 
 ## What an approval means
 
@@ -74,7 +73,7 @@ When a bundle or an action is not approved, a preview shows its steps and a reas
 sudo handspike-agent withdraw apt
 ```
 
-The next privileged apply of that code is refused, including one reviewed earlier and one [owed](owed.md) to a Node that was away. The attempt ends as `refused` with a reason, or as `uncertain` if an earlier result of it was lost, and nothing more runs. A change that is already running finishes.
+The next privileged apply of that code is refused, including one reviewed earlier and one [owed](owed.md) to a Node that was away. The attempt ends as `refused` with a reason, and nothing runs. If an earlier result of it was lost, nothing more runs, and it ends with what can still be established about that result, usually `uncertain`. A change that is already running finishes.
 
 To close the path for all recipes, run `systemctl disable --now handspike-privileged.socket` as root. Wait for a running change to end first. Without the socket, a restarted Agent cannot collect its result.
 

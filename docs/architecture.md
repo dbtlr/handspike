@@ -30,7 +30,7 @@ The [change interface](changes.md) extends the trusted recipe connection. The op
 
 Recipes run under an ordinary account, and that account never gets root. A Node can let exact recipe code [make privileged changes](privileged.md). Root on the Node approves the digest of the whole bundle, with its dependencies, and the actions it may be asked for. A recipe name, a revision from the Hub or a grant to a shared account approves nothing. Anything the Hub sends can only be compared with that approval, never change it.
 
-Only a reviewed apply that shows a marked step takes this path, also when the work was owed. A marked action that the review did not show needs a new review. The Agent runs under an account of its own and passes the apply to a root helper that no other ordinary account can reach. The helper checks the code it received before it loads any of it, and plans again as root before it acts. Without a matching approval nothing runs as root, and the plan or the attempt says why. Inputs are not code. A change to them needs review, not approval.
+Only a reviewed apply that shows a marked step takes this path, also when the work was owed. An action of such an apply that the review did not show needs a new review. The Agent runs under an account of its own and passes the apply to a root helper that no other ordinary account can reach. The helper checks the code it received before it loads any of it, and plans again as root before it acts. Without a matching approval nothing runs as root, and the plan or the attempt says why. Inputs are not code. A change to them needs review, not approval.
 
 Approved code is trusted with root, and the Agent's account is trusted to pass on the review. The core knows no action by name. A privileged change outlives the Agent and its connection, and its result is collected before other work starts.
 
@@ -42,7 +42,7 @@ The Hub owns the clock, run identity, delivery and one history for every trigger
 
 ## Finish what was asked
 
-A request is authority until it is done or withdrawn. The Hub saves an apply or a run before it acts, and [owes](owed.md) the rest to each Node that is away or was interrupted. Work starts when the Node returns, without another approval, and follows the workspace as it stands then. Under exact review it runs as approved or ends. Never act from a saved copy of configuration, and never treat missing or invalid configuration as a removal.
+A request is authority until it is done or withdrawn. The Hub saves an apply or a run before it acts, and [owes](owed.md) the rest to each Node that is away or was interrupted. Work starts when the Node returns, without another approval, and follows the workspace as it stands then. Under exact review it runs as approved or ends, and a privileged change runs only as reviewed. Never act from a saved copy of configuration, and never treat missing or invalid configuration as a removal.
 
 Before repeating anything, establish what already happened. The Agent keeps the result of its last action until a newer action replaces it. If that is lost, only a new plan on the Node decides what is left, and under exact review the approved steps must agree with it. Stop after a second lost result, and report what remains unknown. The Hub records requests, Nodes, items and results. It never replays recipe code.
 
