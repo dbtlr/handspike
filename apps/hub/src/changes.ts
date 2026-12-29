@@ -395,7 +395,11 @@ export async function collectApply(
   if (!row?.work.sent) {
     return undefined;
   }
-  const answer = await context.links().collect(row.entry.node, row.work.sent, changeTimeout);
+  const { keys } = row.work.sent;
+  const privileged = row.entry.steps.some((s) => s.privileged && keys.includes(s.key));
+  const answer = await context
+    .links()
+    .collect(row.entry.node, row.work.sent, changeTimeout, privileged);
   if (answer === 'interrupted') {
     return 'away';
   }
@@ -487,6 +491,20 @@ function owedApply(context: WorkContext, place: Place) {
   return { blocked, end, find, resolve, send };
 }
 const actionsOf = (steps: Step[]) => steps.filter((s) => s.action !== null).map((s) => s.key);
+/**
+ * Whether the review allows this new plan as far as root is concerned. An apply that had or has a
+ * privileged action runs only what was reviewed, and never partly under the recipe account.
+ */
+function privilegedAsReviewed(reviewed: Step[], planned: Step[]) {
+  const actions = planned.filter((s) => s.action !== null);
+  if (!actions.length || ![...reviewed, ...actions].some((s) => s.privileged)) {
+    return true;
+  }
+  return (
+    actions.some((s) => s.privileged) &&
+    actions.every((s) => reviewed.some((r) => isDeepStrictEqual(r, s)))
+  );
+}
 const cannotApply = 'Check the Agent account and --allow-apply.';
 const cannotPlan = 'Cannot plan. Check the Agent account, recipe and inputs.';
 const nodeChanged = 'Observed state changed. Plan again.';
@@ -590,6 +608,9 @@ export async function advanceApply(
       if (typeof now === 'string' || now.revision !== revision) {
         ready = now;
         continue;
+      }
+      if (!privilegedAsReviewed(approved.steps, steps)) {
+        return end(approved.steps.length ? 'stale' : 'refused', reasons.privileged, true);
       }
     }
     const planned = steps;
@@ -721,6 +742,9 @@ async function advanceExact(
       )
     ) {
       return end('stale', reasons.review);
+    }
+    if (!privilegedAsReviewed(approved.steps, steps)) {
+      return end('stale', reasons.privileged);
     }
   } else if (!same) {
     return end('stale', reasons.review);

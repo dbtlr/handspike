@@ -2,7 +2,14 @@ import { nodeName } from '@handspike/api/connection.js';
 import { Command } from '@loomcli/core';
 import { json } from '@loomcli/plugins/format/views';
 
-import { approve, digest, privilegedPaths, readApprovals, withdraw } from '../approvals.js';
+import {
+  ListBusyError,
+  approve,
+  digest,
+  privilegedPaths,
+  readApprovals,
+  withdraw,
+} from '../approvals.js';
 import type { Approvals } from '../approvals.js';
 
 type Answer = { approvals: Approvals };
@@ -13,8 +20,10 @@ const name = {
   type: 'string',
   validate: nodeName,
 } as const;
-const unwritable =
-  'Cannot change the approvals. Run this with sudo, and check that only root can write /etc/handspike.';
+const unchanged = (error: unknown) =>
+  error instanceof ListBusyError
+    ? 'Another command changes the approvals. Nothing was changed. Run this again.'
+    : 'Cannot change the approvals. Run this with sudo, and check that only root can write /etc/handspike.';
 
 export const approveCommand = new Command('approve', {
   description: 'Let one exact recipe bundle act as root on this Node, for the named actions.',
@@ -37,8 +46,8 @@ export const approveCommand = new Command('approve', {
     let holder: string | undefined;
     try {
       holder = approve(privilegedPaths, args.name, { actions, bundle });
-    } catch {
-      out.fatal(unwritable);
+    } catch (error) {
+      out.fatal(unchanged(error));
     }
     if (holder) {
       out.fatal(`This bundle is already approved as ${holder}. Withdraw that one first.`);
@@ -55,8 +64,8 @@ export const withdrawCommand = new Command('withdraw', {
     let found = false;
     try {
       found = withdraw(privilegedPaths, args.name);
-    } catch {
-      out.fatal(unwritable);
+    } catch (error) {
+      out.fatal(unchanged(error));
     }
     if (!found) {
       out.fatal(

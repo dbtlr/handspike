@@ -1,8 +1,9 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import type { Step } from '@handspike/api/changes.js';
 import { bundleDigest } from '@handspike/service/bundle-digest.js';
+import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 import { savePrivate } from '@handspike/service/private-file.js';
 import { z } from 'zod';
 
@@ -47,13 +48,34 @@ export function readApprovals({ approvals, owner }: PrivilegedPaths): Approvals 
 }
 
 function save({ approvals }: PrivilegedPaths, next: Approvals) {
-  const directory = dirname(approvals);
-  // The umask of the operator's shell must not decide who can read or change the list.
+  savePrivate(dirname(approvals), 'approvals.json', JSON.stringify(next, null, 2));
+  // The umask of the operator's shell must not decide who can read the list.
+  chmodSync(approvals, 0o644);
+}
+
+/** Another command changes the list, and one of the two changes would be lost. */
+export class ListBusyError extends Error {
+  override name = 'ListBusyError';
+}
+
+/** Read and change the list alone, so that no other command puts back what this one removes. */
+function changeList<T>(paths: PrivilegedPaths, edit: (current: Approvals) => T): T {
+  const directory = dirname(paths.approvals);
   if (mkdirSync(directory, { recursive: true })) {
     chmodSync(directory, 0o755);
   }
-  savePrivate(directory, 'approvals.json', JSON.stringify(next, null, 2));
-  chmodSync(approvals, 0o644);
+  if (!trusted(directory, paths.owner)) {
+    throw new Error('Not owned by root alone');
+  }
+  const lock = takeExclusiveLock(join(directory, 'lock'));
+  if (!lock) {
+    throw new ListBusyError();
+  }
+  try {
+    return edit(readApprovals(paths));
+  } finally {
+    lock.release();
+  }
 }
 
 /** Approve one bundle under a name, in place of what that name approved. Returns a name that already holds it. */
@@ -62,24 +84,26 @@ export function approve(
   name: string,
   { actions, bundle }: { actions: string[]; bundle: string },
 ): string | undefined {
-  const current = readApprovals(paths);
-  const holder = Object.keys(current).find((k) => k !== name && current[k]!.bundle === bundle);
-  if (!holder) {
-    const approvedAt = new Date().toISOString();
-    const entry = { actions: [...new Set(actions)], approvedAt, bundle };
-    save(paths, list.parse({ ...current, [name]: entry }));
-  }
-  return holder;
+  return changeList(paths, (current) => {
+    const holder = Object.keys(current).find((k) => k !== name && current[k]!.bundle === bundle);
+    if (!holder) {
+      const approvedAt = new Date().toISOString();
+      const entry = { actions: [...new Set(actions)], approvedAt, bundle };
+      save(paths, list.parse({ ...current, [name]: entry }));
+    }
+    return holder;
+  });
 }
 
 /** Returns false when nothing was approved under that name. */
 export function withdraw(paths: PrivilegedPaths, name: string) {
-  const current = readApprovals(paths);
-  if (!Object.hasOwn(current, name)) {
-    return false;
-  }
-  save(paths, Object.fromEntries(Object.entries(current).filter(([key]) => key !== name)));
-  return true;
+  return changeList(paths, (current) => {
+    if (!Object.hasOwn(current, name)) {
+      return false;
+    }
+    save(paths, Object.fromEntries(Object.entries(current).filter(([key]) => key !== name)));
+    return true;
+  });
 }
 
 /** Whether an apply of these steps goes through the root helper. */

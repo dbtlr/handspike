@@ -2,6 +2,7 @@
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+import { buildRecipe } from '@handspike/hub/src/fleet.js';
 import { startHub } from '@handspike/hub/src/hub.js';
 import {
   applyPlan,
@@ -64,11 +65,13 @@ function shell(rig: Rig, machine: Machine) {
   return { as, must, send, ssh };
 }
 
-// `write` needs root. It proves who ran it, and with the label `wait` it lasts until /run/go exists.
+// `write` needs root. It proves who ran it. With the label `wait` it lasts until /run/go exists, with
+// `daemon` it leaves a program that holds the output open, and with `big` it has a large result.
 const recipe = `${example.split('export default')[0]!}
 import {defineChanges} from '@handspike/api/recipe.js'
 import {text} from './library.js'
 import {appendFileSync,existsSync,mkdirSync} from 'node:fs'
+import {spawn} from 'node:child_process'
 export default defineInventory({
  input:z.strictObject({label:z.string()}), row:z.strictObject({key:z.string(),uid:z.number()}),
  run: async()=>({coverage:'complete',observedAt:new Date().toISOString(),rows:[{key:'inventory',uid:process.geteuid()}]})
@@ -82,6 +85,8 @@ export const changes=defineChanges({
  async apply(step){
   mkdirSync('/var/lib/handspike-proof',{recursive:true})
   appendFileSync('/var/lib/handspike-proof/log',step.reason+' '+text+' uid='+process.geteuid()+'\\n')
+  if(step.reason==='daemon') spawn('/bin/sh',['-c','exec sleep 900'],{stdio:'inherit',detached:true}).unref()
+  if(step.reason==='big') return {outcome:'verified',state:'big',after:Array.from({length:300000},()=>1)}
   while(step.reason==='wait'&&!existsSync('/run/go')) await Bun.sleep(50)
   return {outcome:'verified',state:step.reason,after:{text,uid:process.geteuid()}}
  }
@@ -183,6 +188,7 @@ install -o root -g root -m 755 /home/user/agent /usr/local/bin/handspike-agent
 install -o handspike -m 600 /home/user/pair.json /home/handspike/pair.json
 echo 'handspike ALL=(builder) NOPASSWD: /usr/bin/env' > /etc/sudoers.d/handspike; chmod 440 /etc/sudoers.d/handspike
 install -o root -g root -m 644 /home/user/handspike-privileged* /etc/systemd/system/
+sed -i s/CHANGE_ME/builder/ /etc/systemd/system/handspike-privileged@.service
 printf '[Service]\\nUser=handspike\\nExecStart=${serve}\\n' > /etc/systemd/system/handspike-agent.service
 systemctl daemon-reload; systemctl enable --now handspike-privileged.socket; systemctl start handspike-agent`);
   await hub.status('connected');
@@ -211,6 +217,9 @@ systemctl daemon-reload; systemctl enable --now handspike-privileged.socket; sys
   const client = `const s=require("net").connect("${socket}",()=>{console.log("REACHED");process.exit()});s.on("error",e=>{console.log(e.code);process.exit()})`;
   await must(`cat > /srv/client.js <<'JS'\n${client}\nJS\nchmod 644 /srv/client.js`);
   const reach = 'cd /; BUN_BE_BUN=1 /usr/local/bin/handspike-agent /srv/client.js';
+  await must(
+    `sed 's/console.log("REACHED");process.exit()/s.end(require("fs").readFileSync("\\/srv\\/forged.json"))/' /srv/client.js > /srv/ask.js; echo 's.on("data",d=>process.stdout.write(d));' >> /srv/ask.js; chmod 644 /srv/ask.js`,
+  );
   const approval = `/usr/local/bin/handspike-agent approve sample --bundle ${digest} --action write`;
   for (const account of ['builder', 'other']) {
     // eslint-disable-next-line no-await-in-loop
@@ -221,7 +230,7 @@ systemctl daemon-reload; systemctl enable --now handspike-privileged.socket; sys
   for (const account of ['builder', 'handspike']) {
     // eslint-disable-next-line no-await-in-loop
     expect((await as(account, approval)).text).toContain('Run this with sudo');
-    const byHand = 'echo {} | /usr/local/bin/handspike-agent privileged';
+    const byHand = 'echo {} | /usr/local/bin/handspike-agent privileged --inventory-as builder';
     // eslint-disable-next-line no-await-in-loop
     expect((await as(account, byHand)).text).toContain('runs as root');
   }
@@ -246,10 +255,11 @@ systemctl daemon-reload; systemctl enable --now handspike-privileged.socket; sys
   note('the approved change ran as root after an input-only edit');
 
   // A changed dependency, for work that was owed while the Agent was away.
+  hub.label('gamma');
+  const owed = (await hub.plan()).planId!;
   await must('systemctl stop handspike-agent');
   await hub.status('disconnected');
-  hub.label('gamma');
-  expect((await hub.apply()).outcome).toBe('owed');
+  expect((await applyPlan(hub.state, 'sample', owed)).outcome).toBe('owed');
   hub.library('two');
   await must('systemctl start handspike-agent');
   await expect
@@ -297,6 +307,66 @@ systemctl daemon-reload; systemctl enable --now handspike-privileged.socket; sys
   });
   expect(await log()).toBe('beta one uid=0\nwait two uid=0');
   note('withdrawal and a closed socket were refused');
+
+  // A socket that root gave to the recipe account by mistake. The request names whom it likes.
+  const dropIn = async (unit: string, text: string) =>
+    must(`mkdir -p /etc/systemd/system/${unit}.d
+printf '${text}' > /etc/systemd/system/${unit}.d/test.conf; systemctl daemon-reload`);
+  await dropIn('handspike-privileged.socket', String.raw`[Socket]\nSocketUser=builder\n`);
+  await must('systemctl restart handspike-privileged.socket');
+  const code = await buildRecipe(hub, 'sample');
+  const step = { action: 'write', before: null, key: 'a', privileged: true, reason: 'forged' };
+  for (const account of ['builder', 'other', 'nobody']) {
+    const forged = {
+      authority: { account, os: 'linux' },
+      change: { handBack: false, managed: {}, reviewed: [step] },
+      code,
+      groups: { common: { label: 'forged' } },
+      id: crypto.randomUUID(),
+      revision: 'r',
+    };
+    // eslint-disable-next-line no-await-in-loop
+    await send('cat > forged.json', JSON.stringify(forged));
+    // eslint-disable-next-line no-await-in-loop
+    await must('install -m 644 /home/user/forged.json /srv/forged.json');
+    // eslint-disable-next-line no-await-in-loop
+    const { text } = await as('builder', reach.replace('client', 'ask'));
+    expect(text).toContain('"kind":"blocked"');
+  }
+  expect(await log()).not.toContain('forged');
+  await must(
+    'rm -r /etc/systemd/system/handspike-privileged.socket.d; systemctl daemon-reload; systemctl restart handspike-privileged.socket',
+  );
+  note('the recipe account got no root through a socket of its own');
+
+  // A large result, and a change that ended while a program of it holds the helper open.
+  hub.label('big');
+  const big = await hub.apply();
+  expect(big.outcome).toBe('verified');
+  expect(big.steps[0]?.after).toHaveLength(300_000);
+  const limit = "systemctl show -p RuntimeMaxUSec 'handspike-privileged@x.service'";
+  expect(await must(limit)).toBe('RuntimeMaxUSec=5min 5s');
+  await dropIn('handspike-privileged@.service', String.raw`[Service]\nRuntimeMaxSec=4\n`);
+  hub.label('daemon');
+  expect((await hub.apply()).outcome).toBe('verified');
+  expect(await must('pgrep -fc "^sleep 900" || true')).toBe('0');
+  hub.label('last');
+  expect((await hub.apply()).outcome).toBe('verified');
+  note('a large result arrived, and a held helper ended at its limit');
+
+  // Approving and withdrawing at the same moment never undo each other.
+  const races = await must(`A=/usr/local/bin/handspike-agent; bad=0; done=0
+one=$(printf '1%.0s' $(seq 64)); two=$(printf '2%.0s' $(seq 64))
+for i in $(seq 20); do
+  $A withdraw two >/dev/null 2>&1 || true; $A approve one --bundle $one --action write >/dev/null
+  ( $A withdraw one >/dev/null 2>&1 && echo 0 > /tmp/w || echo 1 > /tmp/w ) & ( $A approve two --bundle $two --action write >/dev/null 2>&1 && echo 0 > /tmp/a || echo 1 > /tmp/a ) & wait
+  $A approvals > /tmp/l
+  if [ $(cat /tmp/w) = 0 ]; then done=$((done+1)); if grep -q '"one"' /tmp/l; then bad=$((bad+1)); fi; fi
+  if [ $(cat /tmp/a) = 0 ]; then done=$((done+1)); if ! grep -q '"two"' /tmp/l; then bad=$((bad+1)); fi; fi
+done
+echo "bad=$bad done=$done"`);
+  expect(races).toMatch(/^bad=0 done=[1-9]/u);
+  note(`concurrent approvals: ${races} of 40`);
 }
 
 test.runIf(enabled)(

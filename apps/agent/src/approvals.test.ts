@@ -1,13 +1,14 @@
 import { chmodSync, readFileSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { bundleDigest } from '@handspike/service/bundle-digest.js';
+import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { mockProcess } from '@loomcli/testing';
 import { expect, test } from 'vite-plus/test';
 
 import { agent } from './application.js';
-import { approve, readApprovals, refusal, withdraw } from './approvals.js';
+import { ListBusyError, approve, readApprovals, refusal, withdraw } from './approvals.js';
 import { makeList, privilegedNode } from './privileged.fixture.js';
 
 const [one, two] = ['one', 'two'].map(bundleDigest) as [string, string];
@@ -62,6 +63,18 @@ test('everyone can read the list, and only its owner can change it', () => {
   expect(refusal({ ...paths, owner: paths.owner + 1 }, 'one', [step('add')])).toContain('others');
 });
 
+test('two commands never change the list at the same time', () => {
+  const paths = privilegedNode(makeScratchDirectory('approvals'));
+  approve(paths, 'apt', { actions: ['add'], bundle: one });
+  const lock = takeExclusiveLock(join(dirname(paths.approvals), 'lock'))!;
+  expect(() => withdraw(paths, 'apt')).toThrow(ListBusyError);
+  expect(() => approve(paths, 'more', { actions: ['add'], bundle: two })).toThrow(ListBusyError);
+  // The Agent and the helper only read, so they never wait.
+  expect(refusal(paths, 'one', [step('add')])).toBeUndefined();
+  lock.release();
+  expect(withdraw(paths, 'apt')).toBe(true);
+});
+
 test('a damaged list approves nothing and is not replaced', () => {
   const paths = privilegedNode(makeScratchDirectory('approvals'));
   makeList(paths, '{"apt":');
@@ -73,7 +86,7 @@ test('a damaged list approves nothing and is not replaced', () => {
 test('the commands reject a short digest, no action, and a root helper started by hand', async () => {
   expect((await run('approve', 'apt', '--bundle', 'abc', '--action', 'add')).code).not.toBe(0);
   expect((await run('approve', 'apt', '--bundle', one)).text).toContain('--action');
-  const mock = mockProcess({ argv: ['privileged'], stdin: '{}' });
+  const mock = mockProcess({ argv: ['privileged', '--inventory-as', 'user'], stdin: '{}' });
   expect(await agent.run({ process: mock })).toBe(1);
   expect(mock.stderr.text).toContain('runs as root');
 });

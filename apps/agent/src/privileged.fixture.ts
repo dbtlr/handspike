@@ -52,7 +52,8 @@ export const changes=defineChanges({
  input:z.strictObject({label:z.string()}), state:z.string(),
  async plan({groups,managed}){
   const label=groups.common?.label??'none'
-  const step=(key,action,extra={})=>({key,before:managed[key]??null,action:managed[key]===label?null:action,reason:label,...(managed[key]===label?{}:extra)})
+  const done=k=>existsSync(${JSON.stringify(join(w.dir, 'done-'))}+k)
+  const step=(key,action,extra={})=>done(key)?{key,before:null,action:null,reason:label}:({key,before:managed[key]??null,action:managed[key]===label?null:action,reason:label,...(managed[key]===label?{}:extra)})
   return [step('a','write',{privileged:true}),...(label.startsWith('mixed')?[step('b','note')]:label.startsWith('both')?[step('b','write',{privileged:true})]:[])]
  },
  async apply(step){
@@ -84,7 +85,12 @@ export const changes=defineChanges({
     peer.on('end', () => {
       const raw = Buffer.concat(chunks).toString('utf8');
       void (async () => {
-        const answer = await answerPrivileged(host, paths, raw, ending.signal).catch(() => '');
+        const answer = await answerPrivileged(
+          host,
+          { account: w.account, paths },
+          raw,
+          ending.signal,
+        ).catch(() => '');
         peer.end(answer);
       })();
     });
@@ -121,6 +127,8 @@ export const changes=defineChanges({
       rmSync(last);
     },
     digestNow,
+    /** The planner sees that nothing is left to do for this item. */
+    finish: (key: string) => writeFileSync(join(w.dir, `done-${key}`), ''),
     go: () => writeFileSync(go, ''),
     label: (label: string) => {
       w.config.recipes.sample.groups.common.input.label = label;

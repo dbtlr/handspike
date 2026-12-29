@@ -4,7 +4,8 @@ Description=Privileged change of the Handspike Agent
 CollectMode=inactive-or-failed
 
 [Service]
-ExecStart=/usr/local/bin/handspike-agent privileged
+# Name the account that runs recipes, never the account of the Agent.
+ExecStart=/usr/local/bin/handspike-agent privileged --inventory-as CHANGE_ME
 WorkingDirectory=/
 StandardInput=socket
 StandardOutput=socket

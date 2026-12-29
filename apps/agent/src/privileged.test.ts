@@ -179,6 +179,75 @@ test('an Agent back without the account switch still reports a change that runs'
   expect(w.log()).toHaveLength(1);
 });
 
+test('an owed change runs as root when it is what the review showed, and only then', async () => {
+  const w = await privilegedSetup();
+  await w.connectAgent();
+  await w.allow('write', 'note');
+  const owe = async () => {
+    const { planId } = await w.preview();
+    await w.disconnect();
+    expect((await w.apply(planId)).outcome).toBe('owed');
+  };
+  await owe();
+  await w.connectAgent();
+  expect((await ended(w)).at(-1)).toMatchObject({ outcome: 'verified' });
+  expect(w.log()).toEqual(['write a one']);
+  // A step without a mark joins the reviewed one, and would run as root unseen.
+  w.label('beta');
+  await owe();
+  w.label('mixed beta');
+  await w.connectAgent();
+  const review = { needsReview: true, reason: expect.stringMatching(/only as it was reviewed/u) };
+  expect((await ended(w)).at(-1)).toMatchObject({ outcome: 'stale', ...review });
+  // Nothing was reviewed, because the Node was away already.
+  await w.disconnect();
+  await owe();
+  await w.connectAgent();
+  expect((await ended(w)).at(-1)).toMatchObject({ outcome: 'refused', ...review });
+  expect(w.log()).toHaveLength(1);
+});
+
+test.each([true, false])(
+  'the rest of a privileged change never runs under the recipe account (confirms: %s)',
+  async (confirms) => {
+    const w = await privilegedSetup({ confirms });
+    w.label('mixed wait');
+    await w.connectAgent();
+    await w.allow('write', 'note');
+    const request = w.apply((await w.preview()).planId);
+    await expect.poll(w.log).toEqual(['write a one']);
+    await w.disconnect();
+    await request;
+    await w.crash();
+    if (!confirms) {
+      w.finish('a');
+    }
+    withdraw(w.paths, 'sample');
+    w.go();
+    await w.connectAgent();
+    expect((await ended(w)).at(-1)).toMatchObject({ needsReview: true, outcome: 'uncertain' });
+    expect(w.log()).toEqual(['write a one']);
+  },
+);
+
+test('an Agent without its recipe account leaves a change that runs owed', async () => {
+  const w = await privilegedSetup();
+  w.label('wait');
+  await w.connectAgent();
+  await w.allow('write');
+  const request = w.apply((await w.preview()).planId);
+  await expect.poll(w.log).toHaveLength(1);
+  await w.disconnect();
+  await request;
+  await w.connect(false);
+  await Bun.sleep(500);
+  expect((await w.history()).entries.at(-1)).toMatchObject({ outcome: 'owed' });
+  w.go();
+  await w.connectAgent();
+  expect(await ended(w)).toMatchObject([{ outcome: 'verified', steps: [{ after: 'one' }] }]);
+  expect(w.log()).toHaveLength(1);
+});
+
 test('a Node without a private helper refuses, and never falls back to the recipe account', async () => {
   const w = await privilegedSetup();
   await w.connectAgent();
@@ -225,7 +294,9 @@ test('the helper itself refuses what the Agent should never send', async () => {
   const never = new AbortController().signal;
   const ask = async (edit: Partial<InventoryCommand>, host = w.privilegedHost) => {
     const raw = JSON.stringify({ ...request, ...edit });
-    return kinds.parse(JSON.parse(await answerPrivileged(host, w.paths, raw, never))).result;
+    return kinds.parse(
+      JSON.parse(await answerPrivileged(host, { account: 'recipes', paths: w.paths }, raw, never)),
+    ).result;
   };
   const onlyReviewed = { kind: 'blocked', reason: expect.stringMatching(/Only a reviewed apply/u) };
   // An inventory, a preview, and an apply without the mark.
@@ -251,6 +322,11 @@ test('the helper itself refuses what the Agent should never send', async () => {
     reason: expect.stringMatching(/can reach the root helper/u),
   };
   expect(await ask({}, shared)).toMatchObject(reachable);
+  // A process of that account names another one.
+  const authority = { ...request.authority, account: 'other' };
+  const named = { kind: 'blocked', reason: expect.stringMatching(/names another recipe account/u) };
+  expect(await ask({ authority }, shared)).toMatchObject(named);
+  expect(await ask({ authority })).toMatchObject(named);
   chmodSync(w.paths.socket, 0o660);
   expect(await ask({})).toMatchObject(reachable);
   chmodSync(w.paths.socket, 0o600);

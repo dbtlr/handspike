@@ -40,6 +40,8 @@ export const reasons = {
   dropped: 'The connection was lost. The work continues when the Node returns.',
   inFlight: 'No verified reply yet.',
   lost: 'The result was lost and could not be established. Check the Node.',
+  privileged:
+    'A privileged change runs only as it was reviewed. Plan again while the Node is connected.',
   queued: 'Waiting for its turn.',
   review: 'What is left differs from what was approved. Plan again.',
   undefined: 'Restore the missing Node definition.',

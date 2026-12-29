@@ -35,7 +35,8 @@ async function openToOthers(host: WorkerHost, { socket }: PrivilegedPaths, accou
  */
 export async function answerPrivileged(
   host: WorkerHost,
-  paths: PrivilegedPaths,
+  /** Root names the recipe account in the service unit, because a request could name any. */
+  { account, paths }: { account: string; paths: PrivilegedPaths },
   raw: string,
   signal: AbortSignal,
 ): Promise<string> {
@@ -46,7 +47,7 @@ export async function answerPrivileged(
   const takeLock = () => takeExclusiveLock(join(paths.held, 'lock'));
   return 'collect' in request
     ? collectLast(paths, takeLock, request.collect, stop)
-    : apply(host, paths, takeLock, request, stop);
+    : apply(host, { account, paths }, takeLock, request, stop);
 }
 
 /** The result of the last change, once it has ended. */
@@ -78,7 +79,7 @@ async function collectLast(
 
 async function apply(
   host: WorkerHost,
-  paths: PrivilegedPaths,
+  { account, paths }: { account: string; paths: PrivilegedPaths },
   takeLock: () => ReturnType<typeof takeExclusiveLock>,
   request: InventoryCommand,
   stop: AbortSignal,
@@ -88,7 +89,10 @@ async function apply(
   if (request.task || !reviewed || !needsRoot(reviewed)) {
     return refuse('Only a reviewed apply with a privileged step can run as root.');
   }
-  if (await openToOthers(host, paths, request.authority.account)) {
+  if (request.authority.account !== account) {
+    return refuse('The service unit of the root helper names another recipe account.');
+  }
+  if (await openToOthers(host, paths, account)) {
     return refuse('Accounts other than the one of the Agent can reach the root helper.');
   }
   const lock = takeLock();
