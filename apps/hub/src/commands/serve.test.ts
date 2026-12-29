@@ -1,5 +1,5 @@
-import { symlinkSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 import { readStatus } from '@handspike/service/operator.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -8,7 +8,7 @@ import { expect, onTestFinished, test } from 'vite-plus/test';
 // The Hub as an operator starts it: the entry in a process of its own, which starts openssl itself.
 // What a child gets as standard input differs by platform and by how it is started, so a stand-in
 // for either process would prove nothing here.
-function serve(state: string, env: Record<string, string | undefined>) {
+function serve(state: string, env: Record<string, string | undefined>, cwd = state) {
   const child = Bun.spawn(
     [
       process.execPath,
@@ -19,7 +19,7 @@ function serve(state: string, env: Record<string, string | undefined>) {
       '--listen',
       '127.0.0.1:0',
     ],
-    { cwd: state, env, stderr: 'pipe', stdin: 'ignore', stdout: 'ignore' },
+    { cwd, env, stderr: 'pipe', stdin: 'ignore', stdout: 'ignore' },
   );
   onTestFinished(async () => {
     child.kill('SIGKILL');
@@ -50,11 +50,19 @@ test('serve makes the identity of a new Hub with nothing but openssl on its PATH
   expect(await readStatus(state)).toEqual([]);
 });
 
-test('serve finds openssl through a relative folder on its PATH', async () => {
+test.each([
+  ['bin', 'bin/openssl'],
+  ['', 'openssl'],
+])('serve finds openssl through the relative folder %j on its PATH', async (path, file) => {
   const state = makeScratchDirectory('serve-relative');
-  const path = makeScratchDirectory('serve-relative-path');
-  symlinkSync(Bun.which('openssl')!, join(path, 'openssl'));
-  const child = serve(state, { PATH: relative(state, path) });
+  // A colon separates the folders of a PATH, so no absolute PATH entry can name this folder.
+  const start = join(makeScratchDirectory('serve-start'), 'with:colon');
+  mkdirSync(join(start, 'bin'), { recursive: true });
+  symlinkSync(Bun.which('openssl')!, join(start, file));
+  // A file that cannot run is passed over.
+  mkdirSync(join(start, 'unusable'));
+  writeFileSync(join(start, 'unusable/openssl'), '', { mode: 0o600 });
+  const child = serve(state, { PATH: `unusable:${path}:/nonexistent` }, start);
   expect(await startOutput(child.stderr)).toContain('Hub listening at https://127.0.0.1:');
 });
 

@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { accessSync, constants, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import type { RunOpenssl } from '@handspike/service/hub-identity.js';
@@ -10,24 +11,33 @@ import { startHub } from '../hub.js';
 // The exit codes of a shell for a program it could not run and for one it did not find.
 const notStarted = new Set([126, 127]);
 
+function canRun(file: string): boolean {
+  try {
+    accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// The openssl on the PATH as seen from where the Hub was started, because openssl can run in another
+// folder and a PATH can name a relative one. When there is none, the shell says so.
+function findOpenssl({ cwd, env }: Pick<Host, 'cwd' | 'env'>): string {
+  const files = env.PATH?.split(':').map((folder) =>
+    folder.startsWith('/') ? `${folder}/openssl` : `${cwd}/${folder}/openssl`,
+  );
+  return files?.find(canRun) ?? 'openssl';
+}
+
 // Runs the openssl on the Hub's PATH, which opens /dev/stdin by path to read a private key. On Linux
 // `host.spawn` gives a child a socket as standard input, and Linux refuses to open one by path. The
 // shell gives openssl a pipe instead, and the key stays out of every argument and file. This works
 // around Loom: start openssl directly once Loom's LM-s193 is released.
 function opensslOf(host: Pick<Host, 'cwd' | 'env' | 'spawn'>): RunOpenssl {
-  // A relative folder on the PATH counts from where the Hub was started, whatever folder openssl
-  // runs in.
-  const path = host.env.PATH?.split(':')
-    .map((folder) => (folder.startsWith('/') ? folder : `${host.cwd}/${folder}`))
-    .join(':');
-  const env = path === undefined ? host.env : { ...host.env, PATH: path };
-  return async (args, input, cwd) => {
-    const script = '/bin/cat | openssl "$@"';
-    const result = await host.spawn('/bin/sh', ['-c', script, 'sh', ...args], {
-      env,
-      input,
-      ...(cwd !== undefined && { cwd }),
-    }).exited;
+  return async (args, input, cwd = host.cwd) => {
+    const script = '/bin/cat | "$0" "$@"';
+    const command = ['-c', script, findOpenssl(host), ...args];
+    const result = await host.spawn('/bin/sh', command, { cwd, input }).exited;
     return result.kind === 'exited' && !notStarted.has(result.code)
       ? { code: result.code, stderr: result.stderr.text, stdout: result.stdout.text }
       : { code: undefined, stderr: '', stdout: '' };
