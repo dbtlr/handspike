@@ -35,7 +35,15 @@ done
 /** The hooks that this Node already has for the list of packages, such as dpkg-preconfigure. */
 function ownHooks() {
   const { exitCode, stdout } = Bun.spawnSync(
-    ['apt-config', 'dump', '--format', '%v%n', 'DPkg::Pre-Install-Pkgs'],
+    [
+      'apt-config',
+      'dump',
+      '--format',
+      '%v%n',
+      'DPkg::Pre-Install-Pkgs',
+      // Settings for apt-get alone, which it adds to the others.
+      'Binary::apt-get::DPkg::Pre-Install-Pkgs',
+    ],
     { cwd: '/', env, stderr: 'ignore' },
   );
   if (exitCode !== 0) {

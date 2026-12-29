@@ -975,3 +975,16 @@ test('a lock that is free again within the wait does not stop the change', async
   expect(await w.apply()).toMatchObject({ results: [{ outcome: 'verified' }, {}, {}] });
   expect(tries).toBe(3);
 });
+
+test('apt queues for the lock of dpkg itself, so a lock that stays held is tried once', async () => {
+  const w = transactionWorld();
+  let tries = 0;
+  w.apt.run = async () => {
+    tries += 1;
+    // As long as the whole wait, which is what apt does with its own limit.
+    await Bun.sleep(60);
+    return ran({ asked: false, messages: 'E: Could not get lock /var/lib/dpkg/lock-frontend.' });
+  };
+  expect(await w.apply()).toMatchObject({ kind: 'blocked' });
+  expect(tries).toBe(1);
+});

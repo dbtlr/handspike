@@ -248,9 +248,9 @@ export async function transact<S>(
       },
       startWithin: startBefore - performance.now(),
     });
-  let run = await attempt();
   // Apt has its own wait for the lock of dpkg only, not for the one of its downloads.
   const giveUp = performance.now() + patience.forMs;
+  let run = await attempt();
   while (!run.asked && !run.late && busy.test(run.messages) && performance.now() < giveUp) {
     // eslint-disable-next-line no-await-in-loop
     await Bun.sleep(patience.everyMs);

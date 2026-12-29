@@ -410,7 +410,18 @@ export async function collectApply(
   if (answer === 'interrupted') {
     return 'away';
   }
-  settle(context, place, answer);
+  const result = settle(context, place, answer);
+  const { exact } = findPlan(context.journals.read(place.recipe), place.key)!;
+  // Without exact review the Hub plans once more, as after any stale plan.
+  if (
+    typeof result === 'object' &&
+    exact &&
+    findRow(context.journals.read(place.recipe), place.key)
+  ) {
+    change(context, place, (ended) =>
+      conclude(ended, iso(context), 'stale', { needsReview: true, reason: result.stale }),
+    );
+  }
   return undefined;
 }
 

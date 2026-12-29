@@ -1,5 +1,5 @@
 // A recipe whose native tool carries out all steps as one transaction.
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { expect, test } from 'vite-plus/test';
@@ -16,13 +16,15 @@ async function transactionSetup(confirms = true) {
     w.source,
     `${inventory}
 import {defineChanges} from '@handspike/api/recipe.js'
-import {appendFileSync,readFileSync} from 'node:fs'
+import {appendFileSync,existsSync,readFileSync} from 'node:fs'
 export const changes=defineChanges({
  input:z.strictObject({label:z.string()}), state:z.string(),
  async plan({managed}){ return ['a','b','c'].map(key=>({key,action:managed[key]?null:'install',before:null,reason:'selected'})) },
  async applyAll(steps){
   appendFileSync(${JSON.stringify(join(w.dir, 'ran'))},steps.map(s=>s.key).join('')+'\\n')
-  return JSON.parse(readFileSync(${JSON.stringify(join(w.dir, 'answer.json'))},'utf8'))
+  const answer=JSON.parse(readFileSync(${JSON.stringify(join(w.dir, 'answer.json'))},'utf8'))
+  while(existsSync(${JSON.stringify(join(w.dir, 'hold'))})) await Bun.sleep(20)
+  return answer
  }${confirms ? ',\n async confirm(){ return [] }' : ''}
 })`,
   );
@@ -91,4 +93,20 @@ test('without exact review, owed work plans once more after a transaction that d
     .poll(async () => (await w.history()).entries.at(-1), { timeout: 10_000 })
     .toMatchObject({ needsReview: true, outcome: 'stale', reason: 'It would also remove base.' });
   expect(await w.ran()).toEqual(['abc', 'abc']);
+});
+
+test('a refusal that arrives after a reconnect ends the attempt too, and nothing runs again', async () => {
+  const w = await transactionSetup();
+  w.answer({ kind: 'stale', reason: 'It would also remove base.' });
+  writeFileSync(join(w.dir, 'hold'), '');
+  const request = Promise.allSettled([w.apply((await w.preview()).planId)]);
+  await expect.poll(w.ran).toEqual(['abc']);
+  await w.restartHub();
+  await request;
+  w.answer({ kind: 'applied', results: [verified('a'), verified('b'), verified('c')] });
+  rmSync(join(w.dir, 'hold'));
+  await expect
+    .poll(async () => (await w.history()).entries.at(-1), { timeout: 10_000 })
+    .toMatchObject({ needsReview: true, outcome: 'stale', reason: 'It would also remove base.' });
+  expect(await w.ran()).toEqual(['abc']);
 });
