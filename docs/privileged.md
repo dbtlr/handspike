@@ -11,7 +11,7 @@ A recipe [marks each step that needs root](changes.md#recipe-interface). A previ
 systemd starts the helper when the Agent connects to a socket that only the Agent's own account can open. Before the helper loads any recipe code it checks that:
 
 - the request is a reviewed apply with at least one marked action
-- the time that the Hub waits for the apply is not over
+- the time limit of the apply is not over, counted from when the Agent took it on
 - the helper has not reported this request as unknown before
 - the SHA-256 of the code it received is in the approval list
 - that approval names every action in the request, marked or not
