@@ -267,34 +267,40 @@ test('an interrupted apply without a privileged step never asks the helper', asy
   expect(w.helperAsked()).toBe(0);
 });
 
-test('a step that an edit no longer wants is not recorded as done', async () => {
-  const w = await privilegedSetup();
-  await w.connectAgent();
-  await w.allow('write', 'note');
-  expect((await w.apply((await w.preview()).planId)).outcome).toBe('verified');
-  w.label('mixed');
-  const { planId } = await w.preview();
-  const helper = w.holdHelper();
-  const request = w.apply(planId);
-  await helper.entered;
-  await w.disconnect();
-  await request;
-  // Back to what the Node has, and one more step. Nothing of the reviewed plan ran.
-  w.label('alpha');
-  w.addNote();
-  await w.connectAgent();
-  expect((await ended(w)).at(-1)).toMatchObject({
-    needsReview: true,
-    outcome: 'uncertain',
-    steps: [
-      { key: 'a', outcome: 'uncertain' },
-      { key: 'b', outcome: 'uncertain' },
-    ],
-  });
-  helper.release();
-  await w.helperIdle();
-  expect(w.log()).toEqual(['write a one']);
-});
+test.each([true, false])(
+  'a step that an edit no longer wants is not recorded as done (more to do: %s)',
+  async (more) => {
+    const w = await privilegedSetup();
+    await w.connectAgent();
+    await w.allow('write', 'note');
+    expect((await w.apply((await w.preview()).planId)).outcome).toBe('verified');
+    w.label('mixed');
+    const { planId } = await w.preview();
+    const helper = w.holdHelper();
+    const request = w.apply(planId);
+    await helper.entered;
+    await w.disconnect();
+    await request;
+    // Back to what the Node has. Nothing of the reviewed plan ran.
+    w.label('alpha');
+    if (more) {
+      w.addNote();
+    }
+    await w.connectAgent();
+    const last = (await ended(w)).at(-1);
+    expect(last?.needsReview).toBe(more || undefined);
+    expect(last).toMatchObject({
+      outcome: 'uncertain',
+      steps: [
+        { key: 'a', outcome: 'uncertain' },
+        { key: 'b', outcome: 'uncertain' },
+      ],
+    });
+    helper.release();
+    await w.helperIdle();
+    expect(w.log()).toEqual(['write a one']);
+  },
+);
 
 test('a lost result is confirmed without root, and what is left still needs the approval', async () => {
   const w = await privilegedSetup({ confirms: true });

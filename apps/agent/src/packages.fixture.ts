@@ -11,7 +11,9 @@ import { example, setup } from './loopback.fixture.js';
 
 /**
  * A recipe that installs names into a file, as a package manager would. A file named `hold-plan`,
- * `hold-<action>` or `block-once` holds its planner or an action, or fails one plan.
+ * `hold-<action>` or `block-once` holds its planner or an action, or fails one plan. A file named
+ * `before-<action>` holds an action that has changed nothing yet, and `pass-plan` lets one held
+ * planner go on. The list of actions names one only once it took effect, unless it is held before.
  */
 export async function packages(...wanted: string[]) {
   const w = await setup();
@@ -30,7 +32,7 @@ const write=v=>writeFileSync(f('installed.json'),JSON.stringify(v))
 const log=t=>appendFileSync(f('actions'),t+'\\n')
 export const changes=defineChanges({input,state,
  async plan({groups,managed,handBack}){
-  if(existsSync(f('hold-plan'))){ writeFileSync(f('planning'),''); while(existsSync(f('hold-plan'))) await Bun.sleep(20) }
+  if(existsSync(f('hold-plan'))){ writeFileSync(f('planning'),''); while(existsSync(f('hold-plan'))&&!existsSync(f('pass-plan'))) await Bun.sleep(20); rmSync(f('pass-plan'),{force:true}) }
   if(existsSync(f('block-once'))){ rmSync(f('block-once')); return {blocked:'Homebrew listing failed.'} }
   const have=read(), want=new Set(Object.values(groups).flatMap(g=>g.items))
   return [...new Set([...want,...Object.keys(managed)])].sort().map(key=>{
@@ -39,9 +41,12 @@ export const changes=defineChanges({input,state,
    const action=want.has(key)?(handBack||(here&&mine)?null:here?'adopt':'install'):lost
    return {key,action,before:here,reason:want.has(key)?'selected':'dropped'}})},
  async apply({key,action}){
-  log(action+' '+key)
+  const held=existsSync(f('before-'+action))
+  if(held) log(action+' '+key)
+  while(existsSync(f('before-'+action))) await Bun.sleep(20)
   if(action==='install') write([...read(),key])
   if(action==='uninstall') write(read().filter(k=>k!==key))
+  if(!held) log(action+' '+key)
   while((key.startsWith('slow')||existsSync(f('hold-'+action)))&&!existsSync(f('go'))) await Bun.sleep(20)
   const keep=action==='install'||action==='adopt'
   return {outcome:'verified',after:keep,state:keep?action:null}}})
