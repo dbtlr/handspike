@@ -12,6 +12,7 @@ import { ownerOf } from './journal.js';
 import type { Journal } from './journal.js';
 import {
   close,
+  leavesNothing,
   lose,
   markSent,
   newWork,
@@ -30,12 +31,7 @@ import type { HubContext, Place, WorkContext } from './runs.js';
 type Links = ReturnType<typeof connections>;
 type Target = Awaited<ReturnType<typeof resolveFleet>>['targets'][number];
 type Answer = Awaited<ReturnType<Links['read']>>;
-type Row = {
-  /** Set when every action of the latest plan is verified, so a handback has no more to release. */
-  carriedOut?: true;
-  entry: Attempt;
-  work: Work;
-};
+type Row = { entry: Attempt; work: Work };
 
 export const owners = ({ journals }: HubContext, recipe: string) =>
   new Set(Object.keys(journals.read(recipe).owners));
@@ -204,11 +200,11 @@ function change(
   journals.update(recipe, (draft) => {
     const row = findRow(draft, key)!;
     edit(row, draft);
-    const { carriedOut, entry, work } = row;
+    const { entry, work } = row;
     const kept =
-      carriedOut ||
-      (!entry.needsReview &&
-        ['owed', 'verified', 'unchanged', 'cancelled'].includes(entry.outcome));
+      !entry.needsReview &&
+      (['owed', 'verified', 'unchanged', 'cancelled'].includes(entry.outcome) ||
+        (entry.outcome === 'uncertain' && entry.steps.every(leavesNothing)));
     if (findPlan(draft, key)?.handBack && !kept && !work.withdrawn) {
       // A later apply would now remove what the operator asked to keep.
       withdrawApplies(draft, entry, iso(context), {
@@ -304,8 +300,7 @@ function saveItems(
 }
 
 // Only a verified prefix can advance state. Never accept a result for an unreviewed key.
-function commitResults(row: Row, draft: Journal, results: StepResult[], at: string) {
-  const { entry, work } = row;
+function commitResults({ entry, work }: Row, draft: Journal, results: StepResult[], at: string) {
   const { authority, keys } = work.sent!;
   const steps = keys.map((key) => entry.steps.find((s) => s.key === key)!);
   let stopped = false;
@@ -333,10 +328,7 @@ function commitResults(row: Row, draft: Journal, results: StepResult[], at: stri
   }
   const verified = results.filter((result) => result.outcome === 'verified');
   saveItems(draft, entry.node, authority, verified);
-  if (verified.length === steps.length) {
-    row.carriedOut = true;
-  }
-  finish(row, at);
+  finish({ entry, work }, at);
 }
 function finish(row: Row, at: string) {
   const { withdrawn } = row.work;
@@ -479,7 +471,6 @@ function owedApply(context: WorkContext, place: Place) {
       edit(row);
       row.entry.reason = reasons.active;
       if (!keys.length) {
-        row.carriedOut = true;
         close(row, iso(context), outcomeOf(row.entry.steps));
       } else if (tooLarge(command)) {
         conclude(row, iso(context), 'failed', { needsReview: false, reason: oversized });

@@ -191,6 +191,16 @@ export function lose<O extends string>(
  */
 const isEdited = (owed: Work, revision: string) => owed.lostRevision !== revision;
 
+/**
+ * Whether nothing is left to do for the item of a step. That is also known of a lost step after an
+ * edit, although not whether it ran: only a plan that shows the item without an action gives that
+ * reason. An item that the plan leaves out may still need its action.
+ */
+export const leavesNothing = ({ action, outcome, reasonForOutcome }: RunStep) =>
+  action === null ||
+  outcome === 'verified' ||
+  (outcome === 'uncertain' && reasonForOutcome === reasons.edited);
+
 /** The planner found that nothing is left to do for an item whose result was lost. */
 function settleStep<S extends RunStep>({ reasonForOutcome: _old, ...step }: S, item: Item) {
   const found = { after: item.before, outcome: 'verified' as const };

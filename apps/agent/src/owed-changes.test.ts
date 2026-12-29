@@ -180,11 +180,9 @@ test('an undone edit does not turn a step that never ran into one that is done',
   await w.connect(true, true);
   await expect.poll(() => w.has('planning')).toBe(true); // The Hub plans: uninstall p, install q.
   w.off('planning');
-  w.off('hold-plan');
-  const steps = async () => (await w.attempts()).at(-1)?.steps.length;
-  await expect.poll(steps, { interval: 5 }).toBe(2);
-  w.on('hold-plan');
+  w.on('pass-plan');
   await expect.poll(() => w.has('planning')).toBe(true); // The Node checks before it acts.
+  expect((await w.attempts()).at(-1)?.steps).toHaveLength(2);
   writeFileSync(join(w.dir, 'installed.json'), '["p","q"]'); // That makes the plan stale.
   w.want('p'); // Keep p after all.
   w.off('hold-plan');
@@ -315,6 +313,35 @@ test.each([[['a', 'b', 'fd']], [['a', 'fd']]])(
     expect(handBack).toMatchObject({ outcome: 'uncertain' });
     expect(later).toMatchObject({ outcome: 'verified' });
     expect(w.installed()).toEqual(['a', 'b', 'fd']);
+  },
+);
+
+test.each([[['b', 'fd']], [['fd']]])(
+  'a lost handback that a new plan leaves out still stops the later apply (selected: %j)',
+  async (selected) => {
+    const w = await packages('a', 'b');
+    const plan = "reason:want.has(key)?'selected':'dropped'}})";
+    writeFileSync(
+      w.source,
+      w.text.replace(plan, `${plan}.filter(s=>!handBack||s.key!=='a'||!existsSync(f('omit')))`),
+    );
+    await w.connect(true, true);
+    await w.apply();
+    w.want();
+    w.on('before-hand-back');
+    const request = w.apply(true);
+    await expect.poll(w.actions).toContain('hand-back a');
+    await w.disconnect();
+    await request;
+    w.want(...selected);
+    await w.apply(); // It would uninstall a, which is still managed.
+    w.off('before-hand-back');
+    w.on('omit');
+    await w.connect(true, true);
+    const [, handBack, later] = await ended(w);
+    expect(handBack).toMatchObject({ outcome: 'uncertain' });
+    expect(later).toMatchObject({ outcome: 'cancelled', steps: [] });
+    expect(w.installed()).toEqual(['a', 'b']);
   },
 );
 
