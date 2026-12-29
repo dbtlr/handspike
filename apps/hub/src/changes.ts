@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { Attempt, Confirmed, Preview, Step, StepResult } from '@handspike/api/changes.js';
-import { changeTimeout } from '@handspike/api/changes.js';
+import { changeWait } from '@handspike/api/changes.js';
 import { inventoryLimit } from '@handspike/api/inventory.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 
@@ -403,7 +403,7 @@ export async function collectApply(
   const privileged = row.entry.steps.some((s) => s.privileged && keys.includes(s.key));
   const answer = await context
     .links()
-    .collect(row.entry.node, row.work.sent, changeTimeout, privileged);
+    .collect(row.entry.node, row.work.sent, changeWait, privileged);
   if (answer === 'interrupted') {
     return 'away';
   }

@@ -11,4 +11,4 @@ StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 # A little more than the limit of the helper itself. It ends a change whose program keeps the helper open.
-RuntimeMaxSec=305
+RuntimeMaxSec=2790

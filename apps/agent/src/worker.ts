@@ -10,7 +10,7 @@ import type { Host } from '@loomcli/core';
 // bundle and inputs on stdin, out of process listings. No task runs in the Agent.
 const worker = `
 import {userInfo} from 'node:os'
-const {agent, privileged, ...task} = await Bun.stdin.json()
+const {agent, privileged, startWithin, ...task} = await Bun.stdin.json()
 // A killed Agent cannot stop its worker, and the next Agent must not plan beside it.
 setInterval(() => {
   try { process.kill(agent, 0) }
@@ -29,7 +29,7 @@ const recipe = await import(url)
 const result = task.task
   ? (recipe.tasks ? await recipe.tasks(task.groups,task.task) : {kind:'blocked',reason:'This recipe has no tasks export.'})
   : task.change
-  ? (recipe.changes ? await recipe.changes(task.groups,task.change) : {kind:'blocked',reason:'This recipe has no changes export.'})
+  ? (recipe.changes ? await recipe.changes(task.groups,task.change,{startWithin}) : {kind:'blocked',reason:'This recipe has no changes export.'})
   : await recipe.default(task.groups)
 await Bun.write(Bun.stdout, JSON.stringify(result))
 // A timer from an abandoned lookup must not hold the completed reading open.
@@ -60,18 +60,20 @@ export async function accountId(host: WorkerHost, account: string) {
     return undefined;
   }
 }
-type Identity = {
+type Conditions = {
   /** Switch to this account with sudo. The worker otherwise keeps the account of this process. */
   account?: string | undefined;
   /** The root helper sets this. A request cannot. */
   privileged?: { uid: number };
+  /** How long an apply may still start a native change, in milliseconds. */
+  startWithin?: number;
 };
 
 /** Load the recipe in a process of its own. Null when it gave no valid result. */
 export async function runWorker(
   host: WorkerHost,
   command: InventoryCommand,
-  { account, privileged }: Identity,
+  { account, privileged, startWithin = limitOf(command) }: Conditions,
   stop: AbortSignal,
 ): Promise<Observation | ChangeReply | TaskReply | null> {
   const binary = host.program[0];
@@ -92,6 +94,7 @@ export async function runWorker(
         // eslint-disable-next-line @loomcli/host-bypass
         agent: process.pid,
         privileged,
+        startWithin,
       }),
       processGroup: true,
       signal: stop,

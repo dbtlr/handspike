@@ -29,7 +29,12 @@ export const changeRequest = z.strictObject({
   reviewed: steps.optional(),
 });
 export type ChangeRequest = z.infer<typeof changeRequest>;
-export const changeTimeout = 300000;
+/** How long an apply may run, and how long a privileged one may still start its native change. */
+export const changeTimeout = 30 * 60 * 1000;
+/** How much longer a privileged change may take to finish. Stopping a package tool breaks packages. */
+export const changeGrace = 15 * 60 * 1000;
+/** How long the Hub waits for the result. The root helper needs a minute to stop a change. */
+export const changeWait = changeTimeout + changeGrace + 2 * 60 * 1000;
 const result = z.discriminatedUnion('outcome', [
   z.strictObject({ after: z.json(), key: text, outcome: z.literal('verified'), state: z.json() }),
   z.strictObject({ key: text, outcome: z.enum(['failed', 'uncertain']), reason: publicReason }),

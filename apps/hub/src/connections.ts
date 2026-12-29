@@ -1,4 +1,4 @@
-import { changeTimeout } from '@handspike/api/changes.js';
+import { changeWait } from '@handspike/api/changes.js';
 import type { ChangeReply } from '@handspike/api/changes.js';
 import { silenceMs } from '@handspike/api/connection.js';
 import type { StatusRows } from '@handspike/api/connection.js';
@@ -44,7 +44,7 @@ function timeLimit({ change, task }: InventoryCommand) {
   if (task) {
     return taskTimeout;
   }
-  return change?.reviewed ? changeTimeout : readTimeout;
+  return change?.reviewed ? changeWait : readTimeout;
 }
 
 export function connections(

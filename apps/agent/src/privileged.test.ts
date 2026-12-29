@@ -194,7 +194,7 @@ test('a change does not start once its time is over, wherever it waited', async 
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   const timer = vi
     .spyOn(AbortSignal, 'timeout')
-    .mockImplementation((ms) => (ms === 299_000 ? limit.signal : timeout(ms)));
+    .mockImplementation((ms) => (ms === 1_799_000 ? limit.signal : timeout(ms)));
   onTestFinished(() => timer.mockRestore());
   const request = w.apply(planId);
   await lookup.entered;
@@ -219,7 +219,7 @@ test('no number of later losses lets a change start that was reported as unknown
   await request;
   await w.connectAgent();
   await ended(w);
-  const paths = { account: w.account, paths: w.paths };
+  const paths = { account: w.account, paths: w.paths, unit: w.service.unit };
   for (let count = 0; count < 25; count += 1) {
     const raw = JSON.stringify({ collect: crypto.randomUUID(), privileged: true });
     // eslint-disable-next-line no-await-in-loop
@@ -539,7 +539,14 @@ test('the helper itself refuses what the Agent should never send', async () => {
   const ask = async (edit: Partial<typeof request>, host = w.privilegedHost) => {
     const raw = JSON.stringify({ ...request, ...edit });
     return kinds.parse(
-      JSON.parse(await answerPrivileged(host, { account: 'recipes', paths: w.paths }, raw, never)),
+      JSON.parse(
+        await answerPrivileged(
+          host,
+          { account: 'recipes', paths: w.paths, unit: w.service.unit },
+          raw,
+          never,
+        ),
+      ),
     ).result;
   };
   const onlyReviewed = { kind: 'blocked', reason: expect.stringMatching(/Only a reviewed apply/u) };
@@ -588,9 +595,93 @@ test('the helper itself refuses what the Agent should never send', async () => {
   await lookup.entered;
   await Bun.sleep(1600);
   lookup.release();
-  expect(await slow).toBeNull();
+  expect(await slow).toMatchObject(late);
   expect(w.log()).toEqual([]);
   // The same request passes once nothing is wrong with it, so the refusals above mean something.
   expect(await ask({})).toMatchObject({ kind: 'applied' });
   expect(w.log()).toEqual(['write a one']);
+});
+
+test('no change starts, and none is reported as lost, while a program of the last one runs', async () => {
+  const w = await privilegedSetup();
+  await w.connectAgent();
+  await w.allow('write');
+  expect((await w.apply((await w.preview()).planId)).outcome).toBe('verified');
+  const left = await w.service.stubborn();
+  w.label('beta');
+  expect(await w.apply((await w.preview()).planId)).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringMatching(/last privileged change/u),
+  });
+  const helper = { account: w.account, paths: w.paths, unit: w.service.unit };
+  const raw = JSON.stringify({ collect: crypto.randomUUID() });
+  let answered = false;
+  const collected = (async () => {
+    const text = await answerPrivileged(
+      w.privilegedHost,
+      helper,
+      raw,
+      new AbortController().signal,
+    );
+    answered = true;
+    return text;
+  })();
+  await Bun.sleep(400);
+  expect(answered).toBe(false);
+  left.kill('SIGKILL');
+  expect(JSON.parse(await collected)).toMatchObject({ unknown: true });
+  expect((await w.apply((await w.preview()).planId)).outcome).toBe('verified');
+  expect(w.log()).toEqual(['write a one', 'write a one']);
+});
+
+test('a stopped change ends all its programs before it answers', async () => {
+  const w = await privilegedSetup();
+  w.label('wait');
+  await w.connectAgent();
+  await w.allow('write');
+  const limit = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const timer = vi
+    .spyOn(AbortSignal, 'timeout')
+    // 15 minutes more than the longest time to start.
+    .mockImplementation((ms) => (ms > 2_690_000 && ms < 2_700_000 ? limit.signal : timeout(ms)));
+  onTestFinished(() => timer.mockRestore());
+  const request = w.apply((await w.preview()).planId);
+  await expect.poll(w.log).toHaveLength(1);
+  const left = await w.service.stubborn();
+  limit.abort();
+  expect((await request).outcome).toBe('uncertain');
+  expect(left.signalCode).toBe('SIGKILL');
+});
+
+test('a recipe that ended without a result does not end the change while its programs run', async () => {
+  const w = await privilegedSetup();
+  w.label('dies');
+  await w.connectAgent();
+  await w.allow('write');
+  const { planId } = await w.preview();
+  const left = await w.service.stubborn();
+  let ending = false;
+  const request = (async () => {
+    const attempt = await w.apply(planId);
+    ending = true;
+    return attempt;
+  })();
+  await expect.poll(w.log).toHaveLength(1);
+  await Bun.sleep(500);
+  expect(ending).toBe(false);
+  expect(left.exitCode ?? left.signalCode).toBeNull();
+  left.kill('SIGKILL');
+  expect((await request).outcome).toBe('uncertain');
+});
+
+test('a recipe learns how long its change may still wait before it starts', async () => {
+  const w = await privilegedSetup();
+  w.tellsTime();
+  await w.connectAgent();
+  await w.allow('write');
+  const attempt = await w.apply((await w.preview()).planId);
+  const left = z.number().parse(attempt.steps[0]?.after);
+  expect(left).toBeGreaterThan(29 * 60_000);
+  expect(left).toBeLessThan(30 * 60_000);
 });

@@ -97,5 +97,5 @@ A step or a native change that has started may go on until 45 minutes. Then the 
 No other privileged change starts while a program of the last one still runs, however that one ended. It is refused as busy:
 
 - If the recipe ended without a result, the helper waits for the programs that it left, for as long as the change may take.
-- If the recipe returned a result, the helper passes it on and ends. A program that the recipe left is then stopped by systemd, within 90 seconds.
+- If the recipe returned a result, the helper passes it on and ends. A program that the recipe left is then stopped by systemd, within 90 seconds. If that program holds the output of the recipe open, the recipe counts as still running.
 - If the helper itself was killed, systemd stops its programs in the same way.
