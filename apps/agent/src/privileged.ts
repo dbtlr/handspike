@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { changeTimeout } from '@handspike/api/changes.js';
+import { changeGrace, changeTimeout, changeWait } from '@handspike/api/changes.js';
 import { reply } from '@handspike/api/inventory.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 import { takeExclusiveLock } from '@handspike/service/exclusive-lock.js';
@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { needsRoot, refusal } from './approvals.js';
 import type { PrivilegedPaths } from './approvals.js';
 import { helperRequest, secondsUp, tooLate } from './root-helper.js';
+import { finishPrograms, lastStillRuns, rememberUnit } from './service-unit.js';
 import { accountId, answerTo, runWorker } from './worker.js';
 import type { WorkerHost } from './worker.js';
 
@@ -30,30 +31,39 @@ async function openToOthers(host: WorkerHost, { socket }: PrivilegedPaths, accou
   }
 }
 
+type Helper = {
+  /** Root names the recipe account in the service unit, because a request could name any. */
+  account: string;
+  /** How long the programs of a stopped change have to end, in milliseconds. */
+  graceMs?: number;
+  paths: PrivilegedPaths;
+  /** The control group of this helper and of every program that its change starts. */
+  unit: string;
+};
+
 /**
  * Answer one request of the Agent, as root. Everything in the request is a claim, except the code,
  * whose digest it computes itself. Nothing of the recipe is loaded before every check has passed.
  */
 export async function answerPrivileged(
   host: WorkerHost,
-  /** Root names the recipe account in the service unit, because a request could name any. */
-  { account, paths }: { account: string; paths: PrivilegedPaths },
+  helper: Helper,
   raw: string,
   signal: AbortSignal,
 ): Promise<string> {
+  const { paths } = helper;
   const request = helperRequest.parse(JSON.parse(raw));
   mkdirSync(paths.held, { mode: 0o700, recursive: true });
   const takeLock = () => takeExclusiveLock(join(paths.held, 'lock'));
-  // Answer before the Agent and the Hub stop waiting for it.
-  const longest = changeTimeout - 2000;
   const within = (ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
   if ('collect' in request) {
-    return collectLast(paths, takeLock, request.collect, within(longest));
+    return collectLast(paths, takeLock, request.collect, within(changeWait - 2000));
   }
   const { deadline, ...task } = request;
-  const left = (deadline - secondsUp()) * 1000 - 1000;
+  const left = Math.min((deadline - secondsUp()) * 1000 - 1000, changeTimeout - 2000);
+  const startBefore = performance.now() + left;
   return left > 0
-    ? apply(host, { account, paths }, takeLock, task, within(Math.min(left, longest)))
+    ? apply(host, helper, takeLock, task, { startBefore, stop: within(left + changeGrace) })
     : answerTo(task, { kind: 'blocked', reason: tooLate });
 }
 
@@ -84,6 +94,7 @@ async function collectLast(
   id: string,
   stop: AbortSignal,
 ) {
+  const notInTime = 'The change did not end in time';
   let lock = takeLock();
   while (!lock && !stop.aborted) {
     // The change that holds the lock is the one asked for, or an answer is not possible yet.
@@ -92,12 +103,20 @@ async function collectLast(
     lock = takeLock();
   }
   if (!lock) {
-    throw new Error('The change did not end in time');
+    throw new Error(notInTime);
   }
   try {
     const text = answerOfLast(paths, id);
     if (text !== undefined) {
       return text;
+    }
+    // Its helper may be gone while its programs still run. The Hub plans again after this answer.
+    while (lastStillRuns(paths.held)) {
+      if (stop.aborted) {
+        throw new Error(notInTime);
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await Bun.sleep(100);
     }
     // The process that has this request may not have come to run yet. It must not start afterwards.
     savePrivate(paths.held, unknownIds, JSON.stringify([...reportedUnknown(paths).add(id)]));
@@ -109,10 +128,10 @@ async function collectLast(
 
 async function apply(
   host: WorkerHost,
-  { account, paths }: { account: string; paths: PrivilegedPaths },
+  { account, graceMs = 60_000, paths, unit }: Helper,
   takeLock: () => ReturnType<typeof takeExclusiveLock>,
   request: InventoryCommand,
-  stop: AbortSignal,
+  { startBefore, stop }: { startBefore: number; stop: AbortSignal },
 ) {
   const refuse = (reason: string) => answerTo(request, { kind: 'blocked', reason });
   const reviewed = request.change?.reviewed;
@@ -128,6 +147,11 @@ async function apply(
     return refuse('Another privileged change is running on this Node. Plan again when it ended.');
   }
   try {
+    if (lastStillRuns(paths.held)) {
+      return refuse(
+        'Programs of the last privileged change still run on this Node. Plan again when they ended.',
+      );
+    }
     if (reportedUnknown(paths).has(request.id)) {
       return refuse('This change started too late. Its result was already reported as lost.');
     }
@@ -138,8 +162,18 @@ async function apply(
     if (reason) {
       return refuse(reason);
     }
-    const privileged = { uid: paths.owner };
-    const answer = answerTo(request, await runWorker(host, request, { privileged }, stop));
+    const startWithin = startBefore - performance.now();
+    if (startWithin <= 0) {
+      return refuse(tooLate);
+    }
+    rememberUnit(paths.held, unit);
+    const conditions = { privileged: { uid: paths.owner }, startWithin };
+    const result = await runWorker(host, request, conditions, stop);
+    if (result === null) {
+      // The recipe is gone, and its package tool may still work.
+      await finishPrograms(unit, stop, graceMs);
+    }
+    const answer = answerTo(request, result);
     // The Agent may be gone. The next one asks for this.
     savePrivate(paths.held, lastResult, answer);
     return answer;

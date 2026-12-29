@@ -1,5 +1,5 @@
 // The operator guide docs/privileged.md, followed on real machines with real systemd, sudo and root.
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { buildRecipe } from '@handspike/hub/src/fleet.js';
@@ -12,61 +12,23 @@ import {
   readStatus,
   request,
 } from '@handspike/service/operator.js';
-import { askpassEnv, down, sshArgs, up } from '@handspike/test-rig';
 import type { Machine, Rig } from '@handspike/test-rig';
 import { runOpenssl } from '@handspike/testing/openssl.js';
-import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
 import { z } from 'zod';
 
 import { example, workspace } from './loopback.fixture.js';
+import { guest, onGuests, run } from './rig.fixture.js';
 
 // Starts real virtual machines, so it runs only when asked, on an idle rig: HANDSPIKE_RIG=1.
 const enabled = process.env.HANDSPIKE_RIG === '1';
 const root = resolve(import.meta.dirname, '../../..');
-const units = resolve(import.meta.dirname, '../systemd');
 const socket = '/run/handspike-privileged.sock';
 
-async function run(command: string[], input: string | Uint8Array = '', env = {}) {
-  const child = Bun.spawn(command, {
-    cwd: resolve(import.meta.dirname, '..'),
-    env: { ...process.env, ...env },
-    stderr: 'pipe',
-    stdin: Buffer.from(input),
-    stdout: 'pipe',
-    timeout: 120_000,
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return { code, text: (stdout + stderr).trim() };
-}
-
-/** Run scripts on a test machine: `send` as its administrator, `sudo` as root, `as` as an account. */
-function shell(rig: Rig, machine: Machine) {
-  const ssh = sshArgs(machine, rig.knownHostsFile);
-  const send = async (command: string, input: string | Uint8Array = '') =>
-    run([...ssh, command], input, askpassEnv(machine));
-  const password = readFileSync(machine.passwordFile, 'utf8');
-  const sudo = async (script: string) => {
-    const name = `script-${crypto.randomUUID()}`;
-    await send(`cat > ${name}`, script);
-    return send(`sudo -S -p '' bash ${name}`, password);
-  };
-  const must = async (script: string) => {
-    const { code, text } = await sudo(`set -e\n${script}`);
-    expect(code, text).toBe(0);
-    return text;
-  };
-  const as = async (account: string, script: string) =>
-    sudo(`cd /; exec runuser -u ${account} -- bash -c '${script}'`);
-  return { as, must, send, ssh };
-}
-
 // `write` needs root. It proves who ran it. With the label `wait` it lasts until /run/go exists, with
-// `daemon` it leaves a program that holds the output open, and with `big` it has a large result.
+// `daemon` it leaves a program that holds the output open, and with `big` it has a large result. With
+// `session` and `stubborn` it waits for a program in a session of its own, as dpkg has. The second
+// program ignores the request to stop.
 const recipe = `${example.split('export default')[0]!}
 import {defineChanges} from '@handspike/api/recipe.js'
 import {text} from './library.js'
@@ -86,6 +48,7 @@ export const changes=defineChanges({
   mkdirSync('/var/lib/handspike-proof',{recursive:true})
   appendFileSync('/var/lib/handspike-proof/log',step.reason+' '+text+' uid='+process.geteuid()+'\\n')
   if(step.reason==='daemon') spawn('/bin/sh',['-c','exec sleep 900'],{stdio:'inherit',detached:true}).unref()
+  if(step.reason==='session'||step.reason==='stubborn') await new Promise(done=>spawn('/bin/sh',['-c',(step.reason==='stubborn'?'trap "" TERM; ':'')+'while :; do sleep 0.2; done # own-session'],{stdio:'ignore',detached:true}).on('exit',done))
   if(step.reason==='big') return {outcome:'verified',state:'big',after:Array.from({length:300000},()=>1)}
   while(step.reason==='wait'&&!existsSync('/run/go')) await Bun.sleep(50)
   return {outcome:'verified',state:step.reason,after:{text,uid:process.geteuid()}}
@@ -141,8 +104,8 @@ async function hubFor(machine: Machine) {
     label,
     library: (text: string) =>
       writeFileSync(join(recipes, 'library.ts'), `export const text='${text}'`),
+    origin: hub.origin,
     plan,
-    port: new URL(hub.origin).port,
     status: async (wanted: string) =>
       expect
         .poll(async () => (await readStatus(w.state))[0]?.status, { timeout: 40_000 })
@@ -152,45 +115,10 @@ async function hubFor(machine: Machine) {
 }
 
 async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
-  const { as, must, send, ssh } = shell(rig, machine);
+  const { as, install, must, send } = guest(rig, machine);
   const hub = await hubFor(machine);
   const note = (text: string) => process.stderr.write(`${hub.who}: ${text}\n`);
-  const tunnel = Bun.spawn(
-    [
-      ...ssh.slice(0, -1),
-      '-N',
-      '-R',
-      `${hub.port}:127.0.0.1:${hub.port}`,
-      '-o',
-      'ExitOnForwardFailure=yes',
-      ssh.at(-1)!,
-    ],
-    {
-      env: { ...process.env, ...askpassEnv(machine) },
-      stderr: 'ignore',
-      stdin: 'ignore',
-      stdout: 'ignore',
-    },
-  );
-  onTestFinished(() => tunnel.kill());
-  await send('cat > agent', binary);
-  await send('cat > pair.json', readFileSync(join(hub.state, 'pairings/node-a.json')));
-  for (const unit of ['handspike-privileged.socket', 'handspike-privileged@.service']) {
-    // eslint-disable-next-line no-await-in-loop
-    await send(`cat > ${unit}`, readFileSync(join(units, unit)));
-  }
-  const serve =
-    '/usr/local/bin/handspike-agent serve --pairing /home/handspike/pair.json --inventory-as builder --inventory-sudo --allow-apply';
-  await must(`
-useradd --system --create-home handspike; useradd --create-home builder; useradd --create-home other
-chmod 700 /home/handspike
-install -o root -g root -m 755 /home/user/agent /usr/local/bin/handspike-agent
-install -o handspike -m 600 /home/user/pair.json /home/handspike/pair.json
-echo 'handspike ALL=(builder) NOPASSWD: /usr/bin/env' > /etc/sudoers.d/handspike; chmod 440 /etc/sudoers.d/handspike
-install -o root -g root -m 644 /home/user/handspike-privileged* /etc/systemd/system/
-sed -i s/CHANGE_ME/builder/ /etc/systemd/system/handspike-privileged@.service
-printf '[Service]\\nUser=handspike\\nExecStart=${serve}\\n' > /etc/systemd/system/handspike-agent.service
-systemctl daemon-reload; systemctl enable --now handspike-privileged.socket; systemctl start handspike-agent`);
+  await install({ hub: hub.origin, pair: join(hub.state, 'pairings/node-a.json') }, binary);
   await hub.status('connected');
   const log = async () => must('cat /var/lib/handspike-proof/log 2>/dev/null || true');
   const uid = Number(await must('id -u builder'));
@@ -346,7 +274,7 @@ printf '${text}' > /etc/systemd/system/${unit}.d/test.conf; systemctl daemon-rel
   expect(big.outcome).toBe('verified');
   expect(big.steps[0]?.after).toHaveLength(300_000);
   const limit = "systemctl show -p RuntimeMaxUSec 'handspike-privileged@x.service'";
-  expect(await must(limit)).toBe('RuntimeMaxUSec=5min 5s');
+  expect(await must(limit)).toBe('RuntimeMaxUSec=46min 30s');
   await dropIn('handspike-privileged@.service', String.raw`[Service]\nRuntimeMaxSec=4\n`);
   hub.label('daemon');
   expect((await hub.apply()).outcome).toBe('verified');
@@ -354,6 +282,51 @@ printf '${text}' > /etc/systemd/system/${unit}.d/test.conf; systemctl daemon-rel
   hub.label('last');
   expect((await hub.apply()).outcome).toBe('verified');
   note('a large result arrived, and a held helper ended at its limit');
+
+  /** Ask the helper from the account of the Agent, with this many seconds left to start. */
+  const direct = async (label: string, seconds: number) => {
+    const request_ = {
+      authority: { account: 'builder', os: 'linux' },
+      change: { handBack: false, managed: {}, reviewed: [{ ...step, reason: label }] },
+      code: await buildRecipe(hub, 'sample'),
+      deadline: 'DEADLINE',
+      groups: { common: { label } },
+      id: crypto.randomUUID(),
+      revision: 'r',
+    };
+    await send('cat > forged.json', JSON.stringify(request_));
+    // In one login, because a slow one would use up the time.
+    return must(`python3 - <<'PY'
+up = float(open('/proc/uptime').read().split()[0])
+text = open('/home/user/forged.json').read().replace('"DEADLINE"', str(up + ${seconds}))
+open('/srv/forged.json', 'w').write(text)
+PY
+chmod 644 /srv/forged.json; cd /; runuser -u handspike -- bash -c '${reach.replace('client', 'ask')}'`);
+  };
+  // A helper that is told to stop ends every program of its change before it answers.
+  const helper = (signal: string) =>
+    must(`systemctl kill --kill-whom=main --signal=${signal} 'handspike-privileged@*'`);
+  const programs = async () => must('pgrep -fc "[o]wn-session" || true');
+  await dropIn('handspike-privileged@.service', String.raw`[Service]\nTimeoutStopSec=8\n`);
+  hub.label('session');
+  const stopping = hub.apply();
+  await expect.poll(programs, { timeout: 20_000 }).toBe('1');
+  await helper('SIGTERM');
+  expect((await stopping).outcome).toBe('uncertain');
+  expect(await programs()).toBe('0');
+  // A helper that is killed cannot. systemd ends them later, and until then no change starts and
+  // the Agent has no answer.
+  hub.label('stubborn');
+  const orphaned = hub.apply();
+  await expect.poll(programs, { timeout: 20_000 }).toBe('1');
+  await helper('SIGKILL');
+  expect(await direct('beside', 60)).toContain('last privileged change');
+  expect(await programs()).toBe('1');
+  expect((await orphaned).outcome).toBe('uncertain');
+  expect(await programs()).toBe('0');
+  expect(await direct('alone', 60)).toContain('verified');
+  expect(await log()).not.toContain('beside ');
+  note('no change ran beside a program of the last one, also after its helper was killed');
 
   // systemd accepts a change but starts its helper late, while the Agent restarts and asks for it.
   await must(`cat > /srv/late.sh <<'SH'
@@ -386,7 +359,8 @@ SH`);
   await must(`rm -r /etc/systemd/system/handspike-privileged@.service.d; systemctl daemon-reload
 mkdir -m 777 /srv/slow; mv /usr/bin/id /usr/bin/id.real; cat > /usr/bin/id <<'SH'
 #!/bin/bash
-if [ "$1" = -u ] && rmdir /srv/slow/$EUID 2>/dev/null; then
+# Only the Agent and its helper ask like this. A login of root can ask for \`id -u\` too.
+if [ "$1 $2" = "-u --" ] && rmdir /srv/slow/$EUID 2>/dev/null; then
   touch /srv/slow/entered
   while [ ! -e /srv/slow/go ]; do sleep 0.1; done
 fi
@@ -418,12 +392,14 @@ chmod 755 /usr/bin/id`);
   expect((await log()).split('\n').filter((line) => line.startsWith('lookup '))).toHaveLength(1);
   note('the next Agent waited for a change whose helper had not started it');
 
-  // This takes the whole time limit of an apply, five minutes.
-  const over = await slowly('over', 'handspike');
-  expect((await over.ending).outcome).not.toBe('verified');
-  await over.release();
-  await Bun.sleep(3000);
-  expect(await must(helpers)).toBe('0');
+  // The time of a change ends while its helper still looks up the account. It gets four seconds,
+  // because the whole limit is half an hour.
+  await must('rm -f /srv/slow/go /srv/slow/entered; mkdir -m 777 /srv/slow/0');
+  const over = direct('over', 4);
+  await expect.poll(async () => must('ls /srv/slow'), { timeout: 20_000 }).toBe('entered');
+  await Bun.sleep(4500);
+  await must('touch /srv/slow/go');
+  expect(await over).toContain('too late');
   expect(await log()).not.toContain('over ');
   note('a change whose time was over did not start');
 
@@ -444,24 +420,6 @@ echo "bad=$bad done=$done"`);
 
 test.runIf(enabled)(
   'an approved bundle alone can act as root on Debian and Ubuntu',
-  async () => {
-    const stateDir = makeScratchDirectory('privileged-rig');
-    const binary = join(makeScratchDirectory('privileged-agent'), 'handspike-agent');
-    const [rig, built] = await Promise.all([
-      up({ only: ['linux', 'ubuntu'], stateDir }),
-      run(['bunx', 'loom', 'build', '--target', 'bun-linux-arm64', '--out', binary]),
-    ]);
-    try {
-      expect(built.code, built.text).toBe(0);
-      const bytes = readFileSync(binary);
-      const proofs = rig.machines.map(async (machine) => prove(rig, machine, bytes));
-      const ended = await Promise.allSettled(proofs);
-      expect(
-        ended.flatMap((r) => (r.status === 'rejected' ? [Bun.inspect(r.reason)] : [])),
-      ).toEqual([]);
-    } finally {
-      await down({ stateDir });
-    }
-  },
-  1_500_000,
+  async () => onGuests(prove),
+  900_000,
 );

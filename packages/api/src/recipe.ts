@@ -69,6 +69,16 @@ export type ChangeContext<I, S> = {
 export type ChangeResult<S> =
   | { outcome: 'verified'; after: Step['before']; state: S | null }
   | { outcome: 'failed' | 'uncertain'; reason: string };
+/** How long the native change of an apply may still wait before it starts, in milliseconds. */
+export type ChangeTime = { startWithin: number };
+/**
+ * What one transaction came to. `stale` and `blocked` promise that it changed no item. The native
+ * tool would do something else than the reviewed steps, or something prevents it. The reason of an
+ * applied one names what else differs afterwards on the Node.
+ */
+export type TransactionResult<S> =
+  | { kind: 'applied'; reason?: string; results: (ChangeResult<S> & { key: string })[] }
+  | { kind: 'stale' | 'blocked'; reason: string };
 export type { Step } from './changes.js';
 
 /** Drop unset optional fields, as in the steps that a review sends back. */
@@ -104,29 +114,87 @@ function publicConfirmed(raw: Confirmation<unknown>[], lost: Step[], schema: z.Z
   });
 }
 
+function publicResult(raw: ChangeResult<unknown>, key: string, schema: z.ZodType): StepResult {
+  return raw.outcome === 'verified'
+    ? {
+        after: z.json().parse(raw.after),
+        key,
+        outcome: 'verified',
+        state: publicState(raw.state, schema),
+      }
+    : {
+        key,
+        outcome: z.enum(['failed', 'uncertain']).parse(raw.outcome),
+        reason: publicReason.parse(raw.reason),
+      };
+}
+const noResult = 'The recipe did not return a valid result.';
+
+/** The answer about one transaction. Anything but one valid result per step establishes nothing. */
+async function transact(
+  due: Step[],
+  answer: () => Promise<TransactionResult<unknown>>,
+  schema: z.ZodType,
+): Promise<ChangeReply> {
+  try {
+    const raw = await answer();
+    if (raw.kind !== 'applied') {
+      return {
+        kind: z.enum(['stale', 'blocked']).parse(raw.kind),
+        reason: publicReason.parse(raw.reason),
+      };
+    }
+    const found = new Map(raw.results.map((result) => [result.key, result]));
+    if (raw.results.length !== due.length || !due.every(({ key }) => found.has(key))) {
+      throw new Error('A transaction needs one result per step');
+    }
+    return {
+      kind: 'applied',
+      ...(raw.reason === undefined ? {} : { reason: publicReason.parse(raw.reason) }),
+      results: due.map(({ key }) => publicResult(found.get(key)!, key, schema)),
+    };
+  } catch {
+    return {
+      kind: 'applied',
+      results: due.map(({ key }) => ({ key, outcome: 'uncertain', reason: noResult })),
+    };
+  }
+}
+
+type Apply<C, S> =
+  | { apply: (item: Step, context: C) => Promise<ChangeResult<S>>; applyAll?: never }
+  | {
+      apply?: never;
+      applyAll: (steps: Step[], context: C, time: ChangeTime) => Promise<TransactionResult<S>>;
+    };
+
 /**
  * Recompute the reviewed steps in the worker. Only this invocation can apply them. Supply
  * `confirm` to require that a change runs only as it was reviewed, also after an interruption. It
- * reads which of the lost steps have their intended effect, and leaves out every other one.
+ * reads which of the lost steps have their intended effect, and leaves out every other one. Supply
+ * `applyAll` in place of `apply` when the native tool carries out all steps as one transaction.
  */
-export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: {
-  input: I;
-  state: S;
-  plan: (
-    context: ChangeContext<z.output<I>, z.output<S>>,
-  ) => Promise<Step[] | { blocked: string; steps?: Step[] }>;
-  apply: (
-    item: Step,
-    context: ChangeContext<z.output<I>, z.output<S>>,
-  ) => Promise<ChangeResult<z.input<S>>>;
-  confirm?: (
-    lost: Step[],
-    context: ChangeContext<z.output<I>, z.output<S>>,
-  ) => Promise<Confirmation<z.input<S>>[]>;
-}) {
+export function defineChanges<I extends z.ZodType, S extends z.ZodType>(
+  recipe: Apply<ChangeContext<z.output<I>, z.output<S>>, z.input<S>> & {
+    input: I;
+    state: S;
+    plan: (
+      context: ChangeContext<z.output<I>, z.output<S>>,
+    ) => Promise<Step[] | { blocked: string; steps?: Step[] }>;
+    confirm?: (
+      lost: Step[],
+      context: ChangeContext<z.output<I>, z.output<S>>,
+    ) => Promise<Confirmation<z.input<S>>[]>;
+  },
+) {
   const inputs = z.record(z.string(), recipe.input);
   const prior = z.record(z.string(), recipe.state);
-  return async (raw: unknown, request: ChangeRequest): Promise<ChangeReply> => {
+  return async (
+    raw: unknown,
+    request: ChangeRequest,
+    { startWithin }: ChangeTime = { startWithin: Infinity },
+  ): Promise<ChangeReply> => {
+    const startBefore = performance.now() + startWithin;
     const context = attempt(() => {
       // A bad input must block withdrawal even when no group still matches.
       inputs.parse(request.otherGroups ?? {});
@@ -169,38 +237,31 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
     if (!isDeepStrictEqual(request.reviewed, current)) {
       return { kind: 'stale' };
     }
+    const due = current.filter((item) => item.action !== null);
+    const { applyAll } = recipe;
+    if (applyAll) {
+      const left = { startWithin: Math.max(0, startBefore - performance.now()) };
+      return due.length
+        ? transact(due, async () => applyAll(due, context, left), recipe.state)
+        : { kind: 'applied', results: [] };
+    }
     const results: StepResult[] = [];
     // Steps are ordered and depend on earlier verification.
-    for (const item of current) {
-      if (item.action === null) {
-        continue;
-      }
+    for (const item of due) {
       const { key } = item;
+      if (performance.now() >= startBefore) {
+        results.push({ key, outcome: 'failed', reason: 'The time to start this step was over.' });
+        break;
+      }
       try {
         // eslint-disable-next-line no-await-in-loop
-        const result = await recipe.apply(item, context);
-        if (result.outcome === 'verified') {
-          const state = publicState(result.state, recipe.state);
-          results.push({
-            after: z.json().parse(result.after),
-            key,
-            outcome: 'verified',
-            state,
-          });
-        } else {
-          results.push({
-            key,
-            outcome: z.enum(['failed', 'uncertain']).parse(result.outcome),
-            reason: publicReason.parse(result.reason),
-          });
+        const result = publicResult(await recipe.apply(item, context), key, recipe.state);
+        results.push(result);
+        if (result.outcome !== 'verified') {
           break;
         }
       } catch {
-        results.push({
-          key,
-          outcome: 'uncertain',
-          reason: 'The recipe did not return a valid result.',
-        });
+        results.push({ key, outcome: 'uncertain', reason: noResult });
         break;
       }
     }
@@ -245,7 +306,7 @@ function checkState(
   state.parse(change.state);
 }
 
-function publicResult(
+function publicItemResult(
   raw: unknown,
   state: z.ZodType,
   managed: Record<string, unknown>,
@@ -344,7 +405,7 @@ export function defineTasks<
       const result = await task.apply(request.item, context, input);
       return {
         kind: 'acted',
-        result: publicResult(result, recipe.state, context.managed, request.item.key),
+        result: publicItemResult(result, recipe.state, context.managed, request.item.key),
       };
     } catch {
       return {

@@ -44,9 +44,15 @@ Exact review governs an attempt if the approved plan or the current code require
 
 An attempt that ends for one of these reasons has [`needsReview`](#hub-record), except as `unchanged`. Plan again and review the new steps. An invalid workspace, a recipe that does not build and a missing Node definition are not differences. The attempt stays owed, and the comparison follows the repair.
 
+## Time limit
+
+An apply has 30 minutes from the moment the Agent takes it on. The Agent then stops an apply that runs under the recipe account, and its result is `uncertain`.
+
+A [privileged change](privileged.md#when-a-change-takes-too-long) has the same 30 minutes to start its native change, and 15 more to finish one that has started, because stopping a package tool halfway leaves broken packages. The Hub waits for that result. Until then it starts no other plan, refresh, run or apply. Nodes in the same pass still work side by side, and cached reads, `cancel` and pairing do not wait.
+
 ## Recipe interface
 
-Keep the default [inventory](inventory.md) export. A module may also export `changes` using `defineChanges` from `@handspike/api/recipe.js`. The Hub bundles without evaluating the module. For plan and apply, the Node validates every configured group input and prior item state with the recipe's Zod schemas. This includes inputs outside the Node’s selection, even on withdrawn installations. Only matching groups reach the callbacks as `groups`. A malformed group blocks planning for every Node using that recipe. Editing any group input invalidates every pending plan with steps for that recipe. Inventory alone still sends only matching groups. The following types describe the callbacks. `confirm` is optional. `I` is a validated group, `S` a state schema and `Json` a JSON value. A verified result returns the JSON input to that schema. The `managed` map contains its parsed output. Each key is a unique nonempty string in this installation. The key `__proto__` is refused, because validating a record drops it, and a plan with it fails. Only public evidence belongs in these values.
+Keep the default [inventory](inventory.md) export. A module may also export `changes` using `defineChanges` from `@handspike/api/recipe.js`. The Hub bundles without evaluating the module. For plan and apply, the Node validates every configured group input and prior item state with the recipe's Zod schemas. This includes inputs outside the Node’s selection, even on withdrawn installations. Only matching groups reach the callbacks as `groups`. A malformed group blocks planning for every Node using that recipe. Editing any group input invalidates every pending plan with steps for that recipe. Inventory alone still sends only matching groups. The following types describe the callbacks. `confirm` is optional, and a recipe supplies either `apply` or `applyAll`. `I` is a validated group, `S` a state schema and `Json` a JSON value. A verified result returns the JSON input to that schema. The `managed` map contains its parsed output. Each key is a unique nonempty string in this installation. The key `__proto__` is refused, because validating a record drops it, and a plan with it fails. Only public evidence belongs in these values.
 
 ```ts
 type Step = {
@@ -67,7 +73,12 @@ type Context<I, S extends z.ZodType> = {
 }
 type Changes<I, S extends z.ZodType> = {
   plan(context: Context<I, S>): Promise<Step[] | { blocked: string, steps?: Step[] }>
+  // One of these two.
   apply(step: Step, context: Context<I, S>): Promise<Result<S>>
+  applyAll(steps: Step[], context: Context<I, S>, time: { startWithin: number }): Promise<
+    | { kind: 'applied', results: (Result<S> & { key: string })[], reason?: string }
+    | { kind: 'stale' | 'blocked', reason: string }
+  >
   confirm?(steps: Step[], context: Context<I, S>): Promise<Confirmed<S>[]>
 }
 type Confirmed<S extends z.ZodType> = {
@@ -79,15 +90,23 @@ type Confirmed<S extends z.ZodType> = {
 
 Supply `input` and `state` schemas alongside the callbacks. The recipe chooses action names, order, selection explanations, public before, proposed and after values, and state. Action names and reasons must be nonempty. Step explanations are bounded by the message limit. Blocked, failed and uncertain diagnostics are limited to 512 characters. A null action explains an unchanged item and never calls apply. A verified result replaces just that key's state. Null state releases it. Failure and uncertainty retain the previous state. The helper converts returned state to JSON, omitting unset optional object properties, then validates that exact JSON against the state schema. The Hub saves the validated JSON input. A preview that would otherwise receive an ID but cannot fit in an apply request shows its steps and a reason without issuing an ID. The core has no package verbs or package types.
 
+Supply `applyAll` instead of `apply` when the native tool carries out several steps as one transaction. It gets every step that has an action, in reviewed order, once. It answers in one of three ways:
+
+- `applied`, once the native change may have started, with exactly one result for each of those steps. The order does not matter. The Hub records them in reviewed order. Look at each item after the native tool and every program it started have ended, whatever the tool reported. A transaction can fail in the middle, so a step after a failed one can still be `verified`, and its state is saved. A step that the tool never reached is `failed`, because its effect did not occur. If something that is not one of the steps differs afterwards, or is broken, name it in `reason`, without claiming what caused it. The steps keep their results and states, and the attempt records the reason.
+- `stale`, when the transaction itself would now differ from the reviewed steps. This counts as a stale plan. With exact review, or for a plan reviewed on this connection, the attempt ends as `stale` with `needsReview`. Other owed work [plans once more](#nodes-that-are-away).
+- `blocked`, when something else prevents the transaction, such as another program that holds the tool’s lock. This includes a transaction that is as reviewed but could have an effect that no plan can show. The attempt ends as `refused`.
+
+`stale` and `blocked` promise that this call changed no item. Never return them once the native change may have started. If the attempt has earlier or lost results, or was withdrawn, the rules for [work that ends early](owed.md#when-work-ends-early) and for [withdrawn work](owed.md#withdraw-owed-work) decide its outcome instead. Every `reason` is public and limited to 512 characters. A thrown error, a missing or repeated key or another invalid answer makes every step `uncertain`. `startWithin` is the number of milliseconds left in which the native change may [start](#time-limit). Do not start it later. Preparation, such as a download or waiting for a lock, counts.
+
 A step may carry a `proposed` value, the public state that the step is meant to leave, such as a version. Set it when the outcome depends on more than the action and the item, so that the reviewer sees it and a changed outcome makes the plan stale.
 
-A step whose action needs root carries `privileged: true`. The mark is part of the review. An apply with a marked action runs as a whole through the [root helper](privileged.md), and only if the Node approved this exact bundle and every action in the apply, marked or not. Without that approval the preview shows the steps with the reason and no plan ID, and an apply that sent nothing ends as `refused`. A step with a null action cannot carry the mark, and a plan with such a step fails. Never call sudo from a recipe.
+A step whose action needs root carries `privileged: true`. The mark is part of the review. An apply with a marked action runs as a whole through the [root helper](privileged.md), and only if the Node approved this exact bundle and every action in the apply, marked or not. Without that approval the preview shows the steps with the reason and no plan ID, and an apply that sent nothing ends as `refused`. A step with a null action cannot carry the mark, and a plan with such a step fails. Never call sudo from a recipe, and never let a program that outlives the step inherit the output of the recipe. The result waits until that output is closed.
 
 Supplying `confirm` requires [exact review](#exact-review) for every change of the recipe. After a lost result it receives the approved steps with an action whose result is unknown, and returns those whose intended effect the Node shows now, each with the `after` and `state` that a verified result would carry. Leave out a step when the effect is absent, partial or not observable, such as an adoption, which changes nothing on the machine. The planner then decides whether it is still to do. `confirm` only reads. It establishes a state, never who caused it. The helper calls it before the planner in the same invocation, and the planner sees the confirmed state in `managed`. A thrown error, a key that was not asked for or an invalid state fails the invocation, and nothing is recorded as done. If the code changed since the review, the current `confirm` answers, and a recipe that no longer has one confirms nothing.
 
 The planner returns a short public `blocked` reason for an incomplete listing or missing manager. When it knows what the native tool would do but must not let it happen, it adds those `steps` to the reason. The preview then shows the steps with the reason and never gets a plan ID, whatever the Agent permits. An owed apply that meets a blocked plan [ends early](owed.md#when-work-ends-early) with the reason and records none of the blocked steps. A recipe must honor `handBack` by offering only releases of items that would otherwise be removed. Leave selected items alone and defer installations and adoptions to a normal plan. A release must not change anything on the machine.
 
-The task helper runs the same planner again on the Node before applying. The helper compares every step in order, including null actions, on every field by JSON value. Recipe authors keep timestamps and other volatile values out of these fields. A difference refuses the entire plan as stale before any action. Apply non-null steps in reviewed order. Verify each result, stop on failure or uncertainty, and leave subsequent steps unattempted. The recipe must recheck the item's precondition before a native change. Use `failed` when the intended effect verifiably did not occur and `uncertain` when the outcome cannot be established. A thrown error or invalid step result becomes uncertain. Retain earlier verified results. Keep raw errors, native output, credentials and configuration out of public results.
+The task helper runs the same planner again on the Node before applying. The helper compares every step in order, including null actions, on every field by JSON value. Recipe authors keep timestamps and other volatile values out of these fields. A difference refuses the entire plan as stale before any action. With `apply`, non-null steps run in reviewed order, and a failure or uncertainty leaves subsequent steps unattempted. With `applyAll` they run together. Verify each result. The recipe must recheck the item's precondition before a native change. Use `failed` when the intended effect verifiably did not occur and `uncertain` when the outcome cannot be established. A thrown error or invalid step result becomes uncertain. With `apply`, retain earlier verified results. With `applyAll`, it makes every step uncertain. Keep raw errors, native output, credentials and configuration out of public results.
 
 ## Hub record
 
@@ -134,7 +153,7 @@ A Node without a definition uses its saved account and a null revision. `finishe
 - `attribution: 'unconfirmed'` on a `verified` step: its result was lost, and the state was established by looking at the Node afterwards. The step says what is there, not that this attempt caused it.
 - `needsReview` on an attempt that ended: the approval does not cover what is left, because the workspace, the recipe or the Node changed since the review, because nothing was reviewed and the new plan has a privileged action, or because the recipe requires exact review and nothing was reviewed. It is set with every `stale` outcome. An attempt that already acted has the outcome of its actions, such as `verified` or `uncertain`, with `needsReview` beside it. A reviewed attempt that ended only for another reason, such as a missing permission, a blocked planner or a failed action, does not have it.
 
-Each attempt repeats the actions, before values and proposed values of the plan it carried out. With exact review these are always the approved steps. Only verified steps have after values. Mark null actions and steps skipped after a stop as unattempted. A known failure following verified steps gives a partial attempt. An uncertain step makes the attempt uncertain. A lost reply leaves it [owed](owed.md#interrupted-work). A stale plan or permission refusal runs no steps. An attempt that sent no action because its new plan had none is unchanged. A step whose item the new plan omits after a lost result stays in the attempt as uncertain. So does one that needs nothing there [after an edit](owed.md#interrupted-work). The plan ID links the attempt to its preview.
+Each attempt repeats the actions, before values and proposed values of the plan it carried out. With exact review these are always the approved steps. Only verified steps have after values. Mark null actions and steps skipped after a stop as unattempted. A known failure beside verified steps gives a partial attempt. So does a transaction that verified every step but gave a `reason`. An uncertain or failed step decides the outcome as usual, and the reason stays beside it. A withdrawn attempt [stays `cancelled`](owed.md#withdraw-owed-work). Its reason then holds the withdrawal, followed by the reason of the transaction, cut at 512 characters. An uncertain step makes the attempt uncertain. A lost reply leaves it [owed](owed.md#interrupted-work). A stale plan or permission refusal runs no steps. An attempt that sent no action because its new plan had none is unchanged. A step whose item the new plan omits after a lost result stays in the attempt as uncertain. So does one that needs nothing there [after an edit](owed.md#interrupted-work). The plan ID links the attempt to its preview.
 
 A preview returns an entry per Node with its name, account, revision, withdrawal and handback flags, UTC time, steps and a plan ID when actionable, or a reason it could not be planned. History returns dated previews and apply attempts with the same step identities, reported outcomes and verified after values. Use history to distinguish adoption, actual changes, handback and local drift. Record the owed attempt and consume the plan before dispatch. A step already sent keeps running if the connection drops. Never claim an action occurred on the strength of a later observation alone. Commit validated results and the corresponding management state together. Preserve any earlier verified steps reported in a partial batch. After a lost result only a new plan on the Node decides what is left, never the old list of steps alone. With [exact review](#exact-review) both must agree.
 
@@ -148,7 +167,9 @@ The last lost selection proposes uninstall even for an adopted item. If already 
 
 ## Debian and Ubuntu policy in the example
 
-The `apt` recipe previews changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It cannot carry one out yet. Every preview with an action is blocked, so a connected Node never gets a plan ID for one. The recipe requires [exact review](#exact-review), so a Node that is away gets no ID either once the Hub knows that. An apply of an ID from before ends when the Node returns, as `refused` with `needsReview`, or as `unchanged` when there is nothing to do.
+The `apt` recipe previews and applies changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It can install and upgrade packages. It cannot adopt, uninstall, release or hand back one yet, so a preview with such an action shows its steps with a reason and gets no plan ID. The recipe requires [exact review](#exact-review), so a Node that is away gets no ID once the Hub knows that.
+
+Installing and upgrading need root. Every such step is a [privileged step](privileged.md), so the Node must approve this exact bundle for `install` and `upgrade` first.
 
 A preview reads the local dpkg database and package lists as the opted-in account and asks apt to simulate one transaction for the whole declared list. It never refreshes the lists, takes no lock and writes nothing. The [age of the indexes](inventory.md#check-the-indexes) bounds what it can know.
 
@@ -169,11 +190,55 @@ There is one step per package that a group selects, that this recipe manages, or
 
 Versions compare in Debian order, so `1:1.0` is newer than `9.0`. New packages come from dependencies and, when apt is set to install them, recommendations. They also come from a removal: when a third package needs one of two alternatives, removing one can install the other.
 
+### How a change runs
+
+All steps of an apply are one apt transaction. The recipe names each selected package whose step has an action, with its architecture and reviewed version. Apt chooses the rest, so the recipe checks the choice before dpkg starts:
+
+1. Apt takes dpkg’s frontend lock, reads the installed packages and works out the transaction. From here on no other apt or dpkg command can change a package.
+2. Before apt runs dpkg or any script of a package, it passes its final list to the recipe through `DPkg::Pre-Install-Pkgs` and waits.
+3. The recipe compares every entry with the reviewed steps: package, installed version, new version, architecture and direction. The list must hold every reviewed change and nothing else. It also reads the dpkg database again. An unfinished package or one that waits for a trigger, a new hold, or an item with an action that is no longer as reviewed is a difference too, because the list does not show them all.
+4. The recipe looks for installed packages that dpkg could remove by itself, without telling apt. dpkg can do that once no path of a package belongs to it alone, apart from the root folder. So the recipe reads the paths of every installed package and of every archive in this transaction, for an install or an upgrade. It judges the state after the transaction: a package in it by the paths of its new archive, and any other by its installed paths. The same package of another architecture does not count as another owner, and a package without any path is not affected. If a package would have no path of its own left, the recipe refuses the transaction, also when a group selects that package or it is on hold. It refuses even where dpkg would keep the package, for example because another package needs it.
+5. Only when all of it agrees does apt continue. If the recipe finds a difference, stops, or does not answer, apt ends without running dpkg.
+
+The check comes before every other `DPkg::Pre-Install-Pkgs` hook of the Node. Those still run after it. The Node’s own `DPkg::Pre-Invoke` hooks run before it, so they also run for a change that is then refused.
+
+If dpkg did not start, this transaction changed no package. Apt may have downloaded packages to its cache. The reason says what happened:
+
+| What happened | Outcome |
+| --- | --- |
+| The check found a difference in step 3. The reason names what apt would have done. | `stale` with `needsReview` |
+| Apt itself refused a package that is now on hold, a version that is gone, or dependencies that can no longer be met. | `stale` with `needsReview` |
+| Apt had nothing left to do, because another tool made the change first. | `stale` with `needsReview` |
+| Dpkg could remove a package by itself, as in step 4. The reason names it. A new plan cannot show this, so see [what to do](#a-package-that-dpkg-could-remove). | `refused` |
+| The paths of an archive or of the installed packages cannot be read. | `refused` |
+| Another package tool holds a lock, an earlier dpkg command was interrupted, or a download failed. | `refused` |
+| Apt ended without asking for the check and the packages are unchanged, for example because the Node’s apt configuration only simulates or downloads. | `refused` |
+
+The recipe waits one minute for a lock that another package tool holds. If the lock is still held, the reason says that another package tool is working. Plan again when it has finished. After an interrupted dpkg command the Node needs a repair by hand. The recipe never runs `dpkg --configure -a` or any other repair.
+
+If the check allowed the transaction, the recipe waits until apt and every dpkg process it started have ended. Then it reads the dpkg database and reports each package by itself. A package is `verified` when it is `installed` with exactly the reviewed version and architecture. It is `failed` when it is as before or unfinished, and the reason says which. If the database cannot be read, or it cannot be established that dpkg has ended, every step is `uncertain`. One failing package script therefore gives a `partial` attempt with the other packages verified. The recipe also compares every other package with the listing that it read under the lock. If one has another state or version now, for example because its trigger failed, the attempt cannot be `verified`. Its reason names that package, but not the cause: apt has released the lock by then, so another package tool may have changed it. An unfinished package blocks the next plan until it is repaired.
+
+A package that you repair by hand, or whose result was `uncertain`, can be installed without being managed. Its next step is then `adopt`, and the recipe cannot carry that out yet, so the whole plan gets no ID. Leave that package out of the selection until it can be adopted.
+
+Selected packages come under management with their result: a newly installed one as installed by Handspike, and an upgraded one that was not managed as adopted. A package that apt adds stays unmanaged.
+
+### A package that dpkg could remove
+
+When a package takes over all files of another one, leave the first one out of the selection. If it comes in as a dependency, leave out the package that needs it. That is not possible for a managed package, because the recipe cannot uninstall yet, so hold its upgrade with `apt-mark hold`.
+
+You can also remove the other package by hand first, but only if no group selects it, this recipe does not manage it and no installed package needs it. This is the only way when that package has no path of its own already, because then any change could remove it.
+
+### What else happens on the Node
+
+- **Package scripts and triggers run as root**, also triggers of other installed packages, such as an index of manual pages. They are not steps.
+- **Services can restart.** A package’s own scripts can restart its services. `needrestart`, if installed, looks for services that still use a replaced library after every apt command. On Ubuntu 26.04 it restarts them by default, and on Debian 13 it only lists them when nobody is there to answer. The recipe leaves this setting of the Node as it is. To only list them on Ubuntu too, set `$nrconf{restart} = 'l';` in a `.conf` file in `/etc/needrestart/conf.d/`.
+- **Nobody answers questions.** The recipe runs apt with the `noninteractive` debconf frontend. When a package ships a new version of a configuration file that was edited on the Node, the edited file stays and dpkg writes the new one beside it as `.dpkg-dist`.
+
 ### Holds
 
 A hold in dpkg prevents `install`, `upgrade` and `uninstall`. Where one of them would be due, the step has no action and the reason says that the package is on hold. A selected package that is held and not installed needs no candidate. `adopt`, `release` and `hand-back` change nothing on the machine, so a hold does not prevent them.
 
-An upgrade that its publisher releases in phases waits until apt offers it to this machine. Apt itself decides that, and the reason says that the upgrade is phased. The package can still be adopted at its present version. Phasing is not a hold: when a selected package needs the phased version of another selected package, apt includes it, and so does the plan.
+An upgrade that its publisher releases in phases waits until apt offers it to this machine. Apt itself decides that, and the reason says that the upgrade is phased. If it is not managed, its step is `adopt` at its present version, which cannot be carried out yet. Phasing is not a hold: when a selected package needs the phased version of another selected package, apt includes it, and so does the plan.
 
 Naming a package to `apt-get install` overrides both, so the recipe leaves held packages and phased upgrades out of its request.
 
@@ -181,7 +246,7 @@ Naming a package to `apt-get install` overrides both, so the recipe leaves held 
 
 ### What counts as done
 
-After a lost result, a step that installs or upgrades is done when dpkg lists the package as `installed` with exactly the proposed architecture and version. A removal is done when dpkg no longer lists the package or lists only its configuration files. An unpacked or half-configured package is not done, and unfinished work blocks the plan. `adopt`, `release` and `hand-back` change nothing on the machine, so they are never confirmed and are proposed again.
+After a lost result, a step that installs or upgrades is done when dpkg lists the package as `installed` with exactly the proposed architecture and version. A removal is done when dpkg no longer lists the package or lists only its configuration files. An unpacked or half-configured package is not done, and unfinished work blocks the plan. `adopt`, `release` and `hand-back` change nothing on the machine, so they are never confirmed and are proposed again. The comparison with the other packages needs the result of the recipe itself. After a lost result only the approved steps are checked, so the attempt can end as `verified`. An unfinished package then shows in the next plan.
 
 ### Why a plan is stopped
 
@@ -201,4 +266,4 @@ The preview gives a reason without steps when it lacks the evidence to compute t
 
 Every plan makes these checks, even one that turns out to need no transaction. Only a handback skips them. It reads the dpkg database and nothing else, so its steps can be shown when nothing else can.
 
-A simulation covers packages and versions. It does not show what package scripts and dpkg hooks do, such as a service that `needrestart` restarts. It also cannot promise that apt decides the same way later, so a simulation alone never authorizes a change.
+A simulation covers packages and versions. It does not show [what else happens](#what-else-happens-on-the-node), or a package that [dpkg could remove by itself](#a-package-that-dpkg-could-remove). It also cannot promise that apt decides the same way later, so every change is [checked again](#how-a-change-runs) while apt holds its lock.

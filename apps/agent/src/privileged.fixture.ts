@@ -37,6 +37,44 @@ const CONFIRM = `,
   return lost.filter(s=>done.includes(s.action+' '+s.key+' ')).map(s=>({key:s.key,after:'seen',state:s.reason}))
  }`;
 
+/**
+ * A stand-in for the control group of the helper's service unit, which the kernel keeps. `add` puts
+ * a program in it, and it lists a program for as long as that runs.
+ */
+export function serviceUnit(dir: string) {
+  const unit = join(dir, 'unit');
+  mkdirSync(unit);
+  const pids = new Set<number>();
+  const list = () => {
+    for (const pid of pids) {
+      try {
+        // eslint-disable-next-line @loomcli/host-bypass -- The kernel would do this.
+        process.kill(pid, 0);
+      } catch {
+        pids.delete(pid);
+      }
+    }
+    // In one step, because a reader must not find the file empty.
+    writeFileSync(join(unit, 'next'), [...pids].map((pid) => `${pid}\n`).join(''));
+    renameSync(join(unit, 'next'), join(unit, 'cgroup.procs'));
+  };
+  list();
+  const timer = setInterval(list, 20);
+  /** Start a program that ignores the request to stop. */
+  const stubborn = async () => {
+    const script = 'trap "" TERM; echo ready; while :; do sleep 0.05; done';
+    const child = Bun.spawn(['/bin/sh', '-c', script], { stdout: 'pipe' });
+    onTestFinished(() => child.kill('SIGKILL'));
+    // It must ignore the signal before anything can find it.
+    await child.stdout.getReader().read();
+    pids.add(child.pid);
+    list();
+    return child;
+  };
+  onTestFinished(() => clearInterval(timer));
+  return { stubborn, unit };
+}
+
 /** Holds a coming call at one point until the test releases it. */
 function gate() {
   const entered = Promise.withResolvers<void>();
@@ -58,6 +96,7 @@ function gate() {
 export async function privilegedSetup({ confirms = false } = {}) {
   const w = await changeSetup();
   const paths = privilegedNode(w.dir);
+  const service = serviceUnit(w.dir);
   const log = join(w.dir, 'log');
   const go = join(w.dir, 'go');
   const library = join(w.fleet, 'recipes/library.ts');
@@ -81,6 +120,7 @@ export const changes=defineChanges({
  },
  async apply(step){
   appendFileSync(${JSON.stringify(log)},step.action+' '+step.key+' '+text+'\\n')
+  if(step.reason==='dies') process.exit(1)
   while(step.reason.endsWith('wait')&&!existsSync(${JSON.stringify(go)})) await Bun.sleep(20)
   return {outcome:'verified',state:step.reason,after:text}
  }${confirms ? CONFIRM.replace('LOG', JSON.stringify(log)) : ''}
@@ -115,7 +155,7 @@ export const changes=defineChanges({
         await held?.wait();
         const answer = await answerPrivileged(
           host,
-          { account: w.account, paths },
+          { account: w.account, graceMs: 300, paths, unit: service.unit },
           raw,
           ending.signal,
         ).catch(() => '');
@@ -209,6 +249,17 @@ export const changes=defineChanges({
     paths,
     privilegedHost: host,
     saved: () => existsSync(last),
+    service,
+    /** The recipe carries out its steps as one transaction and reports the time it was given. */
+    tellsTime: () =>
+      writeFileSync(
+        w.source,
+        readFileSync(w.source, 'utf8').replace(
+          'async apply(step){',
+          `async applyAll(steps,_,time){ return {kind:'applied',results:steps.map(({key})=>({key,outcome:'verified',state:'x',after:time.startWithin}))} },
+ async unused(step){`,
+        ),
+      ),
     /** The planner lists the same steps in the opposite order. */
     turn: () => writeFileSync(join(w.dir, 'turned'), ''),
   };

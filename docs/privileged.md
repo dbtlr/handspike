@@ -2,7 +2,7 @@
 
 Some changes need root, such as a system package. Handspike never gives root to the account that runs recipes. Instead, the Node keeps a list of the exact recipe code that may make privileged changes, and of the actions it may be asked for. Only root on that Node can change the list. The Hub cannot.
 
-This needs Linux with systemd. On any other Node a privileged step is always refused.
+This needs Linux with systemd and the unified control group hierarchy (cgroup v2), as on Debian 13 and Ubuntu 26.04. On a Node without systemd a privileged step is always refused.
 
 ## How a privileged change runs
 
@@ -17,7 +17,7 @@ systemd starts the helper when the Agent connects to a socket that only the Agen
 - that approval names every action in the request, marked or not
 - the request is for the recipe account that root named in the service unit
 - the socket is open only to its owner, and the owner is not that recipe account
-- no other privileged change holds the helper.
+- no other privileged change holds the helper, and no program of the last one still runs.
 
 It then runs the recipe's planner as root and compares every step with the steps that the Hub sent as reviewed, as [every apply does](changes.md#recipe-interface). A difference refuses the whole plan.
 
@@ -62,7 +62,7 @@ If the recipe account can already become root, for example through its own sudo 
 2. On the Node, approve that digest and each action the recipe may be asked for:
 
    ```sh
-   sudo handspike-agent approve apt --bundle <sha256> --action install --action uninstall
+   sudo handspike-agent approve apt --bundle <sha256> --action install --action upgrade
    ```
 
 The name is a label for you, such as the recipe's name. Approving again under the same name replaces the earlier bundle and its actions, so the older code loses its approval. A bundle can be approved under one name only. `approve` refuses a digest that another name holds, and says which name. `approve` and `withdraw` fail while another one of them changes the list. Repeat the command then. `handspike-agent approvals` lists what is approved. The list is in `/etc/handspike/approvals.json`. Anyone on the Node can read it and only root can change it.
@@ -81,6 +81,21 @@ To close the path for all recipes, run `systemctl disable --now handspike-privil
 
 ## When the Agent stops during a change
 
-A privileged change does not end with the Agent or its connection, because a package change can restart services. The helper keeps the result of its last change until the next one or a reboot. When the Agent is back, the Hub [asks for that result](owed.md#interrupted-work) before it does anything else on the Node, and waits while the change still runs. Only the helper can say that it has no result, and it then refuses that change if it would start later. So a change never runs beside a new plan. The time limit of an apply counts from the moment the Agent takes it on. The helper starts nothing after it, and stops a change that still runs, so this wait is bounded. A program of the change that ignores the stop can go on for up to 90 seconds more, while another change may start.
+A privileged change does not end with the Agent or its connection, because a package change can restart services. The helper keeps the result of its last change until the next one or a reboot. When the Agent is back, the Hub [asks for that result](owed.md#interrupted-work) before it does anything else on the Node, and waits while the change still runs. Only the helper can say that it has no result, and it then refuses that change if it would start later. So a change never runs beside a new plan. [The time limit](#when-a-change-takes-too-long) bounds this wait.
 
 Start the Agent again with the same options. An Agent without `--inventory-as` cannot ask the helper, so the apply stays owed until an Agent with that option returns.
+
+### When a change takes too long
+
+The [time limit](changes.md#time-limit) of an apply counts from the moment the Agent takes it on. The helper starts nothing after 30 minutes. What this means for a change that already runs depends on the [recipe](changes.md#recipe-interface):
+
+- With `apply`, no further step starts after 30 minutes. The next step is `failed` with that reason, and the ones after it stay `unattempted`.
+- With `applyAll`, the recipe learns how long it may still start its native change and must keep to that. The helper cannot see whether it has started.
+
+A step or a native change that has started may go on until 45 minutes. Then the helper asks all programs of the change to stop, ends those that remain after one minute, and reports no result. The attempt is `uncertain`, and a package tool that was stopped can leave unfinished packages.
+
+No other privileged change starts while a program of the last one still runs, however that one ended. It is refused as busy:
+
+- If the recipe ended without a result, the helper waits for the programs that it left, for as long as the change may take.
+- If the recipe returned a result, the helper passes it on and ends. A program that the recipe left is then stopped by systemd, within 90 seconds. If that program holds the output of the recipe open, the recipe counts as still running. systemd then ends the change after 46 minutes and 30 seconds, and the result that the recipe returned counts.
+- If the helper itself was killed, systemd stops its programs in the same way.

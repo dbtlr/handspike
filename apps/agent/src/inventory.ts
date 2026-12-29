@@ -1,4 +1,4 @@
-import { changeTimeout } from '@handspike/api/changes.js';
+import { changeWait } from '@handspike/api/changes.js';
 import { collect, permission, command } from '@handspike/api/inventory.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 import type { Host } from '@loomcli/core';
@@ -50,7 +50,7 @@ export function inventoryRunner(
    * can say that it is unknown, which allows a new plan. Ask until it answers.
    */
   async function collectFromHelper(id: string, connected: AbortSignal) {
-    const stop = AbortSignal.any([connected, AbortSignal.timeout(changeTimeout - 1000)]);
+    const stop = AbortSignal.any([connected, AbortSignal.timeout(changeWait - 1000)]);
     const text = JSON.stringify({ collect: id });
     while (!stop.aborted) {
       const answer = helperProblem(paths.socket)
@@ -100,7 +100,9 @@ export function inventoryRunner(
     const limit = limitOf(task) - 1000;
     const stop = AbortSignal.any([signal, AbortSignal.timeout(limit)]);
     if (needsRoot(task.change?.reviewed)) {
-      return applyAsRoot({ ...task, deadline: secondsUp() + limit / 1000 }, stop);
+      const request = { ...task, deadline: secondsUp() + limit / 1000 };
+      const wait = AbortSignal.any([signal, AbortSignal.timeout(changeWait - 1000)]);
+      return applyAsRoot(request, { stop, wait });
     }
     // The recipe helper trusts this Agent's own permission, never the Hub's claim.
     const own = task.task ? { ...task, task: { ...task.task, allowApply } } : task;
@@ -120,15 +122,19 @@ export function inventoryRunner(
   /** The helper decides for itself. Without it nothing runs, and never under the recipe account. */
   async function applyAsRoot(
     task: InventoryCommand & { deadline: number },
-    stop: AbortSignal,
+    /** `stop` ends the time to start the change, and `wait` the time for its result. */
+    { stop, wait }: { stop: AbortSignal; wait: AbortSignal },
   ): Promise<Result> {
     const problem = await cannotUseHelper();
     if (problem) {
       return blocked(problem);
     }
-    const answer = await askHelper(paths.socket, { id: task.id, text: JSON.stringify(task) }, stop);
+    if (stop.aborted) {
+      return blocked(tooLate);
+    }
+    const answer = await askHelper(paths.socket, { id: task.id, text: JSON.stringify(task) }, wait);
     if (answer === 'before') {
-      return blocked(stop.aborted ? tooLate : 'Cannot reach the root helper of this Node.');
+      return blocked('Cannot reach the root helper of this Node.');
     }
     return answer === 'after' || 'unknown' in answer ? null : answer.result;
   }

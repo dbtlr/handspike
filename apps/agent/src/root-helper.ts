@@ -66,11 +66,15 @@ async function send(socket: string, request: string, signal: AbortSignal): Promi
   signal.addEventListener('abort', stop, { once: true });
   peer.on('data', (chunk: Buffer) => {
     size += chunk.length;
-    // The helper ends its answer with a newline.
     if (size > inventoryLimit + 1) {
       peer.destroy();
-    } else {
-      chunks.push(chunk);
+      return;
+    }
+    chunks.push(chunk);
+    // The helper ends its answer with a newline. A program that a change left can hold the
+    // connection open for longer.
+    if (chunk.at(-1) === 10) {
+      peer.destroy();
     }
   });
   // `close` follows and settles it.

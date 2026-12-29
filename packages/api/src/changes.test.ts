@@ -241,3 +241,82 @@ test('a recipe without confirm confirms nothing and reports no exact review', as
   const { run } = fixture();
   expect(await run(groups, { ...request, lost: [install] })).toEqual({ kind: 'planned', steps });
 });
+
+type Together = Parameters<typeof defineChanges<z.ZodNumber, z.ZodString>>[0]['applyAll'];
+const actions = steps.filter((step) => step.action !== null);
+const together = async (applyAll: NonNullable<Together>, time?: { startWithin: number }) =>
+  defineChanges({ applyAll, input: z.number(), plan: async () => steps, state: z.string() })(
+    groups,
+    { ...request, reviewed: steps },
+    time,
+  );
+const done = (key: string) => ({ after: 'x', key, outcome: 'verified' as const, state: 's' });
+
+test('one transaction gets every action once, and a step after a failed one keeps its result', async () => {
+  const calls: unknown[] = [];
+  const failed = { key: 'old', outcome: 'failed' as const, reason: 'Its script failed.' };
+  const reply = await together(
+    async (given, context, time) => {
+      calls.push([given, context.managed, time]);
+      return { kind: 'applied', results: [done('later'), failed, done('new')] };
+    },
+    { startWithin: 5000 },
+  );
+  expect(calls).toEqual([[actions, request.managed, { startWithin: expect.any(Number) }]]);
+  // In reviewed order, whatever the order of the answer.
+  expect(reply).toEqual({ kind: 'applied', results: [done('new'), failed, done('later')] });
+});
+test('a refused transaction keeps its reason and claims no result', async () => {
+  for (const kind of ['stale', 'blocked'] as const) {
+    // eslint-disable-next-line no-await-in-loop
+    expect(await together(async () => ({ kind, reason: 'It would also drop base.' }))).toEqual({
+      kind,
+      reason: 'It would also drop base.',
+    });
+  }
+});
+test.each([
+  ['a thrown error', () => Promise.reject(new Error('private diagnostic'))],
+  ['a missing key', async () => ({ kind: 'applied', results: [done('new'), done('old')] })],
+  [
+    'a repeated key',
+    async () => ({ kind: 'applied', results: [done('new'), done('new'), done('old')] }),
+  ],
+  [
+    'an unknown key',
+    async () => ({ kind: 'applied', results: [done('new'), done('old'), done('other')] }),
+  ],
+  [
+    'an invalid state',
+    async () => ({
+      kind: 'applied',
+      results: [done('new'), done('old'), { ...done('later'), state: 1 }],
+    }),
+  ],
+  ['an unknown kind', async () => ({ kind: 'done' })],
+])('%s makes every step of a transaction uncertain', async (_, answer) => {
+  // eslint-disable-next-line typescript/no-explicit-any, typescript/no-unsafe-type-assertion -- A recipe can return anything.
+  const reply = await together(answer as any);
+  expect(reply).toMatchObject({
+    kind: 'applied',
+    results: actions.map(({ key }) => ({ key, outcome: 'uncertain' })),
+  });
+  expect(JSON.stringify(reply)).not.toContain('private diagnostic');
+});
+test('single steps stop when the time to start another one is over', async () => {
+  const { calls, run } = fixture();
+  expect(await run(groups, { ...request, reviewed: steps }, { startWithin: 0 })).toEqual({
+    kind: 'applied',
+    results: [{ key: 'new', outcome: 'failed', reason: expect.stringMatching(/time/u) }],
+  });
+  expect(calls).toEqual([]);
+});
+test('a transaction can name what else differs afterwards, beside its results', async () => {
+  const results = [done('new'), done('old'), done('later')];
+  const reason = 'Outside the review: base (half-configured).';
+  expect(await together(async () => ({ kind: 'applied', reason, results }))).toEqual({
+    kind: 'applied',
+    reason,
+    results,
+  });
+});

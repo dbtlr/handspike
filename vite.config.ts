@@ -86,6 +86,11 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {
+        // It answers apt through files, and runs in a worker that does nothing else meanwhile.
+        files: ['examples/inventory/recipes/apt-get.ts'],
+        rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
+      },
+      {
         files: ['**/*.test.ts'],
         rules: {
           // A test keeps its files in a folder from `makeScratchDirectory` of @handspike/testing,

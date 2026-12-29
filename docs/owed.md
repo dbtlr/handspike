@@ -31,15 +31,15 @@ Owed work follows the workspace as it stands when it runs, never a saved copy. A
 
 ### When work ends early
 
-A refused permission, a changed account, a request input that the task’s schema rejects, a blocked planner, a second stale plan, with exact review any difference from what was approved, a privileged change that differs from its review, a plan too large to send and a recipe that no longer targets the Node all end an entry early. They are reported and not retried. The reason says which one it was. The outcome depends on the actions of the entry:
+A refused permission, a changed account, a request input that the task’s schema rejects, a blocked planner, a second stale plan, a recipe that refuses the transaction at the last moment, with exact review any difference from what was approved, a privileged change that differs from its review, a plan too large to send and a recipe that no longer targets the Node all end an entry early. They are reported and not retried. The reason says which one it was. The outcome depends on the actions of the entry:
 
-- If no action was sent, the outcome names the cause: `refused` for a permission, an account, an input or a planner, `stale` or `failed` for the plan, and for the recipe `skipped` for a run and `unchanged` for an apply. With exact review, an approved apply is `stale` for an account or a recipe that no longer targets the Node too, and an apply without reviewed steps is `refused` when the account changed or a plan on the Node has an action. It stays `unchanged` when the recipe no longer targets the Node and manages nothing there. A [privileged change](privileged.md#how-a-privileged-change-runs) that differs from its review is `stale`, or `refused` if nothing was reviewed.
+- If no action ran, the outcome names the cause: `refused` for a permission, an account, an input, a planner or a refused transaction, `stale` or `failed` for the plan, and for the recipe `skipped` for a run and `unchanged` for an apply. With exact review, an approved apply is `stale` for an account or a recipe that no longer targets the Node too, and an apply without reviewed steps is `refused` when the account changed or a plan on the Node has an action. It stays `unchanged` when the recipe no longer targets the Node and manages nothing there. A [privileged change](privileged.md#how-a-privileged-change-runs) that differs from its review is `stale`, or `refused` if nothing was reviewed.
 - If actions have results, the outcome is the one that all actions of the entry add up to, including those left `unattempted`. One verified and one unattempted action give `partial`.
 - If an action’s result is lost, that step and the entry end as `uncertain`. A lost step that was [established afterwards](#interrupted-work) is `verified` instead and counts as such, so the entry can then end as `verified` too.
 
 An apply that ends because something differs from its review, because nothing was reviewed and the new plan has a privileged action, or because exact review found nothing reviewed, also has [`needsReview`](changes.md#hub-record).
 
-A failed action is reported and not retried either. In a task the other items still run. In an apply it stops the remaining steps and ends the attempt. If a remaining step has an earlier result that is lost, that step and the attempt end as `uncertain`.
+A failed action is reported and not retried either. In a task the other items still run. In an apply it ends the attempt. The remaining steps do not run, unless the recipe carries out all steps [as one transaction](changes.md#recipe-interface). If a remaining step has an earlier result that is lost, that step and the attempt end as `uncertain`.
 
 ## Interrupted work
 
@@ -78,7 +78,7 @@ Four things withdraw an entry that has not ended: an operator cancels it, a newe
 
 - If no action was sent, it ends at once. A cancelled or replaced request, or one behind such a handback, ends as `cancelled`, a schedule’s older time as `missed`, and a schedule that changed as `skipped`.
 - If every action sent has a result, it ends at once as `cancelled` and keeps those results.
-- If an action has no result yet, the entry stays `owed`, with a reason that says it was withdrawn. The Hub collects that result from the Node and the entry ends as `cancelled`. If the result is lost, the step and the entry end as `uncertain`. The Hub does not plan again.
+- If an action has no result yet, the entry stays `owed`, with a reason that says it was withdrawn. The Hub collects that result from the Node and the entry ends as `cancelled`. If a transaction [gave a reason](changes.md#recipe-interface), it follows the one of the withdrawal. If the result is lost, the step and the entry end as `uncertain`. The Hub does not plan again.
 
 An apply that was already sent finishes all its steps, because they are sent together. A plan or an inspection in progress is dropped.
 

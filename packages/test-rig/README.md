@@ -179,10 +179,16 @@ The device access test starts its own rig too, and proves `handspike access` aga
 HANDSPIKE_RIG=1 bun --bun vp test --run src/access/access.rig.test.ts
 ```
 
-The privileged change test starts its own rig of Debian and Ubuntu, and follows `docs/privileged.md` there with real systemd, sudo and root. It takes about six minutes, because it waits for the whole time limit of an apply once. Run it from `apps/agent`, also on an idle rig host:
+The privileged change test starts its own rig of Debian and Ubuntu, and follows `docs/privileged.md` there with real systemd, sudo and root. It takes about a minute. Run it from `apps/agent`, also on an idle rig host:
 
 ```sh
 HANDSPIKE_RIG=1 bun --bun vp test --run src/privileged.rig.test.ts
+```
+
+The apt change test starts the same rig and lets the shipped recipe install and upgrade packages made for the test, with real apt and dpkg. It takes about three minutes, because it waits for a held lock once. Run it from `apps/agent`, also on an idle rig host:
+
+```sh
+HANDSPIKE_RIG=1 bun --bun vp test --run src/apt.rig.test.ts
 ```
 
 CI leaves `HANDSPIKE_RIG` unset because it runs on Linux without Tart.

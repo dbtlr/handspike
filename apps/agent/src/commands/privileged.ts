@@ -6,6 +6,7 @@ import type { z } from 'zod';
 
 import { privilegedPaths } from '../approvals.js';
 import { answerPrivileged } from '../privileged.js';
+import { ownUnit } from '../service-unit.js';
 
 type Answer = z.infer<typeof reply> | z.infer<typeof unknownCommand>;
 
@@ -29,7 +30,7 @@ export const privilegedCommand = new Command('privileged', {
     }
     const answer = await answerPrivileged(
       host,
-      { account: options['inventory-as'], paths: privilegedPaths },
+      { account: options['inventory-as'], paths: privilegedPaths, unit: ownUnit() },
       await stdin.text(),
       signal,
     );

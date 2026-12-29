@@ -63,6 +63,17 @@ export const pkg = z.strictObject({
   version: z.string().optional(),
 });
 export type Package = z.infer<typeof pkg>;
+export const isAbsent = ({ status }: Package) =>
+  status === 'missing' || status === 'not-installed' || status === 'config-files';
+/** The public form of a package in the steps of a change. */
+export function snapshot({ architecture, held, status, version }: Package) {
+  return { architecture, held, status, ...(version ? { version } : {}) };
+}
+/** Name a few items. A public reason has a limited length, and the steps show the rest. */
+export function some(items: string[], separator = ', ') {
+  const rest = items.length - 3;
+  return items.slice(0, 3).join(separator) + (rest > 0 ? ` and ${rest} more` : '');
+}
 export const indexes = z.strictObject({
   checkedAt: z.iso.datetime(),
   expected: z.number().optional(),
@@ -372,6 +383,40 @@ export async function addOffers(
     const relation = await compare(reader, candidate.version, row.version);
     row.offer = offers[relation ?? 'older'];
   }
+}
+
+// dpkg-query expands these fields. A path has a space before it, and no package name starts so.
+// eslint-disable-next-line no-template-curly-in-string
+const pathFormat = '=${Package}:${Architecture}\\n${db-fsys:Files}\\n';
+
+/** The paths of every package that dpkg knows, by key and without the root, or undefined. */
+export async function readPaths(reader: Reader, native: string) {
+  const report = await reader.read(['dpkg-query', '-W', `-f=${pathFormat}`]);
+  if (!report) {
+    return undefined;
+  }
+  const found = new Map<string, string[]>();
+  let paths: string[] = [];
+  for (const line of report.split('\n')) {
+    if (line.startsWith('=')) {
+      paths = [];
+      found.set(line.slice(1).replace(/:all$/u, `:${native}`), paths);
+    } else if (line.startsWith(' ') && line !== ' /.') {
+      paths.push(line.slice(1));
+    }
+  }
+  return found;
+}
+
+/** The paths in an archive, written as dpkg lists them and without the root, or undefined. */
+export async function readArchive(reader: Reader, file: string) {
+  // tar takes an archive that stops between two files for a whole one, so dpkg-deb must succeed too.
+  const list = 'set -o pipefail; dpkg-deb --fsys-tarfile "$1" | tar -t --quoting-style=literal';
+  const report = await reader.read(['/bin/bash', '-c', list, 'bash', file]);
+  return report
+    ?.split('\n')
+    .map((path) => `/${path.replace(/^\.?\//u, '').replace(/\/$/u, '')}`)
+    .filter((path) => path !== '/');
 }
 
 /** The dpkg listing with a row for each selection, or undefined when it cannot be read in full. */
