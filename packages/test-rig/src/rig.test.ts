@@ -44,6 +44,8 @@ class FakeMac implements Host {
   stopFails = false;
   /** When true, `tart clone` creates its VM and then fails, as when Tart's pruning fails. */
   cloneFailsAfterCreate = false;
+  /** When true, the copy of a prepared disk into its VM fails. */
+  copyFails = false;
   /** When set, the next `tart exec` ends the VM's `tart run`, as a VM that dies after booting. */
   exitOnExec: ((code: number) => void) | undefined;
   /** When true, `tart run` keeps running until the first `tart exec`. */
@@ -73,6 +75,10 @@ class FakeMac implements Host {
           );
     }
 
+    if (argv[0] === 'cp') {
+      return this.copyFails ? fail('no space left') : ok();
+    }
+
     const [, command, ...rest] = argv;
     const vmNamed = (name: string | undefined) =>
       name === undefined ? undefined : this.vms.get(name);
@@ -85,8 +91,9 @@ class FakeMac implements Host {
         }));
         return ok(JSON.stringify(entries));
       }
-      case 'clone': {
-        const name = rest[1] ?? '';
+      case 'clone':
+      case 'create': {
+        const name = (command === 'clone' ? rest[1] : rest[0]) ?? '';
         this.beforeClone?.(name);
         if (this.vms.has(name)) {
           return fail(`VM "${name}" already exists`);
@@ -212,6 +219,7 @@ beforeEach(() => {
       return `secret-${count}`;
     },
     host: mac,
+    prepareCloudImage: async () => ({ disk: '/cache/disk.img', seed: '/cache/seed.iso' }),
   };
 });
 
@@ -239,6 +247,37 @@ describe('up', () => {
     };
     await up({ only: ['linux'], stateDir }, deps);
     expect(launched).toEqual([`tart run ${linuxName} --no-graphics --no-clipboard`]);
+  });
+
+  test('starts Ubuntu from its prepared disk, with the seed as a read-only disc', async () => {
+    const ubuntuName = machineName('ubuntu', stateDir);
+    const launched: string[] = [];
+    const launch = mac.launch;
+    mac.launch = (argv, logFile) => {
+      launched.push(argv.join(' '));
+      return launch(argv, logFile);
+    };
+
+    const rig = await up({ only: ['ubuntu'], stateDir }, deps);
+
+    expect(rig.machines).toMatchObject([{ kind: 'ubuntu', name: ubuntuName, user: 'user' }]);
+    expect(mac.commandLines()).toContain(`tart create ${ubuntuName} --linux --disk-size 20`);
+    expect(mac.commandLines().some((line) => line.startsWith('tart clone'))).toBe(false);
+    expect(mac.calls.find(({ argv }) => argv[0] === 'cp')?.argv.at(-1)).toMatch(
+      new RegExp(`/vms/${ubuntuName}/disk\\.img$`),
+    );
+    expect(launched).toEqual([
+      `tart run ${ubuntuName} --no-graphics --no-clipboard --disk=/cache/seed.iso:ro`,
+    ]);
+    expect(await status({ stateDir }, deps)).toEqual(rig);
+    expect(await down({ stateDir }, deps)).toEqual({ removed: [ubuntuName] });
+  });
+
+  test('a failed up removes an Ubuntu VM that never got its disk', async () => {
+    mac.copyFails = true;
+
+    await expect(up({ only: ['ubuntu'], stateDir }, deps)).rejects.toThrow('no space left');
+    expect(mac.vms.size).toBe(0);
   });
 
   test('keeps each password in an owner-only file and off every command line', async () => {

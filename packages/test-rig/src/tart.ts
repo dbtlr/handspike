@@ -1,3 +1,6 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 import type { CommandResult, Host, Launched } from './host.ts';
 
 export type VmEntry = { name: string; running: boolean };
@@ -49,6 +52,24 @@ export async function cloneVm(host: Host, image: string, name: string): Promise<
   await tart(host, ['clone', image, name]);
 }
 
+/** Where Tart keeps a VM's disk. No Tart command puts an existing disk in a VM. */
+function diskPath(name: string): string {
+  return join(process.env.TART_HOME ?? join(homedir(), '.tart'), 'vms', name, 'disk.img');
+}
+
+/** Create a Linux VM with an empty disk. */
+export async function createVm(host: Host, name: string, diskGb: number): Promise<void> {
+  await tart(host, ['create', name, '--linux', '--disk-size', String(diskGb)]);
+}
+
+/** Give a new VM a copy of a raw disk, which shares the disk's blocks until the VM writes to them. */
+export async function fillDisk(host: Host, name: string, disk: string): Promise<void> {
+  const copied = await host.run(['cp', '-c', disk, diskPath(name)]);
+  if (copied.code !== 0) {
+    throw new TartError(describeFailure(`copying the disk of ${name}`, copied));
+  }
+}
+
 export async function configureVm(
   host: Host,
   name: string,
@@ -57,9 +78,13 @@ export async function configureVm(
   await tart(host, ['set', name, '--cpu', String(size.cpu), '--memory', String(size.memoryMb)]);
 }
 
-/** Boot the VM in the background with no window and no shared clipboard. */
-export function startVm(host: Host, name: string, logFile: string): Launched {
-  return host.launch(['tart', 'run', name, '--no-graphics', '--no-clipboard'], logFile);
+/**
+ * Boot the VM in the background with no window and no shared clipboard. `seed` is a disc that the
+ * VM can read and not write.
+ */
+export function startVm(host: Host, name: string, logFile: string, seed?: string): Launched {
+  const disc = seed === undefined ? [] : [`--disk=${seed}:ro`];
+  return host.launch(['tart', 'run', name, '--no-graphics', '--no-clipboard', ...disc], logFile);
 }
 
 /** The VM's address on the Mac's private network; waits up to `waitSeconds` for it. */

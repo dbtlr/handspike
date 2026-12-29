@@ -28,7 +28,7 @@ ssh-keygen -A >/dev/null
 `;
 
 export function setupScript(kind: MachineKind): string {
-  return kind === 'linux' ? LINUX_SETUP : MACOS_SETUP;
+  return kind === 'macos' ? MACOS_SETUP : LINUX_SETUP;
 }
 
 /** Prints every SSH host public key, one per line. */
