@@ -1,0 +1,1 @@
+- Fix `handspike-hub serve` on Linux, where no Hub could start. It stopped with `openssl could not make the Hub's trust anchor: it exited with code 1` and exit 69.
