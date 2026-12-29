@@ -26,6 +26,14 @@ The operator can request a [named inventory](inventory.md) from a trusted fleet 
 
 The [change interface](changes.md) extends the trusted recipe connection. The operator previews selected installations and authorizes a saved plan for one Node. For a Node that is away the operator authorizes matching the workspace as it stands when the Node returns, or for a handback only releasing what the workspace then no longer selects. For plan and apply the Node receives every configured group input for that recipe to validate, including on withdrawal. Only matching groups affect selection. A separate local opt-in permits apply under the chosen account. The Hub owns plan identity, delivery, durable attempt history and the last verified recipe state per item. A Node runs the recipe's planner and verifies each action. The recipe owns selection semantics, drift, native commands and the meaning of removal. Before any action the Hub rechecks the revision, inputs and managed baseline, and the Node rechecks observed state. Refuse a changed reviewed plan in full. Work owed to a returning Node starts from a new plan there. Missing or invalid configuration, a missing recipe or a failed observation authorizes no changes. Preserve the managed records. Inventory remains observational.
 
+## Allow a privileged change
+
+Recipes run under an ordinary account, and that account never gets root. A Node can let exact recipe code [make privileged changes](privileged.md). Root on the Node approves the digest of the whole bundle, with its dependencies, and the actions it may be asked for. A recipe name, a revision from the Hub or a grant to a shared account approves nothing. Anything the Hub sends can only be compared with that approval, never change it.
+
+Only a reviewed apply that shows a marked step takes this path. The Agent runs under an account of its own and passes the apply to a root helper that no other ordinary account can reach. The helper checks the code it received before it loads any of it, and plans again as root before it acts. Without a matching approval nothing runs, and the plan or the attempt says why. Inputs are not code. A change to them needs review, not approval.
+
+Approved code is trusted with root, and the Agent's account is trusted to pass on the review. The core knows no action by name. A privileged change outlives the Agent and its connection, and its result is collected before other work starts.
+
 ## Run a named task
 
 A [recipe task](tasks.md) changes or inspects items already on a Node, without a reviewed plan. It never changes which items are managed. The recipe decides which items are eligible. An operator request authorizes one run. A schedule in a valid workspace is standing authority for the tasks it names. Every Node opts in to actions locally, and separately to scheduled work. Only a reviewed plan can bring an item under management or end that management, so the Hub rejects a task result that would do either.

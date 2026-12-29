@@ -1,0 +1,11 @@
+# Runs one request of the Agent as root. It outlives the Agent, so a restart cannot interrupt it.
+[Unit]
+Description=Privileged change of the Handspike Agent
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/bin/handspike-agent privileged
+WorkingDirectory=/
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal

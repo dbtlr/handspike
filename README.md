@@ -54,6 +54,10 @@ By default a task upgrades only packages that a reviewed plan already adopted or
 
 The example `fleet.json` also has two schedules. They start nothing on a Node until its Agent has both `--allow-apply` and `--allow-scheduled`. If the Hub or a Node was away, a missed schedule runs once when it can, not once per missed time. Setting `"settings": { "vulnerabilityLookup": true }` on the recipe adds a vulnerability check, which sends the names, source addresses and versions of installed formulae to OSV.dev. See [recipe tasks](docs/tasks.md) for schedules, permissions and outcomes.
 
+## Allow a change that needs root
+
+A recipe can mark steps that need root. A Linux Node with systemd runs them only when root there approved the exact recipe code and the actions. See [privileged changes](docs/privileged.md) for the setup, the approval and how to withdraw it.
+
 ## Approve a device for login
 
 List your devices' public keys and each Node's login accounts in `fleet.json`. Then preview and apply the change from the Hub machine, using an SSH login you already have. See [device access](docs/access.md) for the declaration, the sudo password and what happens when a login breaks.

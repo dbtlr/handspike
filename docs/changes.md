@@ -12,7 +12,7 @@ Use the same commands and structured results over operator MCP. A plan ID identi
 
 ## Permission and scope
 
-Start the Agent with `--inventory-as user --allow-apply` to opt in to changes as the selected local account. The existing explicit account switch works the same way. Without the additional flag no apply is sent or accepted. Planning requires the ordinary inventory opt-in. These are permissions for trusted tasks. The runtime cannot keep arbitrary TypeScript from writing during a read. Trust the Hub and workspace authors with the account's privileges. The example keeps inventory and planning read-only.
+Start the Agent with `--inventory-as user --allow-apply` to opt in to changes as the selected local account. The existing explicit account switch works the same way. Without the additional flag no apply is sent or accepted. Planning requires the ordinary inventory opt-in. These are permissions for trusted tasks. A change that needs root also needs an [approval on the Node](privileged.md). The runtime cannot keep arbitrary TypeScript from writing during a read. Trust the Hub and workspace authors with the account's privileges. The example keeps inventory and planning read-only.
 
 Plan and history accept an optional `--node` filter. A fleet preview covers configured targets plus previously managed installations of this recipe whose Nodes still exist but no longer match. For withdrawn installations the callbacks receive an empty `groups` map and the preview identifies withdrawal. The Hub stores the verified account and platform while any managed item remains. Block all planning and application for that installation if the Node definition disappears or either value changes, even if the Node still matches. Preserve the records until the original configuration and authority are restored. Missing or invalid workspace, recipe or inputs cannot authorize removal. Keep prior state. Missing permission, an incomplete installation listing or a failed read yields no applicable plan for that Node. An inventory-only Node can show preview steps and a reason why apply is disabled, without a plan ID. A failed or refused apply is not retried.
 
@@ -39,6 +39,7 @@ type Step = {
   reason: string
   before: Json
   proposed?: Json
+  privileged?: true
 }
 type Result<S extends z.ZodType> =
   | { outcome: 'verified', after: Json, state: z.input<S> | null }
@@ -57,6 +58,8 @@ type Changes<I, S extends z.ZodType> = {
 Supply `input` and `state` schemas alongside the callbacks. The recipe chooses action names, order, selection explanations, public before, proposed and after values, and state. Action names and reasons must be nonempty. Step explanations are bounded by the message limit. Blocked, failed and uncertain diagnostics are limited to 512 characters. A null action explains an unchanged item and never calls apply. A verified result replaces just that key's state. Null state releases it. Failure and uncertainty retain the previous state. The helper converts returned state to JSON, omitting unset optional object properties, then validates that exact JSON against the state schema. The Hub saves the validated JSON input. A preview that would otherwise receive an ID but cannot fit in an apply request shows its steps and a reason without issuing an ID. The core has no package verbs or package types.
 
 A step may carry a `proposed` value, the public state that the step is meant to leave, such as a version. Set it when the outcome depends on more than the action and the item, so that the reviewer sees it and a changed outcome makes the plan stale.
+
+A step whose action needs root carries `privileged: true`. The mark is part of the review. An apply with a marked action runs as a whole through the [root helper](privileged.md), and only if the Node approved this exact bundle and each marked action. Otherwise the preview shows the steps with the reason and no plan ID, and an apply ends as `refused`. Never call sudo from a recipe.
 
 The planner returns a short public `blocked` reason for an incomplete listing or missing manager. When it knows what the native tool would do but must not let it happen, it adds those `steps` to the reason. The preview then shows the steps with the reason and never gets a plan ID, whatever the Agent permits. An owed apply that meets a blocked plan [ends early](owed.md#when-work-ends-early) with the reason and records none of the blocked steps. A recipe must honor `handBack` by offering only releases of items that would otherwise be removed. Leave selected items alone and defer installations and adoptions to a normal plan. A release must not change anything on the machine.
 
