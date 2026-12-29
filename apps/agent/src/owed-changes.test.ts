@@ -115,6 +115,55 @@ test('a step found done after a lost result is verified without a claim about it
   expect(await w.plan()).not.toHaveProperty('exact');
 });
 
+test('a lost step that an edit no longer wants is not recorded as done', async () => {
+  const w = await packages('a', 'p');
+  await w.connect(true, true);
+  await w.apply();
+  w.want('a');
+  w.on('before-uninstall');
+  const request = w.apply();
+  await expect.poll(w.actions).toContain('uninstall p');
+  await w.disconnect();
+  await request;
+  w.off('before-uninstall');
+  w.want('a', 'new', 'p'); // Keep p after all, and add another one.
+  await w.connect(true, true);
+  const last = (await ended(w)).at(-1)!;
+  expect(last).toMatchObject({
+    outcome: 'uncertain',
+    steps: [
+      { action: 'uninstall', key: 'p', outcome: 'uncertain' },
+      { action: null, key: 'a' },
+      { action: 'install', key: 'new', outcome: 'verified' },
+    ],
+  });
+  expect(last.steps[0]).not.toHaveProperty('after');
+  expect(w.installed()).toEqual(['a', 'p', 'new']);
+});
+
+test('an edit before the first send does not make a lost step uncertain', async () => {
+  const w = await packages('p');
+  await w.connect(true, true);
+  await w.apply();
+  writeFileSync(join(w.dir, 'installed.json'), '[]');
+  await w.disconnect();
+  await w.apply(); // Owed, without steps.
+  w.want('p', 'q');
+  w.on('hold-install');
+  await w.connect(true, true);
+  await expect.poll(w.actions).toEqual(['install p', 'install p']);
+  await w.disconnect();
+  w.off('hold-install');
+  await w.connect(true, true);
+  expect((await ended(w)).at(-1)).toMatchObject({
+    outcome: 'verified',
+    steps: [
+      { action: 'install', attribution: 'unconfirmed', key: 'p', outcome: 'verified' },
+      { action: 'install', key: 'q', outcome: 'verified' },
+    ],
+  });
+});
+
 test('a second lost result ends an apply without another plan', async () => {
   const w = await packages('slow');
   await w.connect(true, true);

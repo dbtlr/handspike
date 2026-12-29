@@ -11,7 +11,8 @@ import { example, setup } from './loopback.fixture.js';
 
 /**
  * A recipe that installs names into a file, as a package manager would. A file named `hold-plan`,
- * `hold-<action>` or `block-once` holds its planner or an action, or fails one plan.
+ * `hold-<action>` or `block-once` holds its planner or an action, or fails one plan. A file named
+ * `before-<action>` holds an action that has changed nothing yet.
  */
 export async function packages(...wanted: string[]) {
   const w = await setup();
@@ -40,6 +41,7 @@ export const changes=defineChanges({input,state,
    return {key,action,before:here,reason:want.has(key)?'selected':'dropped'}})},
  async apply({key,action}){
   log(action+' '+key)
+  while(existsSync(f('before-'+action))) await Bun.sleep(20)
   if(action==='install') write([...read(),key])
   if(action==='uninstall') write(read().filter(k=>k!==key))
   while((key.startsWith('slow')||existsSync(f('hold-'+action)))&&!existsSync(f('go'))) await Bun.sleep(20)

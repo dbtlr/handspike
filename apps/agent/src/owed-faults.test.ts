@@ -156,11 +156,26 @@ test('a preview collects a pending result first, and starts nothing', async () =
   expect((await runs(w)).at(-1)?.outcome).toBe('verified');
 });
 
-test('an item can have any key, even one that every object has', async () => {
+test('an item can have a key that every object has', async () => {
   const w = await packages('constructor');
   await w.connect(true, true);
   const { steps } = await w.apply();
   expect(steps[0]).not.toHaveProperty('reasonForOutcome');
+});
+
+test('an item key that the Hub cannot keep is refused before anything runs', async () => {
+  const w = await packages('__proto__');
+  await w.connect(true, true);
+  expect(await w.plan()).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('Cannot plan'),
+    steps: [],
+  });
+  const t = await taskSetup();
+  await t.connect(true, true);
+  t.script('b verified', '__proto__ verified');
+  expect(await t.run()).toMatchObject({ outcome: 'failed', steps: [] });
+  expect(t.log()).toEqual(['plan false']);
 });
 
 test('a cancel that cannot be saved never says that nothing is owed', async () => {

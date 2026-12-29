@@ -4,10 +4,12 @@ import { nodeName } from './connection.js';
 
 const text = z.string().min(1);
 export const publicReason = text.max(512);
+/** Records by key are JSON objects, and parsing one drops this name without an error. */
+const itemKey = text.refine((key) => key !== '__proto__', 'A record cannot keep this key');
 export const step = z.strictObject({
   action: text.nullable(),
   before: z.json(),
-  key: text,
+  key: itemKey,
   /** The action needs root. The Node runs it only for a bundle and actions that it approved. */
   privileged: z.literal(true).optional(),
   /** What the step is meant to leave, when the action and the item do not say it. */

@@ -630,10 +630,7 @@ export async function advanceApply(
         const outcome = approved.steps.length ? 'stale' : 'refused';
         // In one save, because work that is owed with a settled step could run that step again.
         change(context, place, (row) => {
-          // After an edit, no action can also mean that the step is no longer wanted.
-          if (revision === approved.revision) {
-            settleDone(row, planned);
-          }
+          settleDone(row, planned, revision);
           const review = { needsReview: true, reason: reasons.privileged };
           conclude(row, iso(context), outcome, review);
         });
@@ -643,7 +640,7 @@ export async function advanceApply(
     const planned = steps;
     // eslint-disable-next-line no-await-in-loop
     const progress = await send(build(planned), actionsOf(planned), (row) => {
-      const { settled } = replan(row, planned, { whole: true });
+      const { settled } = replan(row, planned, { revision, whole: true });
       const looked = new Set(settled.map((item) => item.key));
       for (const step of row.entry.steps.filter((s) => looked.has(s.key))) {
         step.attribution = 'unconfirmed';
