@@ -1,1 +1,1 @@
-- Inspect Debian packages with the read-only apt example through the CLI or MCP. See which packages are missing or held and how old the local package indexes are.
+- Inspect Debian 13 and Ubuntu 26.04 packages with the read-only apt example through the CLI or MCP. See which packages are missing or held and how old the local package indexes are.

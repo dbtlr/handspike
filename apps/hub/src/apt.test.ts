@@ -227,6 +227,19 @@ test('a hold can have an offer, but status alone or incomplete lists never prove
   });
 });
 
+test('a phased update stays an available offer, as apt lists it', async () => {
+  const { inventory, files, replies } = fixture('tool\tarm64\tinstall ok installed\t1:1.0-1');
+  replies.set('expected', '/lists/base');
+  replies.set('apt-get', '/lists/base');
+  files.set('/lists/base', 10);
+  replies.set('apt-cache', policy.replace('1:2.0-1 500', '1:2.0-1 500 (phased 0%)'));
+  const { rows } = await inventory({});
+  expect(rows.find((row) => row.key === 'tool:arm64')).toMatchObject({
+    candidate: '1:2.0-1',
+    offer: 'available',
+  });
+});
+
 test('the worked workspace sends apt groups to Debian service and development Nodes only', async () => {
   const { default: fleet } = await import('../../../examples/inventory/fleet.json');
   const { select } = await import('./fleet.js');

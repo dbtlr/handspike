@@ -122,9 +122,11 @@ For example, a selected Node that has never paired or been queried has this entr
 
 Compare consecutive reads to observe a local change. No actor is inferred. Keep raw inputs, exceptions, command output and private state out of results and evidence. Verify selection separately in a resolver test comparing exact requested kinds and names. Prove native reads on disposable macOS and Linux guests, then change the external recipe on the same binaries. Include a disconnected Node and a Hub restart. Check that cached reads execute no task and mismatched or unselected Nodes receive no bundle.
 
-## Debian 13 packages
+## Debian and Ubuntu packages
 
-Use the `apt` recipe in `examples/inventory` on Debian 13. Put a `packages` array in each group's input, for example `"base": {"input":{"packages":["curl","libc6:amd64"]}}`. Use a bare Debian package name or add a concrete architecture. The example rejects `:native`, `:all` and architecture wildcards such as `:any`, `:linux-any` and `:any-amd64`. The recipe reads the local dpkg database and apt indexes as the opted-in non-root account. It never refreshes package lists, installs software or calls sudo. It has no change or upgrade commands.
+Use the `apt` recipe in `examples/inventory` on Debian 13 and Ubuntu 26.04 LTS. Its readings match apt and dpkg on arm64 test machines of both releases. The recipe does not check which release it runs on. On any other release with apt and dpkg it makes the same reads and reports what they return, but the result has not been compared with the native tools there. Without dpkg it returns a partial observation that says it cannot read the package database.
+
+Put a `packages` array in each group's input, for example `"base": {"input":{"packages":["curl","libc6:amd64"]}}`. Use a bare package name or add a concrete architecture. The example rejects `:native`, `:all` and architecture wildcards such as `:any`, `:linux-any` and `:any-amd64`. The recipe reads the local dpkg database and apt indexes as the opted-in non-root account. It never refreshes package lists, installs software or calls sudo. It has no change or upgrade commands.
 
 Run `handspike inventory --state ./hub --recipe apt --refresh` to observe the Node. Omit `--refresh` to read the saved result. The MCP inventory tool takes the same recipe name. Check the latest attempt, the age of the last complete observation and the index dates separately.
 
@@ -142,16 +144,18 @@ Each row reports the name, architecture, whether a group selected it (`selected`
 | `unpacked`, `half-installed`, `half-configured`, `triggers-awaited`, `triggers-pending` | Work is unfinished. |
 | `reinstreq` | dpkg requires reinstallation. This flag takes precedence over the package state. |
 
-The `candidate` is apt's local policy choice when known. The recipe compares it with the installed version in Debian order. An `offer` of `available` means a newer indexed candidate, even if held. A hold can prevent the upgrade. A `current` result means the indexed candidate matches the installed version. A lower candidate, a lookup failure or a candidate backed only by dpkg status leaves the offer `unknown`. Missing or uncertain index coverage makes offers unknown for all installed packages, even where a candidate is shown. Other package states report `not-applicable`.
+The `candidate` is apt's local policy choice when known. The recipe compares it with the installed version in Debian order. An `offer` of `available` means a newer indexed candidate, even if held. A hold can prevent the upgrade. So can phasing: Ubuntu releases some updates to a share of machines at a time, and `apt-get upgrade` defers one until this machine's turn. The candidate and the offer do not show that. A `current` result means the indexed candidate matches the installed version. A lower candidate, a lookup failure or a candidate backed only by dpkg status leaves the offer `unknown`. Missing or uncertain index coverage makes offers unknown for all installed packages, even where a candidate is shown. Other package states report `not-applicable`.
 
 ### Check the indexes
 
 The `indexes` row shows the time checked and the oldest and newest available binary index file modification times. Its status is `present` when every required active binary index is present, `missing` when any are absent or none are required, and `unknown` when the check fails. The recipe ignores disabled sources and unrelated files. Repository addresses, native errors and local paths stay private.
 
 - A missing index counts against coverage unless the local Release metadata shows that apt skips it. This includes unsupported architectures and zero-byte indexes. If the Release names both architecture and component and supplies checksums but omits the index entirely, apt treats it as empty. A listed nonempty index still counts as required.
-- Some repositories publish a separate `binary-all` index for architecture-independent packages. The recipe expects that file when the Release advertises `all`, lists a nonempty index and does not opt out of separate `Packages` files through `No-Support-for-Architecture-all`. Debian stable normally includes those packages in each architecture's index.
+- Ubuntu's `backports` suite often has empty components, and the recipe skips their zero-byte indexes.
+- A foreign architecture that the source advertises but does not serve leaves its indexes missing. Ubuntu's main archive does this for `armhf`.
+- Some repositories publish a separate `binary-all` index for architecture-independent packages. The recipe expects that file when the Release advertises `all`, lists a nonempty index and does not opt out of separate `Packages` files through `No-Support-for-Architecture-all`. Debian stable and Ubuntu normally include those packages in each architecture's index.
 - Apt can still read a retained index for an architecture the source no longer supports. The recipe counts a file apt uses and includes its date in the range.
 
-Old file dates are normal for unchanged suites on Debian stable. The dates describe the local files. They cannot establish when a refresh last succeeded or whether a remote source is reachable. Neither a heartbeat nor an inventory request updates the files.
+Old file dates are normal for unchanged suites, such as Debian stable or the release pocket of Ubuntu. The dates describe the local files. They cannot establish when a refresh last succeeded or whether a remote source is reachable. Neither a heartbeat nor an inventory request updates the files.
 
 An incomplete dpkg enumeration produces a partial observation with a public note or a failed attempt. Neither result asserts that a selection is missing. Both preserve `lastComplete`, as does a failed refresh during a disconnect. Check `historical` before using saved data. A complete installed set can still have missing or old index evidence.
