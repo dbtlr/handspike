@@ -1,5 +1,5 @@
 import { defineChanges } from '@handspike/api/recipe.js';
-import type { ChangeContext, Step } from '@handspike/api/recipe.js';
+import type { ChangeContext, Confirmation, Step } from '@handspike/api/recipe.js';
 import { z } from 'zod';
 
 import {
@@ -52,8 +52,9 @@ function simulate(reader: Reader, ...args: string[]) {
   return reader.read(['apt-get', ...memoryOnly, '--simulate', ...args]);
 }
 
+const target = z.strictObject({ architecture: z.string(), version: z.string() });
 /** What apt would leave of one package. A removal leaves nothing. */
-type Effect = { before?: string; after: { architecture: string; version: string } | null };
+type Effect = { before?: string; after: z.infer<typeof target> | null };
 
 /** Read every effect from a simulation, or undefined when any line or the total disagrees. */
 function effects(report: string, native: string) {
@@ -491,12 +492,51 @@ async function plan(reader: Reader, { groups, handBack, managed }: Context) {
   return objections.length ? { blocked: `Apt would ${some(objections, '; ')}.`, steps } : steps;
 }
 
+/**
+ * The lost steps whose package is now as its step proposed. An adoption or a release proposes
+ * nothing on the machine, so the planner decides those again.
+ */
+async function confirm(reader: Reader, steps: Step[], { groups, managed }: Context) {
+  const keys = steps.map((step) => step.key);
+  const listing = await readPackages(reader, keys);
+  if (!listing) {
+    return [];
+  }
+  const rows = new Map(listing.packages.map((row) => [row.key, row]));
+  const wanted = selections(groups, listing.native);
+  return steps.flatMap(({ key, proposed }): Confirmation<z.infer<typeof state>>[] => {
+    const row = rows.get(key);
+    if (proposed === undefined || !row) {
+      return [];
+    }
+    if (proposed === null) {
+      return isAbsent(row) ? [{ after: snapshot(row), key, state: null }] : [];
+    }
+    const { architecture, installed, version } = row;
+    const { data } = target.safeParse(proposed);
+    if (!installed || !data || data.version !== version || data.architecture !== architecture) {
+      return [];
+    }
+    const sources = wanted.get(key);
+    // Nobody knows what installed it, so a package without a record counts as adopted.
+    const adopted = managed[key]?.adopted ?? true;
+    return [
+      {
+        after: snapshot(row),
+        key,
+        state: sources ? { adopted, sources, version: data.version } : null,
+      },
+    ];
+  });
+}
+
 /** Preview changes. Nothing can carry one out yet, so a plan with an action is always blocked. */
 export function aptChanges(reader: Reader) {
   return defineChanges({
     async apply() {
       return { outcome: 'failed', reason: previewOnly };
     },
+    confirm: async (steps, context) => confirm(reader, steps, context),
     input,
     async plan(context) {
       const result = await plan(reader, context);

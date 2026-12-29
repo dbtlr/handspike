@@ -19,6 +19,8 @@ export const steps = z
 export const managed = z.record(text, z.json());
 export const changeRequest = z.strictObject({
   handBack: z.boolean(),
+  /** Approved steps that were sent and whose result was lost, for the recipe to confirm. */
+  lost: steps.optional(),
   managed,
   otherGroups: z.record(text, z.json()).optional(),
   reviewed: steps.optional(),
@@ -35,9 +37,21 @@ export const invalidWorkspace = z.strictObject({
   kind: z.literal('invalid'),
   reason: publicReason,
 });
+const confirmed = z.strictObject({ after: z.json(), key: text, state: z.json() });
+/** A lost step whose intended effect the Node shows, whoever caused it. */
+export type Confirmed = z.infer<typeof confirmed>;
+const planning = z.strictObject({
+  confirmed: z.array(confirmed).optional(),
+  /** The recipe requires that a change runs only as it was reviewed. */
+  exact: z.literal(true).optional(),
+});
 export const changeReply = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('planned'), steps }),
-  z.strictObject({ kind: z.literal('blocked'), reason: publicReason, steps: steps.optional() }),
+  planning.extend({ kind: z.literal('planned'), steps }),
+  planning.extend({
+    kind: z.literal('blocked'),
+    reason: publicReason,
+    steps: steps.optional(),
+  }),
   invalidWorkspace,
   z.strictObject({ kind: z.literal('stale') }),
   z.strictObject({ kind: z.literal('applied'), results: z.array(result) }),
@@ -49,6 +63,8 @@ const at = z.iso.datetime();
 export const preview = z.strictObject({
   account: text,
   at,
+  /** The Hub knows that the current code of the recipe requires exact review. */
+  exact: z.literal(true).optional(),
   handBack: z.boolean(),
   kind: z.literal('plan'),
   node: nodeName,
@@ -61,6 +77,8 @@ export const preview = z.strictObject({
 export type Preview = z.infer<typeof preview>;
 const report = step.extend({
   after: z.json().optional(),
+  /** The state was established by looking afterwards. It says nothing about who caused it. */
+  attribution: z.literal('unconfirmed').optional(),
   outcome: z.enum(['verified', 'failed', 'uncertain', 'unattempted']),
   reasonForOutcome: publicReason.optional(),
 });
@@ -68,6 +86,8 @@ export const attempt = z.strictObject({
   at,
   finishedAt: at.nullable(),
   kind: z.literal('apply'),
+  /** It ended because the approval does not cover what is left. */
+  needsReview: z.literal(true).optional(),
   node: nodeName,
   outcome: z.enum([
     'owed',

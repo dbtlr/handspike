@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
 import { publicReason, steps } from './changes.js';
-import type { ChangeRequest, ChangeReply, Step, StepResult } from './changes.js';
+import type { ChangeRequest, ChangeReply, Confirmed, Step, StepResult } from './changes.js';
 import { observation } from './inventory.js';
 import { checks, itemResult, items } from './tasks.js';
 import type { Check, Item, TaskReply, TaskRequest } from './tasks.js';
@@ -78,7 +78,37 @@ function publicSteps(proposed: Step[]) {
   return steps.parse(JSON.parse(encoded));
 }
 
-/** Recompute the reviewed steps in the worker. Only this invocation can apply them. */
+export type Confirmation<S> = { key: string; after: Step['before']; state: S | null };
+
+/** Convert to the exact JSON input the next planner will parse, and validate that. */
+function publicState(raw: unknown, schema: z.ZodType) {
+  // A transform may produce a value that is not itself a valid input to the schema.
+  const encoded = JSON.stringify(raw);
+  const state = z.json().parse(JSON.parse(encoded));
+  if (raw !== null) {
+    if (state === null) {
+      throw new Error('Only an explicit null releases state');
+    }
+    schema.parse(state);
+  }
+  return state;
+}
+
+function publicConfirmed(raw: Confirmation<unknown>[], lost: Step[], schema: z.ZodType) {
+  const open = new Set(lost.map((item) => item.key));
+  return raw.map(({ after, key, state }): Confirmed => {
+    if (!open.delete(key)) {
+      throw new Error('Only a lost step can be confirmed, once');
+    }
+    return { after: z.json().parse(after), key, state: publicState(state, schema) };
+  });
+}
+
+/**
+ * Recompute the reviewed steps in the worker. Only this invocation can apply them. Supply
+ * `confirm` to require that a change runs only as it was reviewed, also after an interruption. It
+ * reads which of the lost steps have their intended effect, and leaves out every other one.
+ */
 export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: {
   input: I;
   state: S;
@@ -89,6 +119,10 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
     item: Step,
     context: ChangeContext<z.output<I>, z.output<S>>,
   ) => Promise<ChangeResult<z.input<S>>>;
+  confirm?: (
+    lost: Step[],
+    context: ChangeContext<z.output<I>, z.output<S>>,
+  ) => Promise<Confirmation<z.input<S>>[]>;
 }) {
   const inputs = z.record(z.string(), recipe.input);
   const prior = z.record(z.string(), recipe.state);
@@ -105,9 +139,23 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
     if (!context) {
       return invalid;
     }
+    const evidence: { confirmed?: Confirmed[]; exact?: true } = recipe.confirm
+      ? { exact: true }
+      : {};
+    if (recipe.confirm && request.lost) {
+      const { lost } = request;
+      const confirmed = publicConfirmed(await recipe.confirm(lost, context), lost, recipe.state);
+      evidence.confirmed = confirmed;
+      // The plan must follow from what is confirmed, as it will when the Hub has saved it.
+      const settled = new Map(confirmed.map(({ key, state }) => [key, state]));
+      const others = Object.entries(request.managed).filter(([key]) => !settled.has(key));
+      const kept = [...settled].filter(([, state]) => state !== null);
+      context.managed = prior.parse(Object.fromEntries([...others, ...kept]));
+    }
     const proposed = await recipe.plan(context);
     if (!Array.isArray(proposed)) {
       return {
+        ...evidence,
         kind: 'blocked',
         reason: publicReason.parse(proposed.blocked),
         ...(proposed.steps ? { steps: publicSteps(proposed.steps) } : {}),
@@ -115,7 +163,7 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
     }
     const current = publicSteps(proposed);
     if (!request.reviewed) {
-      return { kind: 'planned', steps: current };
+      return { ...evidence, kind: 'planned', steps: current };
     }
     if (!isDeepStrictEqual(request.reviewed, current)) {
       return { kind: 'stale' };
@@ -131,16 +179,7 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
         // eslint-disable-next-line no-await-in-loop
         const result = await recipe.apply(item, context);
         if (result.outcome === 'verified') {
-          // Validate the exact JSON input the next planner will parse. A transform
-          // may produce a value that is not itself a valid input to the schema.
-          const encoded = JSON.stringify(result.state);
-          const state = z.json().parse(JSON.parse(encoded));
-          if (result.state !== null) {
-            if (state === null) {
-              throw new Error('Only an explicit null releases state');
-            }
-            recipe.state.parse(state);
-          }
+          const state = publicState(result.state, recipe.state);
           results.push({
             after: z.json().parse(result.after),
             key,
