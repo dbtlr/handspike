@@ -26,14 +26,14 @@ Owed work follows the workspace as it stands when it runs, never a saved copy. A
 
 - An apply plans again on the Node and carries out that plan, or with exact review only the approved steps. A package dropped twice, or added and dropped, while the Node was away ends as `fleet.json` now says. Every other edit made since then applies too, including a removal. A reviewed plan that only waits for a busy Hub is different: while its Node stays connected it [keeps its exact steps](changes.md#nodes-that-are-away).
 - A task plans again with the current groups, settings and managed items. An update of a package that is no longer installed or managed is held, never reinstalled.
-- If the workspace is invalid, the recipe does not build, the recipe’s schema rejects a group input, the settings or a managed record, or the Node’s definition is missing, the work stays owed until that is repaired. Nothing is removed because configuration is missing.
-- If the recipe no longer targets the Node, the entry ends. An apply ends only if the recipe also manages nothing there, because it still has items to remove otherwise. With exact review it ends in both cases, because the withdrawal was not reviewed.
+- If the workspace is invalid, the recipe does not build, the recipe’s schema rejects a group input, the settings or a managed record, or the Node’s definition is missing, the work stays owed until that is repaired. Nothing is removed because configuration is missing. With exact review, before anything is sent, an edited group input ends the apply as `stale`, also when the schema rejects it.
+- If the recipe no longer targets the Node, the entry ends. An apply ends only if the recipe also manages nothing there, because it still has items to remove otherwise. With exact review, a withdrawal that came after the review ends the apply in both cases. A withdrawal that was itself reviewed runs as approved.
 
 ### When work ends early
 
 A refused permission, a changed account, a request input that the task’s schema rejects, a blocked planner, a second stale plan, with exact review any difference from what was approved, a plan too large to send and a recipe that no longer targets the Node all end an entry early. They are reported and not retried. The reason says which one it was. The outcome depends on the actions of the entry:
 
-- If no action was sent, the outcome names the cause: `refused` for a permission, an account, an input or a planner, `stale` or `failed` for the plan, and for the recipe `skipped` for a run and `unchanged` for an apply. With exact review, an approved apply is `stale` for an account or a recipe that no longer targets the Node too, and an apply without reviewed steps is `refused`.
+- If no action was sent, the outcome names the cause: `refused` for a permission, an account, an input or a planner, `stale` or `failed` for the plan, and for the recipe `skipped` for a run and `unchanged` for an apply. With exact review, an approved apply is `stale` for an account or a recipe that no longer targets the Node too, and an apply without reviewed steps is `refused` when the account changed or a plan on the Node has an action. It stays `unchanged` when the recipe no longer targets the Node and manages nothing there.
 - If actions have results, the outcome is the one that all actions of the entry add up to, including those left `unattempted`. One verified and one unattempted action give `partial`.
 - If an action’s result is lost, that step and the entry end as `uncertain`.
 
@@ -56,7 +56,7 @@ An action already sent keeps running on the Node if the connection drops. The Ag
 With [exact review](changes.md#exact-review) the second case is stricter, because a new plan is no approval:
 
 1. The Hub resolves the workspace and compares the target, its withdrawal status, the code, the group inputs, the account, the platform and the managed records with the approval. Records that this attempt saved in step 3 are not a difference. While the workspace is invalid, the recipe does not build or the Node’s definition is missing, the apply stays owed.
-2. In one exchange the Node confirms which of the lost steps are done and plans again, with the workspace as it is now. If the recipe no longer targets the Node, or the account or platform changed, there is no exchange and nothing is confirmed.
+2. In one exchange the Node confirms which of the lost steps are done and plans again, with the workspace as it is now. If the recipe no longer targets the Node and manages nothing there, or the account or platform changed, there is no exchange and nothing is confirmed.
 3. The Hub records each confirmed step as `verified` with `attribution: 'unconfirmed'`, also when the planner is blocked. It saves the managed state of these steps only if step 1 found no difference and the workspace is still the same after the exchange. Otherwise that state would come from groups that nobody reviewed, so the managed records stay as they were and a new reviewed plan settles them.
 4. If step 1 found a difference, or the workspace changed during the exchange, the apply ends with `needsReview`.
 5. If every approved action has a result, the apply ends as `verified`. If the planner is blocked or the Node no longer permits changes, it ends without `needsReview`.

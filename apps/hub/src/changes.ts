@@ -60,6 +60,7 @@ const tooLarge = (command: InventoryCommand) =>
 /** Whether the Node answered that this recipe changes only what was reviewed. */
 const requiresExact = (answer: Answer) =>
   typeof answer === 'object' && 'exact' in answer && answer.exact === true;
+const absentExact = `The Node is not connected. ${reasons.unreviewed}`;
 const oversized = 'This apply exceeds the message limit. Reduce the plan size.';
 
 async function preview(
@@ -91,7 +92,7 @@ async function preview(
   const reply = await links.read(node, task);
   if (reply === 'interrupted') {
     if (entry.exact) {
-      return { ...entry, reason: `The Node is not connected. ${reasons.unreviewed}` };
+      return { ...entry, reason: absentExact };
     }
     const what = handBack ? 'releases what is no longer selected' : 'matches it to the workspace';
     const reason = `The Node is not connected. Applying this ID ${what} when it returns.`;
@@ -137,6 +138,12 @@ export async function plan(
   const entries = await Promise.all(
     selected.map((t) => preview(context, recipe, fleet, t, handBack)),
   );
+  if (entries.some((entry) => entry.exact)) {
+    // An absent Node was handled before another one answered that the recipe requires this.
+    for (const entry of entries.filter((e) => e.planId && !e.steps.length)) {
+      Object.assign(entry, { exact: true, planId: null, reason: absentExact });
+    }
+  }
   const names = new Set(selected.map((t) => t.node));
   for (const [id, saved] of Object.entries(context.journals.read(recipe).owners)) {
     if (!names.has(id) && (!node || node === id)) {
@@ -562,7 +569,7 @@ export async function advanceApply(
         context.journals.update(recipe, (draft) => {
           draft.exact = bundle;
         });
-        if (approved.steps.length) {
+        if (approved.steps.length || Object.keys(find()!.work.lost).length) {
           return end('stale', 'The recipe now changes only what was reviewed with it. Plan again.');
         }
         if (!planned || actionsOf(planned).length) {

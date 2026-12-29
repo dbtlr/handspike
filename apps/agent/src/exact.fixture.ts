@@ -87,6 +87,7 @@ export const changes=defineChanges({input,state,
       await w.idle();
       return last();
     },
+    history,
     /** Change what is installed on the Node, as another program would. */
     install: (packages: Record<string, string>) => save('installed.json', packages),
     installed: (): Record<string, string> => load('installed.json'),

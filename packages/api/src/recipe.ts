@@ -148,9 +148,10 @@ export function defineChanges<I extends z.ZodType, S extends z.ZodType>(recipe: 
       evidence.confirmed = confirmed;
       // The plan must follow from what is confirmed, as it will when the Hub has saved it.
       const settled = new Map(confirmed.map(({ key, state }) => [key, state]));
-      const others = Object.entries(request.managed).filter(([key]) => !settled.has(key));
-      const kept = [...settled].filter(([, state]) => state !== null);
-      context.managed = prior.parse(Object.fromEntries([...others, ...kept]));
+      // A record keeps its place, as in the Hub, because a planner may follow this order.
+      const records = [...new Map([...Object.entries(request.managed), ...settled])];
+      const kept = records.filter(([key, state]) => state !== null || !settled.has(key));
+      context.managed = prior.parse(Object.fromEntries(kept));
     }
     const proposed = await recipe.plan(context);
     if (!Array.isArray(proposed)) {

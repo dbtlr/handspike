@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { planChanges } from '@handspike/service/operator.js';
 import { mockProcess } from '@loomcli/testing';
 import { handspike } from 'handspike/src/application.js';
 import { expect, test } from 'vite-plus/test';
@@ -372,4 +373,83 @@ test('a reviewed removal is confirmed and releases its record', async () => {
   expect(ended).toMatchObject({ outcome: 'verified' });
   expect(ended.steps.find((s) => s.key === 'a')).toMatchObject({ after: null, ...unconfirmed });
   expect(Object.keys(w.managed())).toEqual(['b']);
+});
+
+test('one fleet plan that learns of exact review gives an absent Node no ID', async () => {
+  const w = await exact(offers, 'a');
+  Object.assign(w.config.nodes, { 'node-b': { ...w.config.nodes['node-a'] } });
+  w.save();
+  await w.connect(true, true);
+  const { entries } = await planChanges(w.state, 'sample');
+  expect(entries[0]).toMatchObject({ exact: true, planId: expect.any(String) });
+  const absent = {
+    exact: true,
+    node: 'node-b',
+    planId: null,
+    reason: expect.stringContaining('only what was reviewed'),
+  };
+  expect(entries[1]).toMatchObject(absent);
+  expect((await w.history()).at(-1)).toMatchObject(absent);
+});
+
+test('a lost unreviewed action stays uncertain when the recipe gains the callback', async () => {
+  const w = await exact(offers, 'a');
+  writeFileSync(w.source, w.withoutConfirm);
+  await w.connect(true, true);
+  await w.apply((await w.plan()).planId);
+  await w.disconnect();
+  w.offer({ a: { version: '2' } });
+  await w.apply((await w.plan()).planId);
+  w.on('hold-a');
+  await w.connect(true, true);
+  await w.reached('hold-a');
+  await w.disconnect();
+  w.off('hold-a');
+  // The upgrade never happened, and no plan proposes it any more.
+  writeFileSync(w.source, w.text);
+  w.offer({ a: { version: '1' } });
+  expect(await resume(w)).toMatchObject({
+    needsReview: true,
+    outcome: 'uncertain',
+    steps: [{ action: 'upgrade', outcome: 'uncertain' }],
+  });
+  expect(w.confirmations()).toEqual([]);
+});
+
+test('a planner that follows the order of the managed records resumes', async () => {
+  const w = await exact(offers, 'a', 'b');
+  writeFileSync(
+    w.source,
+    w.text.replace(
+      '[...new Set([...want,...Object.keys(managed)])].sort()',
+      '[...new Set([...Object.keys(managed),...want])]',
+    ),
+  );
+  await w.connect(true, true);
+  await w.apply((await w.plan()).planId);
+  w.offer({ a: { version: '2' }, b: { version: '2' } });
+  const { planId } = await w.plan();
+  w.on('after-a');
+  const request = w.apply(planId);
+  await w.reached('after-a');
+  await w.disconnect();
+  await request;
+  w.off('after-a');
+  expect(await resume(w)).toMatchObject({ outcome: 'verified' });
+  expect(w.actions().slice(2)).toEqual(['upgrade a', 'upgrade b']);
+});
+
+test('code edited after a lost result runs nothing, although the same steps are left', async () => {
+  const w = await exact(offers, 'a', 'b');
+  await w.connect(true, true);
+  const { planId } = await w.plan();
+  w.on('hold-a');
+  const request = w.apply(planId);
+  await w.reached('hold-a');
+  await w.disconnect();
+  await request;
+  w.off('hold-a');
+  writeFileSync(w.source, `${w.text}\nexport const edited=1`);
+  expect(await resume(w)).toMatchObject({ needsReview: true, outcome: 'uncertain' });
+  expect(w.actions()).toEqual([]);
 });
