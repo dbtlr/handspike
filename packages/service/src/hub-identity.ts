@@ -200,9 +200,9 @@ function subjectAltName(names: readonly string[]): string {
     .join(',');
 }
 
-// The time `ms` as `openssl ca` takes it, YYMMDDHHMMSSZ, which stands for a year before 2050.
+// The time `ms` as `openssl ca` takes it, YYYYMMDDHHMMSSZ. A year of two digits ends at 2049.
 function certificateTime(ms: number): string {
-  return `${new Date(ms).toISOString().slice(2, 19).replaceAll(/[-:T]/gu, '')}Z`;
+  return `${new Date(ms).toISOString().slice(0, 19).replaceAll(/[-:T]/gu, '')}Z`;
 }
 
 /**

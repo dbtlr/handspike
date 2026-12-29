@@ -107,6 +107,22 @@ test('a serving certificate is valid from an hour before it is issued', async ()
   expect(serving.expiresAt.toISOString()).toBe('2027-05-30T00:30:15.000Z');
 });
 
+test.each([
+  ['ends', '2049-12-01T00:00:00Z', '2049-11-30T23:00:00.000Z', '2050-03-01T00:00:00.000Z'],
+  ['starts', '2050-03-01T00:00:00Z', '2050-02-28T23:00:00.000Z', '2050-05-30T00:00:00.000Z'],
+])('a serving certificate that %s after 2049 keeps its century', async (_, now, from, to) => {
+  const serving = await issueServingCertificate({
+    anchor: await makeTrustAnchor(openssl),
+    names: ['127.0.0.1'],
+    now: new Date(now),
+    run: openssl,
+    workFolder,
+  });
+  const certificate = new X509Certificate(serving.cert);
+  expect(new Date(certificate.validFrom).toISOString()).toBe(from);
+  expect(new Date(certificate.validTo).toISOString()).toBe(to);
+});
+
 test('a serving certificate is issued in a folder with a long and unusual name', async () => {
   // OpenSSL keeps the names of the files of `openssl ca` in a buffer of 256 bytes.
   const folder = join(workFolder, `a $b #c 'd' "e" \\f é;[g]=%h\n${'i'.repeat(200)}`);

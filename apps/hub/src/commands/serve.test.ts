@@ -1,5 +1,5 @@
 import { symlinkSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 
 import { readStatus } from '@handspike/service/operator.js';
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
@@ -48,6 +48,14 @@ test('serve makes the identity of a new Hub with nothing but openssl on its PATH
   const child = serve(state, { PATH: path });
   expect(await startOutput(child.stderr)).toContain('Hub listening at https://127.0.0.1:');
   expect(await readStatus(state)).toEqual([]);
+});
+
+test('serve finds openssl through a relative folder on its PATH', async () => {
+  const state = makeScratchDirectory('serve-relative');
+  const path = makeScratchDirectory('serve-relative-path');
+  symlinkSync(Bun.which('openssl')!, join(path, 'openssl'));
+  const child = serve(state, { PATH: relative(state, path) });
+  expect(await startOutput(child.stderr)).toContain('Hub listening at https://127.0.0.1:');
 });
 
 test('serve says that openssl did not start when it is not installed', async () => {
