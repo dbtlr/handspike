@@ -8,7 +8,7 @@ handspike apply --state ./hub --recipe homebrew --plan <id>
 handspike history --state ./hub --recipe homebrew
 ```
 
-Use the same commands and structured results over operator MCP. A plan ID identifies one installation and one ordered list of steps. Supplying it to apply authorizes exactly those steps while the Node stays connected. If the Node is away, applying its ID asks for the Node to match the workspace [when it returns](#nodes-that-are-away). The caller cannot submit a replacement list, account or program. A fresh plan replaces the previous pending plan for that installation. A task run does not. A consumed or superseded ID cannot run again. After convergence, another preview has no actions to apply, issues no ID and creates no apply attempt.
+Use the same commands and structured results over operator MCP. A plan ID identifies one installation and one ordered list of steps. Supplying it to apply authorizes exactly those steps while the Node stays connected. If the Node is away, applying its ID asks for the Node to match the workspace [when it returns](#nodes-that-are-away), unless the recipe requires [exact review](#exact-review). The caller cannot submit a replacement list, account or program. A fresh plan replaces the previous pending plan for that installation. A task run does not. A consumed or superseded ID cannot run again. After convergence, another preview has no actions to apply, issues no ID and creates no apply attempt.
 
 ## Permission and scope
 
@@ -22,15 +22,31 @@ To withdraw, keep the recipe entry and module. For example, with `"on": {"tagsAn
 
 ## Nodes that are away
 
+This section describes the default. A recipe that requires [exact review](#exact-review) differs.
+
 The Hub cannot run a recipe, so it cannot list the steps of a disconnected Node. `plan` gives such a Node an entry with a plan ID, no steps and a reason that says so. The checks that the Hub can make still apply. A changed account or platform or a missing Node definition gives no ID.
 
 Applying that ID, or a reviewed ID whose Node has since disconnected, saves an attempt that is [owed](owed.md). When the Node returns, the Hub plans there with the current workspace and carries out that plan, including removals that were not in an earlier preview. With `--hand-back` it only releases items. An ID without steps stands for the workspace, so later edits do not invalidate it. If the Node is back before the apply, it does the same at once. A reviewed ID that waits for a busy Hub keeps its exact steps and its `stale` check for as long as the Node stays connected. While the workspace is invalid or the recipe does not build, that ID stays owed and the check follows the repair. A change that the Hub can read, such as an edited input or a removed Node, ends it as `stale`. A Hub restart ends every connection, so after one the Node counts as having been away. The attempt records the steps of the plan it carried out.
 
 The Hub plans and applies in two exchanges, and saves the steps between them. If the workspace changed while the Node planned, the Hub sends nothing and plans again with the current one. If the Node changed between the two exchanges, the Hub plans once more. A second change on the Node ends the attempt [early](owed.md#when-work-ends-early), as `stale` if no step was sent before. A changed workspace does not count towards that.
 
+## Exact review
+
+By default, an approval of work for an absent Node follows the workspace. A native tool that resolves dependencies can turn the same request into a different change by the time the Node returns. A recipe for such a tool supplies [`confirm`](#recipe-interface), and every change of that recipe then requires exact review. There is no workspace setting for it. The `apt` recipe requires it. The `homebrew` recipe does not.
+
+With exact review a plan ID authorizes its own steps and nothing else, whether or not the Node or the Hub was away in between:
+
+- **Before anything is sent**, any difference from the approval ends the attempt as `stale`, and nothing runs. The Hub compares the target, its withdrawal status, the code, every group input of the recipe, the account, the platform and the managed records. The Node compares the approved steps with a fresh plan. An edit to a group that does not select the Node counts too.
+- **When the result of the apply is lost**, the Hub asks the Node which of the approved steps are done and what a plan proposes now. It records the steps that are done and never sends them again. It continues only if nothing else differs from the approval and what is left to do is exactly what is left of the approved steps. [Interrupted work](owed.md#interrupted-work) has the full order.
+- **Without steps to review**, there is no authority. Once any Node has answered a plan with the current code of the recipe, the Hub knows that it requires exact review, and `plan` gives an absent Node no ID. Until then it gives an ID that cannot change anything: when the Node returns, its apply ends as `unchanged` if a plan there has no action, and otherwise as `refused`, also when the planner is blocked. A handback is no exception. Nothing can be removed before the Node returns either, because a removal needs a review too.
+
+Exact review governs an attempt if the approved plan or the current code requires it, so an edit that adds or drops `confirm` while work is owed cannot widen an approval. That edit is itself a difference from the approval. An apply that was approved without exact review is not confirmed when the recipe gains it. It ends, and a step whose result was lost is `uncertain`.
+
+An attempt that ends for one of these reasons has [`needsReview`](#hub-record), except as `unchanged`. Plan again and review the new steps. An invalid workspace, a recipe that does not build and a missing Node definition are not differences. The attempt stays owed, and the comparison follows the repair.
+
 ## Recipe interface
 
-Keep the default [inventory](inventory.md) export. A module may also export `changes` using `defineChanges` from `@handspike/api/recipe.js`. The Hub bundles without evaluating the module. For plan and apply, the Node validates every configured group input and prior item state with the recipe's Zod schemas. This includes inputs outside the Node’s selection, even on withdrawn installations. Only matching groups reach the callbacks as `groups`. A malformed group blocks planning for every Node using that recipe. Editing any group input invalidates every pending plan with steps for that recipe. Inventory alone still sends only matching groups. The following types describe the two callbacks. `I` is a validated group, `S` a state schema and `Json` a JSON value. A verified result returns the JSON input to that schema. The `managed` map contains its parsed output. Each key is a unique nonempty string in this installation. Only public evidence belongs in these values.
+Keep the default [inventory](inventory.md) export. A module may also export `changes` using `defineChanges` from `@handspike/api/recipe.js`. The Hub bundles without evaluating the module. For plan and apply, the Node validates every configured group input and prior item state with the recipe's Zod schemas. This includes inputs outside the Node’s selection, even on withdrawn installations. Only matching groups reach the callbacks as `groups`. A malformed group blocks planning for every Node using that recipe. Editing any group input invalidates every pending plan with steps for that recipe. Inventory alone still sends only matching groups. The following types describe the callbacks. `confirm` is optional. `I` is a validated group, `S` a state schema and `Json` a JSON value. A verified result returns the JSON input to that schema. The `managed` map contains its parsed output. Each key is a unique nonempty string in this installation. Only public evidence belongs in these values.
 
 ```ts
 type Step = {
@@ -51,12 +67,20 @@ type Context<I, S extends z.ZodType> = {
 type Changes<I, S extends z.ZodType> = {
   plan(context: Context<I, S>): Promise<Step[] | { blocked: string, steps?: Step[] }>
   apply(step: Step, context: Context<I, S>): Promise<Result<S>>
+  confirm?(steps: Step[], context: Context<I, S>): Promise<Confirmed<S>[]>
+}
+type Confirmed<S extends z.ZodType> = {
+  key: string
+  after: Json
+  state: z.input<S> | null
 }
 ```
 
 Supply `input` and `state` schemas alongside the callbacks. The recipe chooses action names, order, selection explanations, public before, proposed and after values, and state. Action names and reasons must be nonempty. Step explanations are bounded by the message limit. Blocked, failed and uncertain diagnostics are limited to 512 characters. A null action explains an unchanged item and never calls apply. A verified result replaces just that key's state. Null state releases it. Failure and uncertainty retain the previous state. The helper converts returned state to JSON, omitting unset optional object properties, then validates that exact JSON against the state schema. The Hub saves the validated JSON input. A preview that would otherwise receive an ID but cannot fit in an apply request shows its steps and a reason without issuing an ID. The core has no package verbs or package types.
 
 A step may carry a `proposed` value, the public state that the step is meant to leave, such as a version. Set it when the outcome depends on more than the action and the item, so that the reviewer sees it and a changed outcome makes the plan stale.
+
+Supplying `confirm` requires [exact review](#exact-review) for every change of the recipe. After a lost result it receives the approved steps with an action whose result is unknown, and returns those whose intended effect the Node shows now, each with the `after` and `state` that a verified result would carry. Leave out a step when the effect is absent, partial or not observable, such as an adoption, which changes nothing on the machine. The planner then decides whether it is still to do. `confirm` only reads. It establishes a state, never who caused it. The helper calls it before the planner in the same invocation, and the planner sees the confirmed state in `managed`. A thrown error, a key that was not asked for or an invalid state fails the invocation, and nothing is recorded as done. If the code changed since the review, the current `confirm` answers, and a recipe that no longer has one confirms nothing.
 
 The planner returns a short public `blocked` reason for an incomplete listing or missing manager. When it knows what the native tool would do but must not let it happen, it adds those `steps` to the reason. The preview then shows the steps with the reason and never gets a plan ID, whatever the Agent permits. An owed apply that meets a blocked plan [ends early](owed.md#when-work-ends-early) with the reason and records none of the blocked steps. A recipe must honor `handBack` by offering only releases of items that would otherwise be removed. Leave selected items alone and defer installations and adoptions to a normal plan. A release must not change anything on the machine.
 
@@ -77,6 +101,7 @@ type Preview = {
   revision: string | null
   withdrawal: boolean
   handBack: boolean
+  exact?: true
   planId: string | null
   steps: Step[]
   reason?: string
@@ -90,17 +115,25 @@ type Attempt = {
   outcome: 'owed' | 'verified' | 'unchanged' | 'partial' | 'failed' | 'uncertain'
     | 'stale' | 'refused' | 'cancelled'
   reason?: string
+  needsReview?: true
   steps: (Step & {
     outcome: 'verified' | 'failed' | 'uncertain' | 'unattempted'
     after?: Json
+    attribution?: 'unconfirmed'
     reasonForOutcome?: string
   })[]
 }
 ```
 
-A Node without a definition uses its saved account and a null revision. `finishedAt` is null while the attempt is owed. Each attempt repeats the actions, before values and proposed values of the plan it carried out. Only verified steps have after values. Mark null actions and steps skipped after a stop as unattempted. A known failure following verified steps gives a partial attempt. An uncertain step makes the attempt uncertain. A lost reply leaves it [owed](owed.md#interrupted-work). A stale plan or permission refusal runs no steps. An attempt that sent no action because its new plan had none is unchanged. A step whose item the new plan omits after a lost result stays in the attempt as uncertain. The plan ID links the attempt to its preview.
+A Node without a definition uses its saved account and a null revision. `finishedAt` is null while the attempt is owed. Three optional fields tell a reader what a plan or an attempt establishes, without reading its reasons. They apply to every recipe, except `exact`:
 
-A preview returns an entry per Node with its name, account, revision, withdrawal and handback flags, UTC time, steps and a plan ID when actionable, or a reason it could not be planned. History returns dated previews and apply attempts with the same step identities, reported outcomes and verified after values. Use history to distinguish adoption, actual changes, handback and local drift. Record the owed attempt and consume the plan before dispatch. A step already sent keeps running if the connection drops. Never claim an action occurred on the strength of a later observation alone. Commit validated results and the corresponding management state together. Preserve any earlier verified steps reported in a partial batch. After a lost result only a new plan on the Node decides what is left, never the old list of steps.
+- `exact` on a plan: the Hub knows that the current code of the recipe requires [exact review](#exact-review), from this Node’s answer or an earlier one of any Node.
+- `attribution: 'unconfirmed'` on a `verified` step: its result was lost, and the state was established by looking at the Node afterwards. The step says what is there, not that this attempt caused it.
+- `needsReview` on an attempt that ended: the approval does not cover what is left, because the workspace, the recipe or the Node changed since the review, or because the recipe requires exact review and nothing was reviewed. It is set with every `stale` outcome. An attempt that already acted has the outcome of its actions, such as `verified` or `uncertain`, with `needsReview` beside it. A reviewed attempt that ended only for another reason, such as a missing permission, a blocked planner or a failed action, does not have it.
+
+Each attempt repeats the actions, before values and proposed values of the plan it carried out. With exact review these are always the approved steps. Only verified steps have after values. Mark null actions and steps skipped after a stop as unattempted. A known failure following verified steps gives a partial attempt. An uncertain step makes the attempt uncertain. A lost reply leaves it [owed](owed.md#interrupted-work). A stale plan or permission refusal runs no steps. An attempt that sent no action because its new plan had none is unchanged. A step whose item the new plan omits after a lost result stays in the attempt as uncertain. The plan ID links the attempt to its preview.
+
+A preview returns an entry per Node with its name, account, revision, withdrawal and handback flags, UTC time, steps and a plan ID when actionable, or a reason it could not be planned. History returns dated previews and apply attempts with the same step identities, reported outcomes and verified after values. Use history to distinguish adoption, actual changes, handback and local drift. Record the owed attempt and consume the plan before dispatch. A step already sent keeps running if the connection drops. Never claim an action occurred on the strength of a later observation alone. Commit validated results and the corresponding management state together. Preserve any earlier verified steps reported in a partial batch. After a lost result only a new plan on the Node decides what is left, never the old list of steps alone. With [exact review](#exact-review) both must agree.
 
 ## Homebrew policy in the example
 
@@ -112,7 +145,7 @@ The last lost selection proposes uninstall even for an adopted item. If already 
 
 ## Debian and Ubuntu policy in the example
 
-The `apt` recipe previews changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It cannot carry one out yet. Every preview with an action is blocked, so a connected Node never gets a plan ID for one. An apply for a Node that was away ends as `refused` when the Node returns, or as `unchanged` when there is nothing to do.
+The `apt` recipe previews changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It cannot carry one out yet. Every preview with an action is blocked, so a connected Node never gets a plan ID for one. The recipe requires [exact review](#exact-review), so a Node that is away gets no ID either once the Hub knows that. An apply of an ID from before ends when the Node returns, as `refused` with `needsReview`, or as `unchanged` when there is nothing to do.
 
 A preview reads the local dpkg database and package lists as the opted-in account and asks apt to simulate one transaction for the whole declared list. It never refreshes the lists, takes no lock and writes nothing. The [age of the indexes](inventory.md#check-the-indexes) bounds what it can know.
 
@@ -142,6 +175,10 @@ An upgrade that its publisher releases in phases waits until apt offers it to th
 Naming a package to `apt-get install` overrides both, so the recipe leaves held packages and phased upgrades out of its request.
 
 `apt-get upgrade` also keeps back an upgrade that needs a new package, such as a kernel. A preview shows that upgrade together with the new packages, because a reviewed plan may install them.
+
+### What counts as done
+
+After a lost result, a step that installs or upgrades is done when dpkg lists the package as `installed` with exactly the proposed architecture and version. A removal is done when dpkg no longer lists the package or lists only its configuration files. An unpacked or half-configured package is not done, and unfinished work blocks the plan. `adopt`, `release` and `hand-back` change nothing on the machine, so they are never confirmed and are proposed again.
 
 ### Why a plan is stopped
 

@@ -13,6 +13,8 @@ import type { Lifetime } from './run-store.js';
 const owner = z.strictObject({ authority, items: managed });
 const journal = z.strictObject({
   entries: z.array(z.discriminatedUnion('kind', [preview, attempt])),
+  /** The code that last answered a plan with a demand for exact review. */
+  exact: z.string().optional(),
   owners: z.record(nodeName, owner),
   /** By plan ID, for each attempt that is still owed. */
   work: z.record(z.uuid(), work),

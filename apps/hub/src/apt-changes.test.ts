@@ -81,11 +81,23 @@ function setup(world: Partial<World>) {
     release: async () => undefined,
   };
   const change = aptChanges(reader);
-  const plan = (packagesByGroup: Record<string, string[]>, managed = {}, handBack = false) =>
-    change(
+  const plan = async (
+    packagesByGroup: Record<string, string[]>,
+    managed = {},
+    handBack = false,
+  ) => {
+    const reply = await change(
       Object.fromEntries(Object.entries(packagesByGroup).map(([k, v]) => [k, { packages: v }])),
       { handBack, managed },
     );
+    // Every plan of this recipe asks for exact review.
+    expect(reply).toHaveProperty('exact', true);
+    if (!('exact' in reply)) {
+      return reply;
+    }
+    const { exact: _, ...rest } = reply;
+    return rest;
+  };
   return { broken, calls, change, files, plan };
 }
 const record = { adopted: false, sources: ['old'], version: '1.0' };
@@ -581,4 +593,54 @@ test('installed packages with broken dependencies block even a converged list, a
     reason:
       'Apt cannot satisfy the dependencies of new:arm64. Simulate the change on the Node to see why.',
   });
+});
+
+const lost = (name: string, action: string, version?: string | null, architecture = 'arm64') => ({
+  action,
+  before: null,
+  key: `${name}:arm64`,
+  ...(version === undefined ? {} : { proposed: version && { architecture, version } }),
+  reason: 'approved',
+});
+test('after a lost result only a package that is exactly as proposed counts as done', async () => {
+  const { change } = setup({
+    candidates: { 'app:arm64': { version: '2.0' }, 'tool:arm64': { version: '2.0' } },
+    packages: [
+      ['app', 'arm64', ok, '2.0'],
+      ['data', 'all', ok, '2.0'],
+      ['half', 'arm64', 'install ok half-configured', '2.0'],
+      ['lib', 'arm64', ok, '2.0'],
+      ['older', 'arm64', ok, '1.0'],
+      ['purged', 'arm64', 'deinstall ok config-files', '1.0'],
+      ['stays', 'arm64', ok, '1.0'],
+    ],
+  });
+  const base = { packages: ['app', 'data', 'half', 'older', 'taken'] };
+  const reply = await change(
+    { base },
+    {
+      handBack: false,
+      lost: [
+        lost('app', 'upgrade', '2.0'),
+        lost('data', 'install', '2.0', 'all'),
+        lost('half', 'install', '2.0'),
+        lost('lib', 'install', '2.0'),
+        lost('older', 'upgrade', '2.0'),
+        lost('purged', 'uninstall', null),
+        lost('gone', 'uninstall', null),
+        lost('stays', 'uninstall', null),
+        lost('taken', 'adopt'),
+      ],
+      managed: { 'app:arm64': record, 'gone:arm64': record, 'purged:arm64': record },
+    },
+  );
+  expect(reply).toMatchObject({ exact: true, kind: 'blocked' });
+  const confirmed = 'confirmed' in reply ? reply.confirmed : undefined;
+  expect(confirmed?.map(({ key, state }) => [key, state])).toEqual([
+    ['app:arm64', { adopted: false, sources: ['base'], version: '2.0' }],
+    ['data:arm64', { adopted: true, sources: ['base'], version: '2.0' }],
+    ['lib:arm64', null],
+    ['purged:arm64', null],
+    ['gone:arm64', null],
+  ]);
 });

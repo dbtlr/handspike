@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
-import type { Attempt, Preview, Step, StepResult } from '@handspike/api/changes.js';
+import type { Attempt, Confirmed, Preview, Step, StepResult } from '@handspike/api/changes.js';
 import { changeTimeout } from '@handspike/api/changes.js';
 import { inventoryLimit } from '@handspike/api/inventory.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
@@ -33,8 +34,8 @@ type Row = { entry: Attempt; work: Work };
 export const owners = ({ journals }: HubContext, recipe: string) =>
   new Set(Object.keys(journals.read(recipe).owners));
 
-function baseline({ journals }: HubContext, recipe: string, target: Target) {
-  const items = ownerOf(journals.read(recipe), target.node)?.items ?? {};
+function baseline(journal: Journal, target: Target) {
+  const items = ownerOf(journal, target.node)?.items ?? {};
   const revision = createHash('sha256')
     .update(JSON.stringify([target.revision, items, target.otherGroups, target.withdrawal]))
     .digest('hex');
@@ -43,10 +44,10 @@ function baseline({ journals }: HubContext, recipe: string, target: Target) {
 
 /** Build the frames that plan and apply the changes of one Node from the same state. */
 function commandFor(context: HubContext, recipe: string, code: string, target: Target) {
-  const { items, revision } = baseline(context, recipe, target);
-  return (handBack: boolean, reviewed?: Step[]): InventoryCommand => ({
+  const { items, revision } = baseline(context.journals.read(recipe), target);
+  return (handBack: boolean, reviewed?: Step[], lost?: Step[]): InventoryCommand => ({
     authority: target.authority,
-    change: { handBack, managed: items, otherGroups: target.otherGroups, reviewed },
+    change: { handBack, lost, managed: items, otherGroups: target.otherGroups, reviewed },
     code,
     groups: target.groups,
     id: crypto.randomUUID(),
@@ -56,12 +57,16 @@ function commandFor(context: HubContext, recipe: string, code: string, target: T
 // The two frames can fit individually while the combined apply cannot.
 const tooLarge = (command: InventoryCommand) =>
   Buffer.byteLength(JSON.stringify(command)) > inventoryLimit;
+/** Whether the Node answered that this recipe changes only what was reviewed. */
+const requiresExact = (answer: Answer) =>
+  typeof answer === 'object' && 'exact' in answer && answer.exact === true;
+const absentExact = `The Node is not connected. ${reasons.unreviewed}`;
 const oversized = 'This apply exceeds the message limit. Reduce the plan size.';
 
 async function preview(
   context: HubContext,
   recipe: string,
-  code: string,
+  { bundle, code }: { bundle: string; code: string },
   target: Target,
   handBack: boolean,
 ): Promise<Preview> {
@@ -72,6 +77,7 @@ async function preview(
   const entry: Preview = {
     account: local.account,
     at: iso(context),
+    ...(context.journals.read(recipe).exact === bundle ? { exact: true } : {}),
     handBack,
     kind: 'plan',
     node,
@@ -85,9 +91,15 @@ async function preview(
   }
   const reply = await links.read(node, task);
   if (reply === 'interrupted') {
+    if (entry.exact) {
+      return { ...entry, reason: absentExact };
+    }
     const what = handBack ? 'releases what is no longer selected' : 'matches it to the workspace';
     const reason = `The Node is not connected. Applying this ID ${what} when it returns.`;
     return { ...entry, planId: crypto.randomUUID(), reason };
+  }
+  if (requiresExact(reply)) {
+    entry.exact = true;
   }
   if (typeof reply === 'string' || !('kind' in reply) || reply.kind !== 'planned') {
     const reason =
@@ -121,11 +133,17 @@ export async function plan(
   if (handBack && !node) {
     throw new Error('Handback requires one Node');
   }
-  const { code, targets } = await resolveFleet(context.workspace, recipe, owners(context, recipe));
-  const selected = targets.filter((t) => !node || node === t.node);
+  const fleet = await resolveFleet(context.workspace, recipe, owners(context, recipe));
+  const selected = fleet.targets.filter((t) => !node || node === t.node);
   const entries = await Promise.all(
-    selected.map((t) => preview(context, recipe, code, t, handBack)),
+    selected.map((t) => preview(context, recipe, fleet, t, handBack)),
   );
+  if (entries.some((entry) => entry.exact)) {
+    // An absent Node was handled before another one answered that the recipe requires this.
+    for (const entry of entries.filter((e) => e.planId && !e.steps.length)) {
+      Object.assign(entry, { exact: true, planId: null, reason: absentExact });
+    }
+  }
   const names = new Set(selected.map((t) => t.node));
   for (const [id, saved] of Object.entries(context.journals.read(recipe).owners)) {
     if (!names.has(id) && (!node || node === id)) {
@@ -146,7 +164,12 @@ export async function plan(
   if (node && !entries.length) {
     throw new Error('Unknown target');
   }
-  context.journals.update(recipe, (draft) => draft.entries.push(...entries));
+  context.journals.update(recipe, (draft) => {
+    draft.entries.push(...entries);
+    if (entries.some((entry) => entry.exact)) {
+      draft.exact = fleet.bundle;
+    }
+  });
   return { entries, recipe };
 }
 
@@ -176,7 +199,8 @@ function change(
     const row = findRow(draft, key)!;
     edit(row, draft);
     const { entry, work } = row;
-    const kept = ['owed', 'verified', 'unchanged', 'cancelled'].includes(entry.outcome);
+    const kept =
+      !entry.needsReview && ['owed', 'verified', 'unchanged', 'cancelled'].includes(entry.outcome);
     if (findPlan(draft, key)?.handBack && !kept && !work.withdrawn) {
       // A later apply would now remove what the operator asked to keep.
       withdrawApplies(draft, entry, iso(context), {
@@ -248,11 +272,33 @@ export function acceptApply(context: HubContext, order: number, { key, recipe }:
   });
 }
 
+/** Replace the records of these items. A null state releases one. */
+function saveItems(
+  draft: Journal,
+  node: string,
+  authority: Target['authority'],
+  results: Pick<Confirmed, 'key' | 'state'>[],
+) {
+  const items = new Map(Object.entries(ownerOf(draft, node)?.items ?? {}));
+  for (const { key, state } of results) {
+    if (state === null) {
+      items.delete(key);
+    } else {
+      items.set(key, state);
+    }
+  }
+  if (items.size) {
+    draft.owners[node] = { authority, items: Object.fromEntries(items) };
+  } else {
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+    delete draft.owners[node];
+  }
+}
+
 // Only a verified prefix can advance state. Never accept a result for an unreviewed key.
 function commitResults({ entry, work }: Row, draft: Journal, results: StepResult[], at: string) {
   const { authority, keys } = work.sent!;
   const steps = keys.map((key) => entry.steps.find((s) => s.key === key)!);
-  const items = new Map(Object.entries(ownerOf(draft, entry.node)?.items ?? {}));
   let stopped = false;
   for (const [index, result] of results.entries()) {
     const step = steps[index];
@@ -263,11 +309,6 @@ function commitResults({ entry, work }: Row, draft: Journal, results: StepResult
     delete step.reasonForOutcome;
     if (result.outcome === 'verified') {
       step.after = result.after;
-      if (result.state === null) {
-        items.delete(result.key);
-      } else {
-        items.set(result.key, result.state);
-      }
     } else {
       step.reasonForOutcome = result.reason;
       stopped = true;
@@ -281,12 +322,8 @@ function commitResults({ entry, work }: Row, draft: Journal, results: StepResult
     step.outcome = 'unattempted';
     delete step.reasonForOutcome;
   }
-  if (items.size) {
-    draft.owners[entry.node] = { authority, items: Object.fromEntries(items) };
-  } else {
-    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-    delete draft.owners[entry.node];
-  }
+  const verified = results.filter((result) => result.outcome === 'verified');
+  saveItems(draft, entry.node, authority, verified);
   finish({ entry, work }, at);
 }
 function finish(row: Row, at: string) {
@@ -366,22 +403,30 @@ export async function collectApply(
   return undefined;
 }
 
-/**
- * Take one owed apply as far as it goes now. While the Node stays on the connection it had when
- * the operator applied a reviewed plan, only those exact steps may run.
- */
-export async function advanceApply(
-  context: WorkContext,
-  place: Place,
-  reviewedOn: object | undefined,
-): Promise<Progress> {
+/** End an attempt. Work that the approval does not cover needs a new review. */
+function conclude(
+  row: Row,
+  at: string,
+  outcome: Attempt['outcome'],
+  { needsReview, reason }: { needsReview: boolean; reason?: string | undefined },
+) {
+  close(row, at, sumUp(row.entry.steps, outcome), reason);
+  if (needsReview) {
+    row.entry.needsReview = true;
+  }
+}
+
+/** What both ways of continuing an owed apply share. */
+function owedApply(context: WorkContext, place: Place) {
   const { journals } = context;
   const { key, recipe } = place;
   const find = () => findRow(journals.read(recipe), key);
-  const end = (outcome: Attempt['outcome'], reason?: string): Progress => {
-    change(context, place, (row) =>
-      close(row, iso(context), sumUp(row.entry.steps, outcome), reason),
-    );
+  const end = (
+    outcome: Attempt['outcome'],
+    reason?: string,
+    needsReview = outcome === 'stale',
+  ): Progress => {
+    change(context, place, (row) => conclude(row, iso(context), outcome, { needsReview, reason }));
     return 'ended';
   };
   const blocked = (reason: string): Progress => {
@@ -392,8 +437,8 @@ export async function advanceApply(
     }
     return 'blocked';
   };
-  /** Resolve the workspace as it stands now, and check that the Node may still be changed. */
-  async function prepare() {
+  /** Resolve the workspace as it stands now, for a Node that is connected. */
+  async function resolve() {
     const known = owners(context, recipe);
     const fleet = await resolveFleet(context.workspace, recipe, known).catch(() => null);
     const row = find();
@@ -401,16 +446,74 @@ export async function advanceApply(
       return 'ended';
     }
     const { node } = row.entry;
-    const links = context.links();
-    const connection = links.connection(node);
+    const connection = context.links().connection(node);
     if (!connection) {
       return 'away';
     }
-    const { handBack, revision, steps, withdrawal } = findPlan(journals.read(recipe), key)!;
     if (!fleet) {
       return blocked(reasons.broken);
     }
     const target = fleet.targets.find((t) => t.node === node);
+    return { connection, fleet, node, target, work: row.work };
+  }
+  /** Save that these steps are sent, then send them. Returns undefined when the Node may differ. */
+  async function send(command: InventoryCommand, keys: string[], edit: (row: Row) => void) {
+    const { authority, id, revision } = command;
+    change(context, place, (row) => {
+      edit(row);
+      row.entry.reason = reasons.active;
+      if (!keys.length) {
+        close(row, iso(context), outcomeOf(row.entry.steps));
+      } else if (tooLarge(command)) {
+        conclude(row, iso(context), 'failed', { needsReview: false, reason: oversized });
+      } else {
+        markSent(row, { authority, id, keys, revision });
+      }
+    });
+    const row = find();
+    if (!row) {
+      return 'ended';
+    }
+    const answer = await context.links().read(row.entry.node, command);
+    if (answer === 'interrupted') {
+      return 'away';
+    }
+    const result = settle(context, place, answer);
+    if (result === 'settled' || !find()) {
+      return 'ended';
+    }
+    return result === 'invalid' ? blocked(reasons.broken) : undefined;
+  }
+  return { blocked, end, find, resolve, send };
+}
+const actionsOf = (steps: Step[]) => steps.filter((s) => s.action !== null).map((s) => s.key);
+const cannotApply = 'Check the Agent account and --allow-apply.';
+const cannotPlan = 'Cannot plan. Check the Agent account, recipe and inputs.';
+const nodeChanged = 'Observed state changed. Plan again.';
+
+/**
+ * Take one owed apply as far as it goes now. While the Node stays on the connection it had when
+ * the operator applied a reviewed plan, only those exact steps may run.
+ */
+export async function advanceApply(
+  context: WorkContext,
+  place: Place,
+  reviewedOn: object | undefined,
+): Promise<Progress> {
+  const { recipe } = place;
+  const approved = findPlan(context.journals.read(recipe), place.key)!;
+  if (approved.exact) {
+    return advanceExact(context, place, approved);
+  }
+  const { blocked, end, find, resolve, send } = owedApply(context, place);
+  /** Check that the Node may still be changed. */
+  async function prepare() {
+    const now = await resolve();
+    if (typeof now === 'string') {
+      return now;
+    }
+    const { connection, fleet, node, target } = now;
+    const { handBack, revision, steps, withdrawal } = approved;
     const exact = reviewedOn === connection;
     if (exact && (!target || target.withdrawal !== withdrawal)) {
       return end('stale', 'Workspace or target changed. Plan again.');
@@ -429,11 +532,12 @@ export async function advanceApply(
     if (changed) {
       return end('refused', 'Restore the verified account and platform first.');
     }
-    if (!links.canApply(node, target.authority)) {
-      return end('refused', 'Check the Agent account and --allow-apply.');
+    if (!context.links().canApply(node, target.authority)) {
+      return end('refused', cannotApply);
     }
     return {
       build: (reviewed?: Step[]) => command(handBack, reviewed),
+      bundle: fleet.bundle,
       node,
       revision: command(handBack).revision,
       steps: exact ? steps : null,
@@ -446,7 +550,7 @@ export async function advanceApply(
     if (typeof ready === 'string') {
       return ready;
     }
-    const { build, node, revision } = ready;
+    const { build, bundle, node, revision } = ready;
     let { steps } = ready;
     if (!steps) {
       // eslint-disable-next-line no-await-in-loop
@@ -457,16 +561,29 @@ export async function advanceApply(
       if (answer === 'interrupted') {
         return 'away';
       }
-      if (typeof answer === 'string' || !('kind' in answer) || answer.kind !== 'planned') {
+      const planned =
+        typeof answer === 'object' && 'kind' in answer && answer.kind === 'planned'
+          ? answer.steps
+          : undefined;
+      if (requiresExact(answer)) {
+        context.journals.update(recipe, (draft) => {
+          draft.exact = bundle;
+        });
+        if (approved.steps.length || Object.keys(find()!.work.lost).length) {
+          return end('stale', 'The recipe now changes only what was reviewed with it. Plan again.');
+        }
+        if (!planned || actionsOf(planned).length) {
+          return end('refused', reasons.unreviewed, true);
+        }
+      }
+      if (!planned) {
         const kind = typeof answer === 'object' && 'kind' in answer ? answer : undefined;
         if (kind?.kind === 'invalid') {
           return blocked(kind.reason);
         }
-        return kind?.kind === 'blocked'
-          ? end('refused', kind.reason)
-          : end('failed', 'Cannot plan. Check the Agent account, recipe and inputs.');
+        return kind?.kind === 'blocked' ? end('refused', kind.reason) : end('failed', cannotPlan);
       }
-      ({ steps } = answer);
+      steps = planned;
       // Planning can take a minute. Nothing may act for a workspace that changed meanwhile.
       // eslint-disable-next-line no-await-in-loop
       const now = await prepare();
@@ -475,41 +592,146 @@ export async function advanceApply(
         continue;
       }
     }
-    const send = build(steps);
     const planned = steps;
-    const keys = planned.filter((s) => s.action !== null).map((s) => s.key);
-    change(context, place, (draft) => {
-      const { authority, id } = send;
-      replan(draft, planned, { whole: true });
-      draft.entry.reason = reasons.active;
-      if (!keys.length) {
-        close(draft, iso(context), outcomeOf(draft.entry.steps));
-      } else if (tooLarge(send)) {
-        close(draft, iso(context), sumUp(draft.entry.steps, 'failed'), oversized);
-      } else {
-        markSent(draft, { authority, id, keys, revision });
+    // eslint-disable-next-line no-await-in-loop
+    const progress = await send(build(planned), actionsOf(planned), (row) => {
+      const { settled } = replan(row, planned, { whole: true });
+      const looked = new Set(settled.map((item) => item.key));
+      for (const step of row.entry.steps.filter((s) => looked.has(s.key))) {
+        step.attribution = 'unconfirmed';
       }
     });
-    if (!find()) {
-      return 'ended';
-    }
-    // eslint-disable-next-line no-await-in-loop
-    const answer = await context.links().read(node, send);
-    if (answer === 'interrupted') {
-      return 'away';
-    }
-    const result = settle(context, place, answer);
-    if (result === 'settled' || !find()) {
-      return 'ended';
-    }
-    if (result === 'invalid') {
-      return blocked(reasons.broken);
+    if (progress) {
+      return progress;
     }
     if (ready.steps || stale) {
-      return end('stale', 'Observed state changed. Plan again.');
+      return end('stale', nodeChanged);
     }
     stale = true;
     // eslint-disable-next-line no-await-in-loop
     ready = await prepare();
   }
+}
+
+/** Record the lost steps that the recipe confirmed, and their managed state when it may be saved. */
+function commitConfirmed(row: Row, draft: Journal, confirmed: Confirmed[], target: Target | null) {
+  const { entry, work } = row;
+  const found = confirmed.filter(({ key }) => Object.hasOwn(work.lost, key));
+  for (const { after, key } of found) {
+    const step = entry.steps.find((s) => s.key === key)!;
+    delete work.lost[key];
+    Object.assign(step, { after, attribution: 'unconfirmed', outcome: 'verified' });
+    step.reasonForOutcome = reasons.checked;
+  }
+  if (target) {
+    saveItems(draft, entry.node, target.authority, found);
+    work.approval!.revision = baseline(draft, target).revision;
+  }
+}
+
+/**
+ * Take one owed apply of a recipe with exact review as far as it goes now. The approved steps are
+ * its whole authority, so it never replaces them with a new plan.
+ */
+async function advanceExact(
+  context: WorkContext,
+  place: Place,
+  approved: Preview,
+): Promise<Progress> {
+  const { recipe } = place;
+  const { blocked, end, find, resolve, send } = owedApply(context, place);
+  /** Compare everything that the Hub can read with the approval. */
+  async function compare() {
+    const now = await resolve();
+    if (typeof now === 'string') {
+      return now;
+    }
+    const { fleet, node, target, work } = now;
+    if (!fleet.nodes.has(node)) {
+      return blocked(reasons.undefined);
+    }
+    const { approval } = work;
+    // Another account or machine cannot answer for the one that was asked.
+    const asked = !approval || isDeepStrictEqual(target?.authority, approval.authority);
+    const usable = asked ? target : undefined;
+    const build = (reviewed?: Step[], lost?: Step[]) =>
+      commandFor(context, recipe, fleet.code, usable!)(approved.handBack, reviewed, lost);
+    const same =
+      usable !== undefined && build().revision === (approval?.revision ?? approved.revision);
+    return { build, node, same, target: usable, work };
+  }
+
+  const ready = await compare();
+  if (typeof ready === 'string') {
+    return ready;
+  }
+  const { build, node, same, target, work } = ready;
+  const permitted = () => context.links().canApply(node, target!.authority);
+  const open = approved.steps.filter(({ key }) => Object.hasOwn(work.lost, key));
+  let { steps } = approved;
+  if (open.length) {
+    if (!target) {
+      return end('stale', reasons.review);
+    }
+    const answer = await context.links().read(node, build(undefined, open));
+    if (!find()) {
+      return 'ended';
+    }
+    if (answer === 'interrupted') {
+      return 'away';
+    }
+    const reply = typeof answer === 'object' && 'kind' in answer ? answer : undefined;
+    if (reply?.kind === 'invalid') {
+      return blocked(reply.reason);
+    }
+    const now = await compare();
+    if (typeof now === 'string') {
+      return now;
+    }
+    const planned = reply?.kind === 'planned' ? reply.steps : undefined;
+    const confirmed = (reply && 'confirmed' in reply && reply.confirmed) || [];
+    const matches = same && now.same;
+    change(context, place, (row, draft) => {
+      commitConfirmed(row, draft, confirmed, matches ? target : null);
+      const done = !Object.keys(row.work.lost).length;
+      if (!matches || done) {
+        const reason = matches ? undefined : reasons.review;
+        conclude(row, iso(context), 'verified', { needsReview: !matches, reason });
+      }
+    });
+    const row = find();
+    if (!row) {
+      return 'ended';
+    }
+    if (!planned) {
+      return end('failed', reply?.kind === 'blocked' ? reply.reason : cannotPlan);
+    }
+    if (!permitted()) {
+      return end('refused', cannotApply);
+    }
+    const left = new Set(Object.keys(row.work.lost));
+    const settled = new Set(actionsOf(approved.steps).filter((key) => !left.has(key)));
+    steps = planned;
+    // The Node plans a finished item too, as one that needs nothing.
+    const rest = steps.filter((s) => s.action !== null || !settled.has(s.key));
+    if (
+      !isDeepStrictEqual(
+        rest,
+        approved.steps.filter((s) => !settled.has(s.key)),
+      )
+    ) {
+      return end('stale', reasons.review);
+    }
+  } else if (!same) {
+    return end('stale', reasons.review);
+  } else if (!permitted()) {
+    return end('refused', cannotApply);
+  }
+  // This reads the managed records again, which may have changed above.
+  const command = build(steps);
+  const { authority, revision } = command;
+  const progress = await send(command, actionsOf(steps), (row) => {
+    row.work.approval = { authority, revision };
+  });
+  return progress ?? end('stale', nodeChanged);
 }

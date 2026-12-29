@@ -182,6 +182,7 @@ export async function resolveFleet(
   const code = result.stdout.text;
   const bundle = createHash('sha256').update(code).digest('hex');
   return {
+    bundle,
     code,
     nodes: new Set(Object.keys(workspace.parse(config).nodes)),
     settings,
