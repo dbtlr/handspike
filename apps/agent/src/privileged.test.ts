@@ -207,6 +207,21 @@ test('an owed change runs as root when it is what the review showed, and only th
   expect(w.log()).toHaveLength(1);
 });
 
+test('an edit that no step shows still needs a new review before it can act as root', async () => {
+  const w = await privilegedSetup();
+  w.hideLabel();
+  await w.connectAgent();
+  await w.allow('write');
+  const { planId, steps } = await w.preview();
+  await w.disconnect();
+  expect((await w.apply(planId)).outcome).toBe('owed');
+  w.label('edited');
+  await w.connectAgent();
+  expect((await ended(w)).at(-1)).toMatchObject({ needsReview: true, outcome: 'stale' });
+  expect(w.log()).toEqual([]);
+  expect((await w.preview()).steps).toEqual(steps);
+});
+
 test.each([true, false])(
   'the rest of a privileged change never runs under the recipe account (confirms: %s)',
   async (confirms) => {

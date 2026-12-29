@@ -19,7 +19,7 @@ systemd starts the helper when the Agent connects to a socket that only the Agen
 
 It then runs the recipe's planner as root and compares every step with the steps that the Hub sent as reviewed, as [every apply does](changes.md#recipe-interface). A difference refuses the whole plan.
 
-When an apply has a marked action, in its review or in a new plan on the Node, only reviewed actions run, and only through the helper. Every action of the new plan must equal a reviewed step on every field, and at least one must carry the mark, because the helper accepts no other apply. If not, the apply ends with [`needsReview`](changes.md#hub-record) and nothing more is sent. A new plan without any action ends the apply as usual. A missing approval or permission ends it for that reason, without `needsReview`.
+When an apply has a marked action, in its review or in a new plan on the Node, only reviewed actions run, and only through the helper. Every action of the new plan must equal a reviewed step on every field, and at least one must carry the mark, because the helper accepts no other apply. The code, every group input of the recipe, the account, the platform and the managed records must be the reviewed ones too, because a step need not show every input it acts on. An edit to a group that does not select the Node counts as well. If anything differs, the apply ends with [`needsReview`](changes.md#hub-record) and nothing more is sent. A new plan without any action ends the apply as usual. A missing approval or permission ends it for that reason, without `needsReview`.
 
 This also holds for work [owed](owed.md) to a Node that was away, which otherwise follows the workspace. So a plan ID without steps never allows a marked action.
 

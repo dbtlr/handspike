@@ -132,6 +132,12 @@ export const changes=defineChanges({
     /** The planner sees that nothing is left to do for this item. */
     finish: (key: string) => writeFileSync(join(w.dir, `done-${key}`), ''),
     go: () => writeFileSync(go, ''),
+    /** The steps no longer show the label. */
+    hideLabel: () =>
+      writeFileSync(
+        w.source,
+        readFileSync(w.source, 'utf8').replace('reason:label,', "reason:'fixed',"),
+      ),
     label: (label: string) => {
       w.config.recipes.sample.groups.common.input.label = label;
       w.save();
