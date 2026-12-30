@@ -26,7 +26,7 @@ type Managed = Record<string, z.infer<typeof state>>;
 type Context = ChangeContext<z.infer<typeof input>, z.infer<typeof state>>;
 type Blocked = { blocked: string; steps?: Step[] };
 
-/** What apt does as root. The recipe cannot carry out any other action yet. */
+/** What the recipe lets apt do, as root. An uninstall is only a preview yet. */
 const carried = new Set(['install', 'upgrade']);
 
 /** The groups that select each `name:architecture`. A bare name means the native architecture. */
@@ -525,21 +525,15 @@ async function confirm(reader: Reader, steps: Step[], { groups, managed }: Conte
   });
 }
 
-/** The plan, blocked with its steps when it holds an action that nothing can carry out yet. */
+/** The plan, blocked with its steps when it holds an uninstall, which nothing can carry out yet. */
 async function planCarried(reader: Reader, context: Context) {
   const steps = await plan(reader, context);
-  const missing = Array.isArray(steps)
-    ? steps.flatMap(({ action }) => (action && !carried.has(action) ? [action] : []))
-    : [];
-  return missing.length && Array.isArray(steps)
-    ? {
-        blocked: `Preview only. This recipe can install and upgrade packages, but not yet ${[...new Set(missing)].toSorted().join(', ')}.`,
-        steps,
-      }
+  return Array.isArray(steps) && steps.some(({ action }) => action === 'uninstall')
+    ? { blocked: 'Preview only. This recipe cannot yet uninstall.', steps }
     : steps;
 }
 
-/** Preview changes, and install and upgrade packages exactly as they were reviewed. */
+/** Preview changes, and carry them out exactly as they were reviewed. */
 export function aptChanges(
   reader: Reader,
   runApt: RunApt,
@@ -560,11 +554,11 @@ export function aptChanges(
         replan: async () => plan(reader, context),
         selected: ({ key }) => wanted.has(key),
         startWithin: startBefore - performance.now(),
-        stateOf: ({ action, key, proposed }) => {
+        stateOf: ({ action, key }, { version }) => {
           const sources = wanted.get(key);
-          // An upgraded package without a record was there before, so it is adopted.
-          const adopted = managed[key]?.adopted ?? action === 'upgrade';
-          return sources ? { adopted, sources, version: target.parse(proposed).version } : null;
+          // Without a record, a package that was there before is adopted.
+          const adopted = managed[key]?.adopted ?? action !== 'install';
+          return sources ? { adopted, sources, version: version! } : null;
         },
         steps,
       });

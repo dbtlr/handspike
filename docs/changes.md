@@ -167,9 +167,9 @@ The last lost selection proposes uninstall even for an adopted item. If already 
 
 ## Debian and Ubuntu policy in the example
 
-The `apt` recipe previews and applies changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It can install and upgrade packages. It cannot adopt, uninstall, release or hand back one yet, so a preview with such an action shows its steps with a reason and gets no plan ID. The recipe requires [exact review](#exact-review), so a Node that is away gets no ID once the Hub knows that.
+The `apt` recipe previews and applies changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It can adopt, install, upgrade, release and hand back packages. It cannot uninstall one yet, so a preview with that action shows its steps with a reason and gets no plan ID. To clear such a step, select the package again or [hand it back](#release-without-an-uninstall). The recipe requires [exact review](#exact-review), so a Node that is away gets no ID once the Hub knows that.
 
-Installing and upgrading need root. Every such step is a [privileged step](privileged.md), so the Node must approve this exact bundle for `install` and `upgrade` first.
+Installing and upgrading need root. Every such step is a [privileged step](privileged.md), so the Node must approve this exact bundle first. `adopt`, `release` and `hand-back` change only what Handspike manages. An apply with nothing else runs under the recipe account and needs no approval. Beside an install or an upgrade the whole apply runs as root, so approve the actions `install`, `upgrade`, `adopt` and `release`. A plan with `--hand-back` never needs root.
 
 A preview reads the local dpkg database and package lists as the opted-in account and asks apt to simulate one transaction for the whole declared list. It never refreshes the lists, takes no lock and writes nothing. The [age of the indexes](inventory.md#check-the-indexes) bounds what it can know.
 
@@ -192,11 +192,11 @@ Versions compare in Debian order, so `1:1.0` is newer than `9.0`. New packages c
 
 ### How a change runs
 
-All steps of an apply are one apt transaction. The recipe names each selected package whose step has an action, with its architecture and reviewed version. Apt chooses the rest, so the recipe checks the choice before dpkg starts:
+All steps that change a package are one apt transaction. The recipe names each selected package among them, with its architecture and reviewed version. Apt chooses the rest, so the recipe checks the choice before dpkg starts:
 
 1. Apt takes dpkg’s frontend lock, reads the installed packages and works out the transaction. From here on no other apt or dpkg command can change a package.
 2. Before apt runs dpkg or any script of a package, it passes its final list to the recipe through `DPkg::Pre-Install-Pkgs` and waits.
-3. The recipe compares every entry with the reviewed steps: package, installed version, new version, architecture and direction. The list must hold every reviewed change and nothing else. It also reads the dpkg database again. An unfinished package or one that waits for a trigger, a new hold, or an item with an action that is no longer as reviewed is a difference too, because the list does not show them all.
+3. The recipe compares every entry with the reviewed steps: package, installed version, new version, architecture and direction. The list must hold every reviewed change and nothing else, so a package to adopt or release must not be in it. It also reads the dpkg database again. An unfinished package or one that waits for a trigger, a new hold, or an item with an action that is no longer as reviewed is a difference too, because the list does not show them all.
 4. The recipe looks for installed packages that dpkg could remove by itself, without telling apt. dpkg can do that once no path of a package belongs to it alone, apart from the root folder. So the recipe reads the paths of every installed package and of every archive in this transaction, for an install or an upgrade. It judges the state after the transaction: a package in it by the paths of its new archive, and any other by its installed paths. The same package of another architecture does not count as another owner, and a package without any path is not affected. If a package would have no path of its own left, the recipe refuses the transaction, also when a group selects that package or it is on hold. It refuses even where dpkg would keep the package, for example because another package needs it.
 5. Only when all of it agrees does apt continue. If the recipe finds a difference, stops, or does not answer, apt ends without running dpkg.
 
@@ -218,9 +218,24 @@ The recipe waits one minute for a lock that another package tool holds. If the l
 
 If the check allowed the transaction, the recipe waits until apt and every dpkg process it started have ended. Then it reads the dpkg database and reports each package by itself. A package is `verified` when it is `installed` with exactly the reviewed version and architecture. It is `failed` when it is as before or unfinished, and the reason says which. If the database cannot be read, or it cannot be established that dpkg has ended, every step is `uncertain`. One failing package script therefore gives a `partial` attempt with the other packages verified. The recipe also compares every other package with the listing that it read under the lock. If one has another state or version now, for example because its trigger failed, the attempt cannot be `verified`. Its reason names that package, but not the cause: apt has released the lock by then, so another package tool may have changed it. An unfinished package blocks the next plan until it is repaired.
 
-A package that you repair by hand, or whose result was `uncertain`, can be installed without being managed. Its next step is then `adopt`, and the recipe cannot carry that out yet, so the whole plan gets no ID. Leave that package out of the selection until it can be adopted.
+A package that you repair by hand, or whose result was `uncertain`, can be installed without being managed. Its next step is then `adopt`.
 
 Selected packages come under management with their result: a newly installed one as installed by Handspike, and an upgraded one that was not managed as adopted. A package that apt adds stays unmanaged.
+
+Adoptions and releases in the same apply count only with the transaction. If it is refused, no record changes. If it ran, each of them is `verified` when its package is still as it was reviewed, and `failed` otherwise. An apply with only such steps does not run apt or wait for a lock. It reads the dpkg database and ends as `stale` if one of the packages changed since the review.
+
+Adopting does not touch the mark that apt keeps for automatically installed packages. If an adopted package has that mark and nothing needs it, `apt autoremove` or a tool that calls it can still remove it, and the next plan would install it again. To prevent this, run `apt-mark manual <package>` on the Node.
+
+### Release without an uninstall
+
+To stop managing a package and keep it installed, drop it from every group and preview with `--hand-back`:
+
+```sh
+handspike plan --state ./hub --recipe apt --node node-a --hand-back
+handspike apply --state ./hub --recipe apt --plan <id>
+```
+
+This releases every managed package of that Node that no group selects. It reads only the dpkg database, so it also works while an index is missing or a package has unfinished work.
 
 ### A package that dpkg could remove
 
@@ -238,7 +253,7 @@ You can also remove the other package by hand first, but only if no group select
 
 A hold in dpkg prevents `install`, `upgrade` and `uninstall`. Where one of them would be due, the step has no action and the reason says that the package is on hold. A selected package that is held and not installed needs no candidate. `adopt`, `release` and `hand-back` change nothing on the machine, so a hold does not prevent them.
 
-An upgrade that its publisher releases in phases waits until apt offers it to this machine. Apt itself decides that, and the reason says that the upgrade is phased. If it is not managed, its step is `adopt` at its present version, which cannot be carried out yet. Phasing is not a hold: when a selected package needs the phased version of another selected package, apt includes it, and so does the plan.
+An upgrade that its publisher releases in phases waits until apt offers it to this machine. Apt itself decides that, and the reason says that the upgrade is phased. If it is not managed, its step is `adopt` at its present version. Phasing is not a hold: when a selected package needs the phased version of another selected package, apt includes it, and so does the plan.
 
 Naming a package to `apt-get install` overrides both, so the recipe leaves held packages and phased upgrades out of its request.
 

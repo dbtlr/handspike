@@ -66,6 +66,9 @@ function readList(text: string, native: string) {
   return { changes, configured };
 }
 
+/** Whether apt carries this step out. The others change only what Handspike manages. */
+const changesPackage = (step: Step) => step.proposed !== undefined;
+
 const versionBefore = z.object({ status: z.string(), version: z.string().optional() });
 const isAs = (step: Step, { from, to }: Entry) => {
   const { data: before } = versionBefore.safeParse(step.before);
@@ -91,6 +94,15 @@ function isUnchanged(step: Step, row: Package) {
   );
 }
 
+/** Name the steps whose package is not as it was reviewed. */
+function movedSince(steps: Step[], packages: Package[]) {
+  const rows = new Map(packages.map((row) => [row.key, row]));
+  const moved = steps.filter((step) => !isUnchanged(step, rows.get(step.key)!));
+  return moved.length
+    ? `Changed on the Node since the review: ${some(moved.map((step) => step.key))}.`
+    : undefined;
+}
+
 /** Say how the packages on the Node differ from the ones that were reviewed, or list them. */
 async function drift(reader: Reader, steps: Step[]): Promise<string | Package[]> {
   const listing = await readPackages(
@@ -105,11 +117,7 @@ async function drift(reader: Reader, steps: Step[]): Promise<string | Package[]>
   if (unfinished.length) {
     return `dpkg has unfinished work since the review: ${some(unfinished.map((row) => `${row.key} (${row.status})`))}.`;
   }
-  const rows = new Map(packages.map((row) => [row.key, row]));
-  const moved = steps.filter((step) => !isUnchanged(step, rows.get(step.key)!));
-  return moved.length
-    ? `Changed on the Node since the review: ${some(moved.map((step) => step.key))}.`
-    : packages;
+  return movedSince(steps, packages) ?? packages;
 }
 
 /**
@@ -182,13 +190,14 @@ async function judge(
   if (!read) {
     return stale('The list of apt cannot be read in full.');
   }
-  const reviewed = new Map(steps.map((step) => [step.key, step]));
+  const due = steps.filter(changesPackage);
+  const reviewed = new Map(due.map((step) => [step.key, step]));
   const { changes, configured } = read;
   const other = [
     ...[...changes.values()]
       .filter((entry) => !reviewed.has(entry.key) || !isAs(reviewed.get(entry.key)!, entry))
       .map(wording),
-    ...steps.filter(({ key }) => !changes.has(key)).map(({ key }) => `leave ${key} as it is`),
+    ...due.filter(({ key }) => !changes.has(key)).map(({ key }) => `leave ${key} as it is`),
     ...[...configured].filter((key) => !changes.has(key)).map((key) => `finish ${key}`),
   ];
   if (other.length) {
@@ -252,6 +261,35 @@ async function explain(
 
 type Reported<S> = Extract<TransactionResult<S>, { kind: 'applied' }>['results'][number];
 
+/** The record of a package that is now as its step intended. */
+type StateOf<S> = (step: Step, row: Package) => S | null;
+
+/** Adopt, release and hand back. The packages stay as they are, so apt and its lock are not needed. */
+async function settleRecords<S>(
+  reader: Reader,
+  { stateOf, steps }: { stateOf: StateOf<S>; steps: Step[] },
+): Promise<TransactionResult<S>> {
+  const listing = await readPackages(
+    reader,
+    steps.map((step) => step.key),
+  );
+  if (!listing) {
+    return { kind: 'blocked', reason: 'Cannot read the dpkg package database.' };
+  }
+  const { packages } = listing;
+  // Unfinished work of dpkg does not matter here. A handback is the way out of it.
+  const moved = movedSince(steps, packages);
+  if (moved) {
+    return stale(moved);
+  }
+  const rows = new Map(packages.map((row) => [row.key, row]));
+  const results = steps.map((step): Reported<S> => {
+    const row = rows.get(step.key)!;
+    return { after: snapshot(row), key: step.key, outcome: 'verified', state: stateOf(step, row) };
+  });
+  return { kind: 'applied', results };
+}
+
 const seen = (row: Package | undefined) =>
   row && !isAbsent(row) ? `${row.status} ${row.version}` : 'missing';
 
@@ -280,7 +318,7 @@ function others(before: Package[], after: Package[], steps: Step[]) {
 async function report<S>(
   reader: Reader,
   before: Package[],
-  { stateOf, steps }: { stateOf: (step: Step) => S | null; steps: Step[] },
+  { stateOf, steps }: { stateOf: StateOf<S>; steps: Step[] },
 ): Promise<TransactionResult<S>> {
   const listing = await readPackages(
     reader,
@@ -294,10 +332,14 @@ async function report<S>(
     const { key } = step;
     const row = rows.get(key)!;
     const { architecture, installed, version } = row;
-    if (installed && Bun.deepEquals({ architecture, version }, step.proposed)) {
-      return { after: snapshot(row), key, outcome: 'verified', state: stateOf(step) };
+    const unchanged = isUnchanged(step, row);
+    const done = changesPackage(step)
+      ? installed && Bun.deepEquals({ architecture, version }, step.proposed)
+      : unchanged;
+    if (done) {
+      return { after: snapshot(row), key, outcome: 'verified', state: stateOf(step, row) };
     }
-    const reason = isUnchanged(step, row)
+    const reason = unchanged
       ? 'Apt did not change this package.'
       : `dpkg left this package ${row.status}${version ? ` at ${version}` : ''}. Check the logs of apt on the Node.`;
     return { key, outcome: 'failed', reason };
@@ -308,7 +350,10 @@ async function report<S>(
 
 export type Patience = { everyMs: number; forMs: number };
 
-/** Carry out the reviewed steps as one apt transaction, or change nothing. */
+/**
+ * Carry out the reviewed steps, or change nothing. Apt gets those that change a package as one
+ * transaction. The others count only if that one runs and leaves their packages as they were.
+ */
 export async function transact<S>(
   reader: Reader,
   runApt: RunApt,
@@ -329,13 +374,16 @@ export async function transact<S>(
     /** The steps that a group asks for. Apt chooses the others. */
     selected: (step: Step) => boolean;
     startWithin: number;
-    /** The record of a package that was changed as reviewed. */
-    stateOf: (step: Step) => S | null;
+    stateOf: StateOf<S>;
     steps: Step[];
   },
 ): Promise<TransactionResult<S>> {
   const startBefore = performance.now() + startWithin;
-  const operands = steps
+  const due = steps.filter(changesPackage);
+  if (!due.length) {
+    return settleRecords(reader, { stateOf, steps });
+  }
+  const operands = due
     .filter(selected)
     .map((step) => `${step.key}=${target.parse(step.proposed).version}`);
   let refused: Refusal | undefined;
