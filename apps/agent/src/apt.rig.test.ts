@@ -73,18 +73,18 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   cpSync(join(root, 'examples/inventory/recipes'), join(w.fleet, 'recipes'), { recursive: true });
   // What the recipe manages stays selected, because it cannot uninstall yet.
   const managed = new Set<string>();
-  const select = (...packages: string[]) =>
+  const declare = (declared: Record<string, string[]>) => {
+    const groups = Object.fromEntries(
+      Object.entries(declared).map(([name, packages]) => [name, { input: { packages } }]),
+    );
+    const nodes = { 'node-a': { account: 'builder', os: 'linux', tags: [] } };
     writeFileSync(
       join(w.fleet, 'fleet.json'),
-      JSON.stringify({
-        nodes: { 'node-a': { account: 'builder', os: 'linux', tags: [] } },
-        recipes: {
-          apt: {
-            groups: { base: { input: { packages: [...new Set([...managed, ...packages])] } } },
-          },
-        },
-      }),
+      JSON.stringify({ nodes, recipes: { apt: { groups } } }),
     );
+  };
+  const select = (...packages: string[]) =>
+    declare({ base: [...new Set([...managed, ...packages])] });
   select('bystander');
   const hub = await startHub(w.state, '127.0.0.1:0', runOpenssl, () => {}, w);
   onTestFinished(async () => hub.stop());
@@ -102,7 +102,8 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   const { text } = await run([process.execPath, main, 'bundle', 'apt', '--fleet', w.fleet]);
   const { bundle } = z.object({ bundle: z.string() }).parse(JSON.parse(text));
 
-  const plan = async () => (await planChanges(w.state, 'apt')).entries[0]!;
+  const plan = async (handBack = false) =>
+    (await planChanges(w.state, 'apt', 'node-a', handBack)).entries[0]!;
   /** The steps with an action, and the packages that are managed from now on. */
   const acted = (attempt: Attempt) => {
     const steps = attempt.steps.filter((step) => step.action !== null);
@@ -124,8 +125,8 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
     return last();
   };
   /** Review what is selected, and apply it. */
-  const apply = async () => {
-    const { planId, reason } = await plan();
+  const apply = async (handBack = false) => {
+    const { planId, reason } = await plan(handBack);
     expect(planId, reason).not.toBeNull();
     return acted(await applyPlan(w.state, 'apt', planId!));
   };
@@ -145,6 +146,85 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   /** Everything that dpkg knows, to show that a refusal changed nothing. */
   const database = async () =>
     must(`dpkg-query -W ${fields('<Package>:<Architecture> <Status> <Version>')} | sha256sum`);
+
+  // Adopting and handing back change only records, so they work before root approves anything.
+  await must(
+    'deb own-a 1.0 arm64; deb own-b 1.0 all; index; apt-get install -y -q own-a own-b >/dev/null; apt-mark auto own-b >/dev/null',
+  );
+  await native();
+  const untouched = await database();
+  const marks = await must('apt-mark showauto | sort');
+  declare({ base: ['own-a', 'own-b'], more: ['own-b'] });
+  expect(await apply()).toMatchObject({
+    outcome: 'verified',
+    steps: [
+      { action: 'adopt', key: 'own-a:arm64', outcome: 'verified' },
+      {
+        action: 'adopt',
+        key: 'own-b:arm64',
+        outcome: 'verified',
+        reason: expect.stringContaining('Selected by base, more.'),
+      },
+    ],
+  });
+  expect(await plan()).toMatchObject({ planId: null, steps: [{ action: null }, { action: null }] });
+  // One group is enough to keep a package, and a broken declaration never drops one.
+  declare({ base: ['own-a'], more: ['own-b'] });
+  expect((await plan()).steps).toMatchObject([
+    { action: null, reason: 'Selected by base.' },
+    { action: null, reason: 'Selected by more.' },
+  ]);
+  declare({ base: ['Not A Name'] });
+  expect(await plan()).toMatchObject({ planId: null, steps: [] });
+  expect(await plan(true)).toMatchObject({ planId: null, steps: [] });
+  writeFileSync(join(w.fleet, 'fleet.json'), '{');
+  await expect(plan()).rejects.toThrow();
+  // Without a selection only a handback is possible yet.
+  declare({ base: ['own-a'] });
+  expect(await plan()).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('uninstall'),
+    steps: [{ action: null }, { action: 'uninstall', key: 'own-b:arm64' }],
+  });
+  expect(await apply(true)).toMatchObject({
+    outcome: 'verified',
+    steps: [{ action: 'hand-back', key: 'own-b:arm64', outcome: 'verified' }],
+  });
+  expect((await plan()).steps).toMatchObject([{ action: null, key: 'own-a:arm64' }]);
+  expect(await must('apt-mark showauto | sort')).toBe(marks);
+  expect(await database()).toBe(untouched);
+  expect(await native()).toEqual({ log: [], unfinished: [] });
+  note('packages are adopted and handed back without root, and dpkg did nothing');
+
+  // Work that waits for the Node adopts what was reviewed, and nothing else.
+  const adoptAfter = async (change: string) => {
+    declare({ base: ['own-a', 'own-b'] });
+    const { planId } = await plan();
+    await must('systemctl stop handspike-agent');
+    await status('disconnected');
+    expect((await applyPlan(w.state, 'apt', planId!)).outcome).toBe('owed');
+    await must(`${change}; systemctl start handspike-agent`);
+    return ended();
+  };
+  expect(
+    await adoptAfter('deb own-b 2.0 all; index; apt-get install -y -q own-b >/dev/null'),
+  ).toMatchObject({ needsReview: true, outcome: 'stale', steps: [{ outcome: 'unattempted' }] });
+  expect(await adoptAfter('true')).toMatchObject({
+    outcome: 'verified',
+    steps: [{ action: 'adopt', after: { version: '2.0' }, key: 'own-b:arm64' }],
+  });
+  // A handback is the way out while dpkg has unfinished work.
+  await must('dpkg --unpack /srv/repo/pool/own-a_1.0_arm64.deb >/dev/null');
+  declare({ base: [] });
+  expect(await plan()).toMatchObject({ planId: null, reason: expect.stringContaining('own-a') });
+  expect(await apply(true)).toMatchObject({
+    outcome: 'verified',
+    steps: [{ action: 'hand-back' }, { action: 'hand-back' }],
+  });
+  await must('dpkg --configure -a >/dev/null');
+  managed.clear();
+  note('owed adoptions run only as reviewed, and a handback works beside unfinished work');
+
   const missing = await (async () => {
     await must('deb ok-a 1.0 arm64; index');
     select('ok-a');
@@ -155,16 +235,32 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
     reason: expect.stringContaining(bundle),
     steps: [{ action: 'install', privileged: true }],
   });
-  await must(
-    `/usr/local/bin/handspike-agent approve apt --bundle ${bundle} --action install --action upgrade`,
-  );
+  const approve = async (...actions: string[]) =>
+    must(
+      `/usr/local/bin/handspike-agent approve apt --bundle ${bundle} ${actions.map((a) => `--action ${a}`).join(' ')}`,
+    );
+  // Beside an install, an adoption runs as root too and needs its own approval.
+  await approve('install', 'upgrade');
+  select('ok-a', 'own-a');
+  expect(await plan()).toMatchObject({ planId: null, reason: expect.stringContaining('adopt') });
+  await approve('adopt', 'install', 'release', 'upgrade');
 
   // An approved install with a new dependency, a name that ends in a suffix of apt, and an upgrade.
   await must(`deb ok-lib 1.0 all; deb ok-tool 1.0 arm64; deb ok++ 1.0 arm64; index
 apt-get install -y -q ok-tool >/dev/null; deb ok-tool 2.0 arm64; deb ok-a 1.1 arm64 'Depends: ok-lib\\n'; index; : > /srv/out/config
 echo 'DPkg::Pre-Install-Pkgs:: "echo site-hook >> /srv/out/config";' > /etc/apt/apt.conf.d/98lab`);
   await native();
-  select('ok-a', 'ok++', 'ok-tool');
+  select('ok-a', 'ok++', 'ok-tool', 'own-a');
+  // A hook of the Node that runs after the check stops apt, so the adoption does not count either.
+  await must(`echo 'DPkg::Pre-Install-Pkgs:: "/bin/false";' > /etc/apt/apt.conf.d/99refuse`);
+  const intact = await database();
+  const refused = await apply();
+  expect(refused.outcome).toBe('failed');
+  expect(refused.steps.map((step) => step.outcome)).toEqual(refused.steps.map(() => 'failed'));
+  expect(await native()).toEqual({ log: [], unfinished: [] });
+  expect(await database()).toBe(intact);
+  await must('rm /etc/apt/apt.conf.d/99refuse; : > /srv/out/config');
+  note('a hook that stops apt after the check leaves every record as it was');
   const good = await apply();
   expect(good).toMatchObject({
     outcome: 'verified',
@@ -172,6 +268,7 @@ echo 'DPkg::Pre-Install-Pkgs:: "echo site-hook >> /srv/out/config";' > /etc/apt/
       { action: 'install', key: 'ok++:arm64', outcome: 'verified' },
       { action: 'install', key: 'ok-a:arm64', outcome: 'verified' },
       { action: 'upgrade', key: 'ok-tool:arm64', outcome: 'verified' },
+      { action: 'adopt', key: 'own-a:arm64', outcome: 'verified' },
       { action: 'install', key: 'ok-lib:arm64', outcome: 'verified' },
     ],
   });

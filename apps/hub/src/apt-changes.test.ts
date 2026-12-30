@@ -149,7 +149,7 @@ function setup(world: Partial<World>) {
   return { apt, broken, calls, change, files, plan, slow };
 }
 const record = { adopted: false, sources: ['old'], version: '1.0' };
-const previewOnly = 'Preview only. This recipe can install and upgrade packages, but not yet';
+const previewOnly = 'Preview only. This recipe cannot yet';
 type Reply = Awaited<ReturnType<ReturnType<typeof setup>['plan']>>;
 const step = (reply: Reply, key: string) =>
   'steps' in reply ? reply.steps?.find((s) => s.key === key) : undefined;
@@ -183,8 +183,7 @@ Conf tool+ (1.0 Lab:lab [arm64])`,
   const reply = await plan({ base: ['app', 'epoch', 'kept'], more: ['tool+', 'app:arm64'] });
   const missing = { architecture: 'arm64', held: false, status: 'missing' };
   expect(reply).toStrictEqual({
-    kind: 'blocked',
-    reason: `${previewOnly} adopt.`,
+    kind: 'planned',
     steps: [
       {
         action: 'install',
@@ -279,7 +278,7 @@ Conf impl-b (1.0 Lab:lab [arm64])`,
   });
   const managed = { 'gone:arm64': record, 'impl-a:arm64': { ...record, adopted: true } };
   const reply = await plan({}, managed);
-  expect(reply).toMatchObject({ kind: 'blocked', reason: `${previewOnly} release, uninstall.` });
+  expect(reply).toMatchObject({ kind: 'blocked', reason: `${previewOnly} uninstall.` });
   expect(step(reply, 'gone:arm64')).toMatchObject({ action: 'release' });
   expect(step(reply, 'impl-a:arm64')).toMatchObject({
     action: 'uninstall',
@@ -762,6 +761,8 @@ Conf tool (2.0 Lab:lab [arm64])`,
       packages.push(version ? [name, arch, status, version] : [name, arch, status]);
     }
   };
+  const offer = (key: string, version: string) =>
+    Object.assign(world.candidates, { [key]: { version } });
   const groups = { base: { packages: ['app', 'tool'] } };
   const apply = async (time = { startWithin: 60_000 }) => {
     const planned = await w.change(groups, { handBack: false, managed: {} });
@@ -774,7 +775,7 @@ Conf tool (2.0 Lab:lab [arm64])`,
     dpkg('app', ok, '1.0');
     dpkg('tool', ok, '2.0');
   };
-  return { ...w, apply, dpkg, finish, packages, withdraw };
+  return { ...w, apply, dpkg, finish, offer, packages, withdraw };
 }
 
 test('apt gets the reviewed versions by name, and each package has its own result', async () => {
@@ -1213,4 +1214,242 @@ test('the list of an archive counts only when every program that reads it succee
   expect(await readArchive(reader, file)).toEqual(['/one', '/two']);
   program('head -c 1024 "$2"; exit 2');
   expect(await readArchive(reader, file)).toBeUndefined();
+});
+
+/** A Node with one package to adopt, one record to release and one package to hand back. */
+function recordsWorld(world: Partial<World> = {}) {
+  const w = setup({
+    candidates: { 'kept:arm64': { version: '1.0' }, 'shared:arm64': { version: '2.0' } },
+    packages: [
+      ['kept', 'arm64', ok, '1.0'],
+      ['left', 'arm64', 'hold ok installed', '1.0'],
+      ['shared', 'all', ok, '2.0'],
+      ['stale', 'arm64', 'deinstall ok config-files', '1.0'],
+    ],
+    ...world,
+  });
+  /** Review what the recipe proposes, and apply it. */
+  const apply = async (
+    selected: Record<string, string[]>,
+    managed: Record<string, typeof record>,
+    handBack = false,
+  ) => {
+    const groups = Object.fromEntries(
+      Object.entries(selected).map(([name, packages]) => [name, { packages }]),
+    );
+    const planned = await w.change(groups, { handBack, managed });
+    expect(planned).toMatchObject({ kind: 'planned' });
+    const reviewed = 'steps' in planned ? planned.steps! : [];
+    return w.change(groups, { handBack, managed, reviewed }, { startWithin: 60_000 });
+  };
+  return { ...w, apply };
+}
+
+test('an adoption records the installed package for every group and starts no transaction', async () => {
+  const w = recordsWorld();
+  const groups = { base: ['kept', 'shared'], more: ['shared'] };
+  const reply = await w.apply(groups, {});
+  expect(reply).toMatchObject({
+    kind: 'applied',
+    results: [
+      {
+        after: { status: 'installed', version: '1.0' },
+        key: 'kept:arm64',
+        outcome: 'verified',
+        state: { adopted: true, sources: ['base'], version: '1.0' },
+      },
+      {
+        after: { architecture: 'all', version: '2.0' },
+        key: 'shared:arm64',
+        outcome: 'verified',
+        state: { adopted: true, sources: ['base', 'more'], version: '2.0' },
+      },
+    ],
+  });
+  const results = 'results' in reply ? reply.results : [];
+  const managed = Object.fromEntries(
+    results.flatMap((result) => ('state' in result ? [[result.key, result.state]] : [])),
+  );
+  const again = await w.plan(groups, managed);
+  expect(again).toMatchObject({ kind: 'planned', steps: [{ action: null }, { action: null }] });
+});
+
+test('steps that change only records carry no mark, so they need no root', async () => {
+  const w = recordsWorld();
+  const adoption = await w.plan({ base: ['kept'] }, { 'stale:arm64': record });
+  const handBack = await w.plan({}, { 'left:arm64': record, 'stale:arm64': record }, true);
+  for (const [reply, actions] of [
+    [adoption, ['adopt', 'release']],
+    [handBack, ['hand-back', 'release']],
+  ] as const) {
+    const steps = 'steps' in reply ? reply.steps! : [];
+    expect(steps.map(({ action }) => action)).toEqual(actions);
+    expect(steps.filter((item) => item.privileged || 'proposed' in item)).toEqual([]);
+  }
+});
+
+test('a handback releases every record and leaves the package, also a held one', async () => {
+  const w = recordsWorld();
+  const managed = { 'kept:arm64': record, 'left:arm64': record, 'stale:arm64': record };
+  expect(await w.apply({ base: ['kept'] }, managed, true)).toMatchObject({
+    kind: 'applied',
+    results: [
+      { after: { status: 'installed' }, key: 'left:arm64', outcome: 'verified', state: null },
+      { after: { status: 'config-files' }, key: 'stale:arm64', outcome: 'verified', state: null },
+    ],
+  });
+});
+
+test('a handback works while dpkg has unfinished work and apt cannot answer', async () => {
+  const w = recordsWorld({
+    packages: [
+      ['half', 'arm64', 'install ok half-configured', '1.0'],
+      ['left', 'arm64', ok, '1.0'],
+    ],
+  });
+  w.broken.add('apt-get').add('apt-cache');
+  const managed = { 'half:arm64': record, 'left:arm64': record };
+  expect(await w.apply({}, managed, true)).toMatchObject({
+    results: [
+      { key: 'half:arm64', outcome: 'verified', state: null },
+      { key: 'left:arm64', outcome: 'verified', state: null },
+    ],
+  });
+});
+
+test('a malformed group stops a withdrawal and a handback, and names no private input', async () => {
+  const w = recordsWorld();
+  const managed = { 'left:arm64': record };
+  for (const handBack of [false, true]) {
+    // eslint-disable-next-line no-await-in-loop
+    const reply = await w.change(
+      {},
+      { handBack, managed, otherGroups: { other: { packages: ['Not A Name'] } } },
+    );
+    expect(reply).toMatchObject({ kind: 'invalid' });
+    expect(JSON.stringify(reply)).not.toContain('Not A Name');
+  }
+});
+
+/** The same transaction, with a package to adopt and a record to release beside it. */
+function mixedWorld() {
+  const w = transactionWorld();
+  w.dpkg('kept', ok, '1.0');
+  w.dpkg('stale', 'deinstall ok config-files', '1.0');
+  w.offer('kept:arm64', '1.0');
+  const groups = { base: { packages: ['app', 'kept', 'tool'] } };
+  const managed = { 'stale:arm64': record };
+  const apply = async () => {
+    const planned = await w.change(groups, { handBack: false, managed });
+    expect(planned).toMatchObject({ kind: 'planned' });
+    const reviewed = 'steps' in planned ? planned.steps! : [];
+    return w.change(groups, { handBack: false, managed, reviewed }, { startWithin: 60_000 });
+  };
+  return { ...w, apply };
+}
+
+test('one apply adopts and releases beside a transaction that names neither package', async () => {
+  const w = mixedWorld();
+  let asked: unknown;
+  w.apt.run = async (operands, { check }) => {
+    asked = operands;
+    expect(await check(listed(...reviewedList))).toBe(true);
+    w.finish();
+    return ran();
+  };
+  const reply = await w.apply();
+  expect(asked).toEqual(['app:arm64=1.0', 'tool:arm64=2.0']);
+  expect(reply).not.toHaveProperty('reason');
+  expect(reply).toMatchObject({
+    results: [
+      { key: 'app:arm64', outcome: 'verified', state: { adopted: false } },
+      {
+        key: 'kept:arm64',
+        outcome: 'verified',
+        state: { adopted: true, sources: ['base'], version: '1.0' },
+      },
+      { key: 'tool:arm64', outcome: 'verified', state: { adopted: true } },
+      { key: 'stale:arm64', outcome: 'verified', state: null },
+      { key: 'lib:arm64', outcome: 'verified', state: null },
+    ],
+  });
+});
+
+test.each<[string, string[], string]>([
+  [
+    'would upgrade the package to adopt',
+    [...reviewedList, ...both('kept', '1.0', '2.0')],
+    'change kept:arm64 from 1.0 to 2.0',
+  ],
+  [
+    'would remove the package to adopt',
+    [...reviewedList, 'kept 1.0 arm64 none > - - none **REMOVE**'],
+    'remove kept:arm64',
+  ],
+  [
+    'would install the package to release',
+    [...reviewedList, ...both('stale', '-', '1.0')],
+    'install stale:arm64 1.0',
+  ],
+])('a transaction that %s is refused, and no record changes', async (_case, lines, what) => {
+  const w = mixedWorld();
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(...lines))).toBe(false);
+    return ran();
+  };
+  expect(await w.apply()).toEqual({ kind: 'stale', reason: expect.stringContaining(what) });
+});
+
+test('a package to adopt that changed before the lock stops the whole apply', async () => {
+  const w = mixedWorld();
+  w.apt.run = async (_operands, { check }) => {
+    w.dpkg('kept', ok, '2.0');
+    expect(await check(listed(...reviewedList))).toBe(false);
+    return ran();
+  };
+  expect(await w.apply()).toEqual({
+    kind: 'stale',
+    reason: 'Changed on the Node since the review: kept:arm64.',
+  });
+});
+
+test('a transaction that apt refuses after the check adopts and releases nothing', async () => {
+  const w = mixedWorld();
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(...reviewedList))).toBe(true);
+    // A hook of the Node that runs after the check fails, so apt ends without dpkg.
+    return ran({ messages: 'E: Failure running script /usr/bin/hook' });
+  };
+  const unchanged = { outcome: 'failed', reason: 'Apt did not change this package.' };
+  const kept = { outcome: 'failed', reason: expect.stringContaining('This record stays') };
+  expect(await w.apply()).toMatchObject({
+    kind: 'applied',
+    results: [
+      { key: 'app:arm64', ...unchanged },
+      { key: 'kept:arm64', ...kept },
+      { key: 'tool:arm64', ...unchanged },
+      { key: 'stale:arm64', ...kept },
+      { key: 'lib:arm64', ...unchanged },
+    ],
+  });
+});
+
+test('a package that the transaction left broken is not adopted', async () => {
+  const w = mixedWorld();
+  w.apt.run = async (_operands, { check }) => {
+    await check(listed(...reviewedList));
+    w.finish();
+    w.dpkg('kept', 'install ok half-configured', '1.0');
+    return ran();
+  };
+  expect(await w.apply()).toMatchObject({
+    kind: 'applied',
+    results: [
+      { outcome: 'verified' },
+      { key: 'kept:arm64', outcome: 'failed', reason: expect.stringContaining('half-configured') },
+      { outcome: 'verified' },
+      { outcome: 'verified' },
+      { outcome: 'verified' },
+    ],
+  });
 });

@@ -62,8 +62,10 @@ If the recipe account can already become root, for example through its own sudo 
 2. On the Node, approve that digest and each action the recipe may be asked for:
 
    ```sh
-   sudo handspike-agent approve apt --bundle <sha256> --action install --action upgrade
+   sudo handspike-agent approve apt --bundle <sha256> --action install --action upgrade --action adopt --action release
    ```
+
+   A recipe can have actions that need no root by themselves, such as `adopt` in the `apt` recipe. Approve those as well. They run as root when an apply also has a marked action.
 
 The name is a label for you, such as the recipe's name. Approving again under the same name replaces the earlier bundle and its actions, so the older code loses its approval. A bundle can be approved under one name only. `approve` refuses a digest that another name holds, and says which name. `approve` and `withdraw` fail while another one of them changes the list. Repeat the command then. `handspike-agent approvals` lists what is approved. The list is in `/etc/handspike/approvals.json`. Anyone on the Node can read it and only root can change it.
 
