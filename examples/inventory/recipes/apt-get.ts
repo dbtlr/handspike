@@ -19,6 +19,15 @@ const options = [
 ].flatMap(([name, value]) => ['-o', `${name}=${value}`]);
 
 /**
+ * For a run that uninstalls. A package can become protected after the review while its name and its
+ * version stay the same, so apt must refuse it also on a Node that lets it remove such packages.
+ */
+const keepProtected = ['allow-remove-essential', 'Force-Yes'].flatMap((name) => [
+  '-o',
+  `APT::Get::${name}=false`,
+]);
+
+/**
  * Apt runs this under its lock, with its final list on stdin, and goes on only if it succeeds. So
  * everything but a clear `yes` is a refusal, also a second call and the end of this process.
  */
@@ -100,6 +109,8 @@ DPkg::Tools::Options::${file('check')}::Version "3";
         '-q',
         ...options,
         ...keepConfiguration,
+        // Only an uninstall has no version.
+        ...(operands.every((operand) => operand.includes('=')) ? [] : keepProtected),
         '-c',
         file('check.conf'),
         ...hooks,

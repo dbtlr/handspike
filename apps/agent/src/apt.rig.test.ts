@@ -350,6 +350,23 @@ echo 'APT::Get::AutomaticRemove "true";' > /etc/apt/apt.conf.d/97auto`);
     expect((await apply()).outcome).toBe('verified');
     note('an uninstall that would now take another package is refused under the lock');
 
+    // The same version becomes protected meanwhile, on a Node that lets apt remove such packages.
+    await must(String.raw`deb un-guard 1.0 arm64 'Important: yes\n'; mv /srv/repo/pool/un-guard_1.0_arm64.deb /srv/un-guard.deb; deb un-guard 1.0 arm64; index
+echo 'APT::Get::allow-remove-essential "true"; APT::Get::Force-Yes "true";' > /etc/apt/apt.conf.d/97allow`);
+    only(['un-guard']);
+    expect((await apply()).outcome).toBe('verified');
+    only([]);
+    await race('dpkg -i /srv/un-guard.deb');
+    expect(await apply()).toMatchObject({
+      needsReview: true,
+      outcome: 'stale',
+      reason: expect.stringContaining('remove un-guard:arm64, which is essential'),
+    });
+    expect(await states('un-guard')).toEqual(['un-guard installed']);
+    expect((await apply(true)).outcome).toBe('verified');
+    await must('rm /etc/apt/apt.conf.d/97allow');
+    note('a package that apt protects since the review stays, whatever the Node allows');
+
     // One package refuses to go, and another one breaks on the way.
     await must(String.raw`mkdir -p /srv/files/un-{pre,post}-1.0/DEBIAN
 for s in pre post; do printf '#!/bin/sh\n[ ! -e /srv/out/stuck ]\n' > /srv/files/un-$s-1.0/DEBIAN/$s"rm"; chmod 755 /srv/files/un-$s-1.0/DEBIAN/$s"rm"; deb un-$s 1.0 arm64; done; index; touch /srv/out/stuck`);

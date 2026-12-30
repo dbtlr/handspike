@@ -236,7 +236,7 @@ If dpkg did not start, this transaction changed no package. Apt may have downloa
 | What happened | Outcome |
 | --- | --- |
 | The check found a difference in step 3. The reason names what apt would have done. | `stale` with `needsReview` |
-| Apt itself refused a package that is now on hold, a version that is gone, or dependencies that can no longer be met. | `stale` with `needsReview` |
+| Apt itself refused a package that is now on hold, one to uninstall that it now protects, a version that is gone, or dependencies that can no longer be met. | `stale` with `needsReview` |
 | Apt had nothing left to do, because another tool made the change first. | `stale` with `needsReview` |
 | Dpkg could remove a package by itself, as in step 4. The reason names it. A new plan cannot show this, so see [what to do](#a-package-that-dpkg-could-remove). | `refused` |
 | The paths of an archive or of the installed packages cannot be read. | `refused` |
@@ -312,7 +312,7 @@ The preview shows the transaction and a reason when apt would:
 - upgrade, downgrade, reinstall or remove an installed package that no group selects, except the `uninstall` of a managed package
 - remove, downgrade or reinstall a selected package
 - change a package on hold in dpkg
-- remove a package that apt protects. These are the packages that dpkg marks as essential or protected, and others such as `apt` itself. To stop managing one, [hand it back](#release-without-an-uninstall).
+- remove a package that apt protects. These are the packages that dpkg marks as essential or protected, and others such as `apt` itself. This also holds on a Node whose apt configuration allows such a removal. To stop managing one, [hand it back](#release-without-an-uninstall).
 
 The preview gives a reason without steps when it lacks the evidence to compute them:
 
