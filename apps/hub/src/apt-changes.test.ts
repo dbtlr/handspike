@@ -149,7 +149,6 @@ function setup(world: Partial<World>) {
   return { apt, broken, calls, change, files, plan, slow };
 }
 const record = { adopted: false, sources: ['old'], version: '1.0' };
-const previewOnly = 'Preview only. This recipe cannot yet';
 type Reply = Awaited<ReturnType<ReturnType<typeof setup>['plan']>>;
 const step = (reply: Reply, key: string) =>
   'steps' in reply ? reply.steps?.find((s) => s.key === key) : undefined;
@@ -228,6 +227,16 @@ Conf tool+ (1.0 Lab:lab [arm64])`,
   const apt = calls.filter(([program]) => program!.startsWith('apt'));
   for (const args of apt) {
     expect(args.join(' ')).toContain('Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=');
+    // A Node that purges by default would delete configuration, and the list of apt does not tell.
+    // Three other settings hide the warning about protected packages, or end apt before it simulates.
+    for (const setting of [
+      'APT::Get::Purge=false',
+      'APT::Get::Download-Only=false',
+      'APT::Get::Assume-Yes=false',
+      'quiet=1',
+    ]) {
+      expect(args.includes('--simulate')).toBe(args.includes(setting));
+    }
     expect(args.some((arg) => ['--simulate', 'policy', 'indextargets'].includes(arg))).toBe(true);
   }
 });
@@ -278,10 +287,11 @@ Conf impl-b (1.0 Lab:lab [arm64])`,
   });
   const managed = { 'gone:arm64': record, 'impl-a:arm64': { ...record, adopted: true } };
   const reply = await plan({}, managed);
-  expect(reply).toMatchObject({ kind: 'blocked', reason: `${previewOnly} uninstall.` });
+  expect(reply).toMatchObject({ kind: 'planned' });
   expect(step(reply, 'gone:arm64')).toMatchObject({ action: 'release' });
   expect(step(reply, 'impl-a:arm64')).toMatchObject({
     action: 'uninstall',
+    privileged: true,
     proposed: null,
     reason: 'Last selection lost. Originally adopted. Last verified for old.',
   });
@@ -413,6 +423,57 @@ test('the reviewed removal of an essential or held package is stopped or held', 
   });
 });
 
+// Apt protects more than dpkg marks, and says so only in the text before its simulation.
+const warned = (names: string, body: string, counts: string) =>
+  `WARNING: The following essential packages will be removed.
+This should NOT be done unless you know exactly what you are doing!
+${names}
+${demo(body, counts)}`;
+test.each([
+  ['alone', '  core', undefined],
+  ['beside another one', '  first core', undefined],
+  ['because an essential package needs it', '  core (due to first)', undefined],
+  ['in a form that nobody knows', 'core', 'cannot be read in full'],
+])('a package that apt protects %s is not uninstalled', async (_case, names, other) => {
+  const { plan } = setup({
+    packages: [['core', 'arm64', ok, '1.0']],
+    simulations: {
+      'install core:arm64-': warned(
+        names,
+        'Remv core [1.0]',
+        '0 upgraded, 0 newly installed, 1 to remove',
+      ),
+    },
+  });
+  const managed = { 'core:arm64': record };
+  expect(await plan({}, managed)).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining(other ?? 'Apt would remove core:arm64, which is essential.'),
+  });
+  expect(step(await plan({}, managed, true), 'core:arm64')).toMatchObject({ action: 'hand-back' });
+});
+
+test('an uninstall that would take a package that needs it stops the plan', async () => {
+  const { plan } = setup({
+    packages: [
+      ['lib', 'arm64', ok, '1.0'],
+      ['user', 'arm64', ok, '1.0'],
+    ],
+    simulations: {
+      'install lib:arm64-': demo(
+        'Remv user [1.0]\nRemv lib [1.0]',
+        '0 upgraded, 0 newly installed, 2 to remove',
+      ),
+    },
+  });
+  const reply = await plan({}, { 'lib:arm64': record });
+  expect(reply).toMatchObject({
+    kind: 'blocked',
+    reason: 'Apt would remove user:arm64, which no group selects.',
+  });
+  expect(step(reply, 'lib:arm64')).toMatchObject({ action: 'uninstall' });
+});
+
 test('holds and phased upgrades stay out of the request, and each says why', async () => {
   const upgrade = `Calculating upgrade...
 The following upgrades have been deferred due to phasing:
@@ -493,7 +554,7 @@ test('missing evidence gives a reason and never steps, while a handback still wo
     },
   };
   const good = await setup(world).plan({ base: ['app'] }, managed);
-  expect(good).toMatchObject({ reason: `${previewOnly} uninstall.`, steps: expect.any(Array) });
+  expect(good).toMatchObject({ kind: 'planned', steps: expect.any(Array) });
 
   const lost = setup(world);
   lost.files.delete('/lists/main');
@@ -763,6 +824,9 @@ Conf tool (2.0 Lab:lab [arm64])`,
   };
   const offer = (key: string, version: string) =>
     Object.assign(world.candidates, { [key]: { version } });
+  const simulate = (request: string, body: string, counts: string) => {
+    world.simulations[request] = demo(body, counts);
+  };
   const groups = { base: { packages: ['app', 'tool'] } };
   const apply = async (time = { startWithin: 60_000 }) => {
     const planned = await w.change(groups, { handBack: false, managed: {} });
@@ -775,7 +839,7 @@ Conf tool (2.0 Lab:lab [arm64])`,
     dpkg('app', ok, '1.0');
     dpkg('tool', ok, '2.0');
   };
-  return { ...w, apply, dpkg, finish, offer, packages, withdraw };
+  return { ...w, apply, dpkg, finish, offer, packages, simulate, withdraw };
 }
 
 test('apt gets the reviewed versions by name, and each package has its own result', async () => {
@@ -1451,5 +1515,109 @@ test('a package that the transaction left broken is not adopted', async () => {
       { outcome: 'verified' },
       { outcome: 'verified' },
     ],
+  });
+});
+
+/** The same transaction, with a managed package that lost its last selection. */
+function removalWorld(world: Partial<World> = {}) {
+  const w = transactionWorld(world);
+  w.dpkg('gone', ok, '1.0');
+  const removal = 'Remv gone [1.0]';
+  w.simulate('install gone:arm64-', removal, '0 upgraded, 0 newly installed, 1 to remove');
+  w.simulate(
+    'install app:arm64 tool:arm64 gone:arm64-',
+    `${removal}
+Inst lib (1.0 Lab:lab [all])
+Inst app (1.0 Lab:lab [arm64])
+Inst tool [1.0] (2.0 Lab:lab [arm64])`,
+    '1 upgraded, 2 newly installed, 1 to remove',
+  );
+  const managed = { 'gone:arm64': { ...record, adopted: true } };
+  const apply = async (packages = ['app', 'tool']) => {
+    const groups = { base: { packages } };
+    const planned = await w.change(groups, { handBack: false, managed });
+    expect(planned).toMatchObject({ kind: 'planned' });
+    const reviewed = 'steps' in planned ? planned.steps! : [];
+    return w.change(groups, { handBack: false, managed, reviewed }, { startWithin: 60_000 });
+  };
+  return { ...w, apply };
+}
+const removed = (name: string) => `${name} 1.0 arm64 none > - - none **REMOVE**`;
+
+test('one transaction uninstalls beside an install, and a removal that keeps configuration counts', async () => {
+  const w = removalWorld();
+  let asked: unknown;
+  w.apt.run = async (operands, { check }) => {
+    asked = operands;
+    expect(await check(listed(removed('gone'), ...reviewedList))).toBe(true);
+    w.finish();
+    w.dpkg('gone', 'deinstall ok config-files', '1.0');
+    return ran();
+  };
+  const reply = await w.apply();
+  expect(asked).toEqual(['app:arm64=1.0', 'tool:arm64=2.0', 'gone:arm64-']);
+  expect(reply).toMatchObject({
+    results: [
+      { key: 'app:arm64', outcome: 'verified' },
+      { key: 'tool:arm64', outcome: 'verified' },
+      {
+        after: { status: 'config-files' },
+        key: 'gone:arm64',
+        outcome: 'verified',
+        state: null,
+      },
+      { key: 'lib:arm64', outcome: 'verified' },
+    ],
+  });
+});
+
+test('an uninstall alone reads no paths, because dpkg removes nothing by itself then', async () => {
+  // The base has no path of its own, so any unpacked archive could make dpkg remove it.
+  const w = removalWorld({ paths: { base: ['/usr', '/usr/share'] } });
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(removed('gone')))).toBe(true);
+    w.dpkg('gone');
+    return ran();
+  };
+  expect(await w.apply([])).toMatchObject({
+    results: [{ after: { status: 'missing' }, outcome: 'verified', state: null }],
+  });
+  expect(w.calls.flat().filter((arg) => arg.includes('db-fsys'))).toEqual([]);
+});
+
+test.each<[string, string[], string]>([
+  ['would also remove another package', [removed('gone'), removed('base')], 'remove base:arm64'],
+  ['would keep the package', [...both('lib', '-', '1.0', 'all')], 'leave gone:arm64 as it is'],
+  [
+    'would upgrade the package instead',
+    [...both('gone', '1.0', '2.0')],
+    'change gone:arm64 from 1.0 to 2.0',
+  ],
+  [
+    'would remove another version',
+    ['gone 2.0 arm64 none > - - none **REMOVE**'],
+    'remove gone:arm64',
+  ],
+])('an uninstall that %s is refused under the lock', async (_case, lines, what) => {
+  const w = removalWorld();
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(...lines))).toBe(false);
+    return ran();
+  };
+  expect(await w.apply([])).toEqual({ kind: 'stale', reason: expect.stringContaining(what) });
+});
+
+test.each<[string, string, string]>([
+  ['did not start', ok, 'Apt did not change this package.'],
+  ['stopped halfway', 'deinstall reinstreq half-installed', 'dpkg left this package'],
+])('an uninstall that %s fails and keeps its record', async (_case, status, reason) => {
+  const w = removalWorld();
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(removed('gone')))).toBe(true);
+    w.dpkg('gone', status, '1.0');
+    return ran({ messages: 'E: Sub-process /usr/bin/dpkg returned an error code (1)' });
+  };
+  expect(await w.apply([])).toMatchObject({
+    results: [{ key: 'gone:arm64', outcome: 'failed', reason: expect.stringContaining(reason) }],
   });
 });

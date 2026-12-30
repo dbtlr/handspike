@@ -62,7 +62,7 @@ If the recipe account can already become root, for example through its own sudo 
 2. On the Node, approve that digest and each action the recipe may be asked for:
 
    ```sh
-   sudo handspike-agent approve apt --bundle <sha256> --action install --action upgrade --action adopt --action release
+   sudo handspike-agent approve apt --bundle <sha256> --action install --action upgrade --action uninstall --action adopt --action release
    ```
 
    A recipe can have actions that need no root by themselves, such as `adopt` in the `apt` recipe. Approve those as well. They run as root when an apply also has a marked action.

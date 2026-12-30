@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { keepConfiguration } from './apt-transaction.js';
 import type { RunApt } from './apt-transaction.js';
 
 const env = {
@@ -16,6 +17,15 @@ const options = [
   ['Dpkg::Options::', '--force-confdef'],
   ['Dpkg::Options::', '--force-confold'],
 ].flatMap(([name, value]) => ['-o', `${name}=${value}`]);
+
+/**
+ * For a run that uninstalls. A package can become protected after the review while its name and its
+ * version stay the same, so apt must refuse it also on a Node that lets it remove such packages.
+ */
+const keepProtected = ['allow-remove-essential', 'Force-Yes'].flatMap((name) => [
+  '-o',
+  `APT::Get::${name}=false`,
+]);
 
 /**
  * Apt runs this under its lock, with its final list on stdin, and goes on only if it succeeds. So
@@ -98,6 +108,9 @@ DPkg::Tools::Options::${file('check')}::Version "3";
         '-y',
         '-q',
         ...options,
+        ...keepConfiguration,
+        // Only an uninstall has no version.
+        ...(operands.every((operand) => operand.includes('=')) ? [] : keepProtected),
         '-c',
         file('check.conf'),
         ...hooks,
