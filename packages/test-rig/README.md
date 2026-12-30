@@ -185,7 +185,7 @@ The privileged change test starts its own rig of Debian and Ubuntu, and follows 
 HANDSPIKE_RIG=1 bun --bun vp test --run src/privileged.rig.test.ts
 ```
 
-The apt change test starts the same rig and lets the shipped recipe adopt, install, upgrade and hand back packages made for the test, with real apt and dpkg. It takes about three minutes, because it waits for a held lock once. Run it from `apps/agent`, also on an idle rig host:
+The apt change test starts the same rig and lets the shipped recipe adopt, install, upgrade, uninstall and hand back packages made for the test, with real apt and dpkg. It takes about six minutes. Run it from `apps/agent`, also on an idle rig host:
 
 ```sh
 HANDSPIKE_RIG=1 bun --bun vp test --run src/apt.rig.test.ts

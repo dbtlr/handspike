@@ -5,6 +5,11 @@ import { isAbsent, readArchive, readPackages, readPaths, snapshot, some } from '
 import type { Package, Reader } from './apt-native.js';
 
 export const target = z.strictObject({ architecture: z.string(), version: z.string() });
+/**
+ * An uninstall leaves configuration, also on a Node that purges by default. The list that apt gives
+ * to the check does not tell a purge from a removal, so nothing later could notice.
+ */
+export const keepConfiguration = ['-o', 'APT::Get::Purge=false'];
 
 export type AptRun = {
   /** Apt asked for the check, so it had its lock and knew what to do. */
@@ -123,7 +128,8 @@ async function drift(reader: Reader, steps: Step[]): Promise<string | Package[]>
 /**
  * The installed packages that dpkg could remove by itself during this transaction, which it does not
  * tell apt. It can do that once every path of a package also belongs to another one. The packages of
- * the transaction count with the paths of their archives. Undefined when a path cannot be read.
+ * the transaction count with the paths of their archives, and those that it uninstalls only as other
+ * owners. Undefined when a path cannot be read.
  */
 async function removable(
   reader: Reader,
@@ -140,7 +146,15 @@ async function removable(
       after.set(key, known.get(key));
     }
   }
-  for (const { file, key } of changes.values()) {
+  const archives = [...changes.values()].filter(({ to }) => to);
+  if (!archives.length) {
+    // dpkg does this only when it unpacks an archive.
+    return [];
+  }
+  for (const { key } of changes.values()) {
+    after.delete(key);
+  }
+  for (const { file, key } of archives) {
     // One at a time, because a large archive takes a processor to unpack.
     // eslint-disable-next-line no-await-in-loop
     const paths = await readArchive(reader, file);
@@ -314,6 +328,17 @@ function others(before: Package[], after: Package[], steps: Step[]) {
     : undefined;
 }
 
+/** Whether a package is now as its step intended. */
+function isDone(step: Step, row: Package) {
+  if (!changesPackage(step)) {
+    return isUnchanged(step, row);
+  }
+  const { architecture, installed, version } = row;
+  return step.proposed === null
+    ? isAbsent(row)
+    : installed && Bun.deepEquals({ architecture, version }, step.proposed);
+}
+
 /** What dpkg shows for each reviewed package after apt ended, whatever apt reported. */
 async function report<S>(
   reader: Reader,
@@ -339,15 +364,11 @@ async function report<S>(
       return { key, outcome: 'failed', reason };
     }
     const row = rows.get(key)!;
-    const { architecture, installed, version } = row;
-    const unchanged = isUnchanged(step, row);
-    const done = changesPackage(step)
-      ? installed && Bun.deepEquals({ architecture, version }, step.proposed)
-      : unchanged;
-    if (done) {
+    const { version } = row;
+    if (isDone(step, row)) {
       return { after: snapshot(row), key, outcome: 'verified', state: stateOf(step, row) };
     }
-    const reason = unchanged
+    const reason = isUnchanged(step, row)
       ? 'Apt did not change this package.'
       : `dpkg left this package ${row.status}${version ? ` at ${version}` : ''}. Check the logs of apt on the Node.`;
     return { key, outcome: 'failed', reason };
@@ -369,7 +390,7 @@ export async function transact<S>(
     native,
     patience,
     replan,
-    selected,
+    requested,
     startWithin,
     stateOf,
     steps,
@@ -379,8 +400,8 @@ export async function transact<S>(
     patience: Patience;
     /** The planner again, for a change that apt itself met first. */
     replan: () => Promise<Step[] | { blocked: string }>;
-    /** The steps that a group asks for. Apt chooses the others. */
-    selected: (step: Step) => boolean;
+    /** The steps to name to apt. It chooses the others. */
+    requested: (step: Step) => boolean;
     startWithin: number;
     stateOf: StateOf<S>;
     steps: Step[];
@@ -392,8 +413,10 @@ export async function transact<S>(
     return settleRecords(reader, { stateOf, steps });
   }
   const operands = due
-    .filter(selected)
-    .map((step) => `${step.key}=${target.parse(step.proposed).version}`);
+    .filter(requested)
+    .map(({ key, proposed }) =>
+      proposed === null ? `${key}-` : `${key}=${target.parse(proposed).version}`,
+    );
   let refused: Refusal | undefined;
   let before: Package[] | undefined;
   const attempt = async () =>

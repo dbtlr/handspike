@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { keepConfiguration } from './apt-transaction.js';
 import type { RunApt } from './apt-transaction.js';
 
 const env = {
@@ -98,6 +99,7 @@ DPkg::Tools::Options::${file('check')}::Version "3";
         '-y',
         '-q',
         ...options,
+        ...keepConfiguration,
         '-c',
         file('check.conf'),
         ...hooks,

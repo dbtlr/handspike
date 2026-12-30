@@ -71,7 +71,7 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   const note = (text: string) => process.stderr.write(`${machine.kind}: ${text}\n`);
   const w = workspace();
   cpSync(join(root, 'examples/inventory/recipes'), join(w.fleet, 'recipes'), { recursive: true });
-  // What the recipe manages stays selected, because it cannot uninstall yet.
+  // What the recipe manages stays selected, so that a case proposes only its own changes.
   const managed = new Set<string>();
   const declare = (declared: Record<string, string[]>) => {
     const groups = Object.fromEntries(
@@ -179,12 +179,12 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   expect(await plan(true)).toMatchObject({ planId: null, steps: [] });
   writeFileSync(join(w.fleet, 'fleet.json'), '{');
   await expect(plan()).rejects.toThrow();
-  // Without a selection only a handback is possible yet.
+  // Without a selection an uninstall is due, which root has not approved. A handback needs no root.
   declare({ base: ['own-a'] });
   expect(await plan()).toMatchObject({
     planId: null,
-    reason: expect.stringContaining('uninstall'),
-    steps: [{ action: null }, { action: 'uninstall', key: 'own-b:arm64' }],
+    reason: expect.stringContaining('not approved'),
+    steps: [{ action: null }, { action: 'uninstall', key: 'own-b:arm64', privileged: true }],
   });
   expect(await apply(true)).toMatchObject({
     outcome: 'verified',
@@ -225,6 +225,190 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   managed.clear();
   note('owed adoptions run only as reviewed, and a handback works beside unfinished work');
 
+  /** The states of packages in dpkg, without those that it does not know. */
+  const states = async (...names: string[]) =>
+    (
+      await must(
+        `dpkg-query -W ${fields('<Package> <db:Status-Status>')} ${names.join(' ')} 2>/dev/null || true`,
+      )
+    ).split('\n');
+  /** What a dropped selection does, with packages that no other case uses. */
+  async function uninstalls() {
+    const others = [...managed];
+    const only = (base: string[], more: string[] = []) =>
+      declare({ base: [...others, ...base], more });
+    // This Node purges by default, which would delete the configuration too.
+    await must(String.raw`mkdir -p /srv/files/un-app-1.0/{etc,DEBIAN}; echo x > /srv/files/un-app-1.0/etc/un-app; echo /etc/un-app > /srv/files/un-app-1.0/DEBIAN/conffiles
+echo 'APT::Get::Purge "true"; Binary::apt-get::APT::Get::Purge "true";' > /etc/apt/apt.conf.d/97purge
+deb un-lib 1.0 arm64; deb un-app 1.0 arm64 'Depends: un-lib\n'; deb un-both 1.0 arm64; deb un-next 1.0 arm64; index`);
+    only(['un-app', 'un-both'], ['un-both']);
+    expect((await apply()).outcome).toBe('verified');
+    await native();
+    only([], ['un-both', 'un-next']);
+    expect(await apply()).toMatchObject({
+      outcome: 'verified',
+      steps: [
+        { action: 'install', key: 'un-next:arm64' },
+        { action: 'uninstall', after: { status: 'config-files' }, key: 'un-app:arm64' },
+      ],
+    });
+    expect(await native()).toEqual({
+      log: ['install un-next:arm64 <none> 1.0', 'remove un-app:arm64 1.0 <none>'],
+      unfinished: [],
+    });
+    expect(await must('cat /etc/un-app; rm /etc/apt/apt.conf.d/97purge')).toBe('x');
+    expect(await states('un-app', 'un-both', 'un-lib')).toEqual([
+      'un-app config-files',
+      'un-both installed',
+      'un-lib installed',
+    ]);
+    note('a dropped package is uninstalled beside an install, and its configuration stays');
+
+    // Each of these would remove more than the review asked for. A handback is the way out.
+    await must(String.raw`deb un-base 1.0 arm64; deb un-user 1.0 arm64 'Depends: un-base\n'; index; apt-get install -y -q un-user >/dev/null
+echo 'APT::Get::AutomaticRemove "true";' > /etc/apt/apt.conf.d/97auto`);
+    only([]);
+    expect(await plan()).toMatchObject({
+      planId: null,
+      steps: expect.arrayContaining([
+        expect.objectContaining({ action: 'remove', key: 'un-lib:arm64' }),
+      ]),
+    });
+    await must('rm /etc/apt/apt.conf.d/97auto');
+    only(['un-base', 'apt', 'e2fsprogs'], ['un-both', 'un-next']);
+    expect((await apply()).outcome).toBe('verified');
+    only(['apt', 'e2fsprogs'], ['un-both', 'un-next']);
+    expect(await plan()).toMatchObject({
+      planId: null,
+      reason: 'Apt would remove un-user:arm64, which no group selects.',
+    });
+    only(['un-base'], ['un-both', 'un-next']);
+    expect(await plan()).toMatchObject({
+      planId: null,
+      reason: expect.stringMatching(
+        /remove apt:arm64, which is essential; remove e2fsprogs:arm64, which is essential/u,
+      ),
+    });
+    only([], ['un-both', 'un-next']);
+    expect((await apply(true)).steps.map(({ action, key }) => `${action} ${key}`)).toEqual([
+      'hand-back apt:arm64',
+      'hand-back e2fsprogs:arm64',
+      'hand-back un-base:arm64',
+    ]);
+    note('what apt protects, needs or would clean up stops the plan, and can be handed back');
+
+    // Removing one of two alternatives installs the other one, which the review shows.
+    await must(
+      String.raw`deb un-x 1.0 arm64; deb un-y 1.0 arm64; deb un-either 1.0 arm64 'Depends: un-x | un-y\n'; index; apt-get install -y -q un-either >/dev/null`,
+    );
+    only(['un-x']);
+    // The two packages that lost their group go in the same apply.
+    expect((await apply()).steps.map(({ action, key }) => `${action} ${key}`)).toEqual([
+      'adopt un-x:arm64',
+      'uninstall un-both:arm64',
+      'uninstall un-next:arm64',
+    ]);
+    only([]);
+    expect(await apply()).toMatchObject({
+      outcome: 'verified',
+      steps: [
+        { action: 'uninstall', key: 'un-x:arm64' },
+        { action: 'install', key: 'un-y:arm64' },
+      ],
+    });
+
+    // Another package starts to need it while apt waits for the lock.
+    await must(
+      String.raw`deb un-late 1.0 arm64; deb un-needs 1.0 arm64 'Depends: un-late\n'; index`,
+    );
+    only(['un-late']);
+    expect((await apply()).outcome).toBe('verified');
+    only([]);
+    await race('dpkg -i /srv/repo/pool/un-needs_1.0_arm64.deb');
+    expect(await apply()).toMatchObject({
+      needsReview: true,
+      outcome: 'stale',
+      reason: expect.stringContaining('remove un-needs:arm64'),
+    });
+    expect(await states('un-late', 'un-needs')).toEqual([
+      'un-late installed',
+      'un-needs installed',
+    ]);
+    await must('dpkg --purge un-needs >/dev/null');
+    expect((await apply()).outcome).toBe('verified');
+    note('an uninstall that would now take another package is refused under the lock');
+
+    // One package refuses to go, and another one breaks on the way.
+    await must(String.raw`mkdir -p /srv/files/un-{pre,post}-1.0/DEBIAN
+for s in pre post; do printf '#!/bin/sh\n[ ! -e /srv/out/stuck ]\n' > /srv/files/un-$s-1.0/DEBIAN/$s"rm"; chmod 755 /srv/files/un-$s-1.0/DEBIAN/$s"rm"; deb un-$s 1.0 arm64; done; index; touch /srv/out/stuck`);
+    only(['un-pre', 'un-post']);
+    expect((await apply()).outcome).toBe('verified');
+    only([]);
+    expect(await apply()).toMatchObject({
+      outcome: 'failed',
+      steps: [
+        {
+          key: 'un-post:arm64',
+          outcome: 'failed',
+          reasonForOutcome: expect.stringContaining('dpkg left this package'),
+        },
+        {
+          key: 'un-pre:arm64',
+          outcome: 'failed',
+          reasonForOutcome: 'Apt did not change this package.',
+        },
+      ],
+    });
+    expect(await plan()).toMatchObject({
+      planId: null,
+      reason: expect.stringContaining('un-post'),
+    });
+    await must('rm /srv/out/stuck; dpkg --remove --force-remove-reinstreq un-post >/dev/null 2>&1');
+    expect((await apply()).steps.map(({ action, key }) => `${action} ${key}`)).toEqual([
+      'release un-post:arm64',
+      'uninstall un-pre:arm64',
+    ]);
+    note('a failed uninstall keeps its record until the package is gone');
+
+    // Work for an absent Node uninstalls what was reviewed, also when the Agent restarts meanwhile.
+    await must(String.raw`mkdir -p /srv/files/un-away-{1,2}.0/DEBIAN; rm -f /srv/out/go
+for v in 1 2; do printf '#!/bin/sh\n[ "$1" = remove ] || exit 0\ntouch /srv/out/leaving\nwhile [ ! -e /srv/out/go ]; do sleep 0.1; done\n' > /srv/files/un-away-$v.0/DEBIAN/prerm; chmod 755 /srv/files/un-away-$v.0/DEBIAN/prerm; done
+deb un-away 1.0 arm64; index`);
+    only(['un-away']);
+    expect((await apply()).outcome).toBe('verified');
+    only([]);
+    const removeAfter = async (change: string) => {
+      const { planId } = await plan();
+      await must('systemctl stop handspike-agent');
+      await status('disconnected');
+      expect((await applyPlan(w.state, 'apt', planId!)).outcome).toBe('owed');
+      await must(`${change}; systemctl start handspike-agent`);
+    };
+    await removeAfter('deb un-away 2.0 arm64; index; apt-get install -y -q un-away >/dev/null');
+    expect(await ended()).toMatchObject({ needsReview: true, outcome: 'stale' });
+    expect(await states('un-away')).toEqual(['un-away installed']);
+    await removeAfter('true');
+    await expect
+      .poll(async () => must('ls /srv/out/leaving 2>/dev/null || true'), { timeout: 20_000 })
+      .toBe('/srv/out/leaving');
+    await must('systemctl restart handspike-agent; touch /srv/out/go');
+    expect(await ended()).toMatchObject({
+      outcome: 'verified',
+      steps: [{ action: 'uninstall', key: 'un-away:arm64', outcome: 'verified' }],
+    });
+    await must('rm /srv/out/go');
+    note('an owed uninstall runs only as reviewed, and once');
+
+    managed.clear();
+    for (const name of others) {
+      managed.add(name);
+    }
+    select();
+    expect((await plan()).steps.every((step) => step.action === null)).toBe(true);
+    await must(': > /srv/out/config');
+    await native();
+  }
+
   const missing = await (async () => {
     await must('deb ok-a 1.0 arm64; index');
     select('ok-a');
@@ -243,7 +427,7 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   await approve('install', 'upgrade');
   select('ok-a', 'own-a');
   expect(await plan()).toMatchObject({ planId: null, reason: expect.stringContaining('adopt') });
-  await approve('adopt', 'install', 'release', 'upgrade');
+  await approve('adopt', 'install', 'release', 'uninstall', 'upgrade');
 
   // An approved install with a new dependency, a name that ends in a suffix of apt, and an upgrade.
   await must(`deb ok-lib 1.0 all; deb ok-tool 1.0 arm64; deb ok++ 1.0 arm64; index
@@ -287,6 +471,33 @@ echo 'DPkg::Pre-Install-Pkgs:: "echo site-hook >> /srv/out/config";' > /etc/apt/
   );
   expect((await plan()).steps.every((step) => step.action === null)).toBe(true);
   note('an approved install with a new dependency matches the log of dpkg');
+
+  await must(
+    `deb ok-new 1.0 arm64; deb ok-tool 3.0 arm64 'Depends: ok-new\\n'; index; : > /srv/out/config`,
+  );
+  select();
+  expect(await apply()).toMatchObject({
+    outcome: 'verified',
+    steps: [
+      { action: 'upgrade', key: 'ok-tool:arm64', proposed: { version: '3.0' } },
+      {
+        action: 'install',
+        key: 'ok-new:arm64',
+        reason: expect.stringContaining('It stays unmanaged.'),
+      },
+    ],
+  });
+  note('an upgrade shows and installs the new library that it needs');
+
+  /** Run a command under the lock of dpkg, after the recipe has planned and while its apt waits. */
+  const race = async (change: string) => {
+    await must(`rm -f /run/race /srv/out/race
+cat > /srv/change <<'SH'\n${change}\nSH\nsystemd-run -q --collect race 'bash -e /srv/change'`);
+    await expect
+      .poll(async () => must('ls /run/race 2>/dev/null || true'), { timeout: 10_000 })
+      .toBe('/run/race');
+  };
+  await uninstalls();
 
   // Differences that appear after the last plan on the Node, while apt waits for the lock. The hooks
   // of the Node stay, and one of them runs the configuration script of every new package.
@@ -384,19 +595,9 @@ echo 'DPkg::Pre-Install-Pkgs:: "echo site-hook >> /srv/out/config";' > /etc/apt/
     const selected = name === 'a new hold' ? ['app', 'tool'] : ['app'];
     // eslint-disable-next-line no-await-in-loop
     await must(`rm -f /srv/repo/pool/{app,dep,lib,alt-a,alt-b}_*; deb dep 1.0 arm64; deb app 1.0 arm64 'Depends: dep\\n'; ${before}; index
-rm -f /run/race /srv/out/race; : > /srv/out/config`);
+: > /srv/out/config`);
     // eslint-disable-next-line no-await-in-loop
-    await must(
-      early.has(name)
-        ? change
-        : `cat > /srv/change <<'SH'\n${change}\nSH\nsystemd-run -q --collect race 'bash -e /srv/change'`,
-    );
-    if (!early.has(name)) {
-      // eslint-disable-next-line no-await-in-loop
-      await expect
-        .poll(async () => must('ls /run/race 2>/dev/null || true'), { timeout: 10_000 })
-        .toBe('/run/race');
-    }
+    await (early.has(name) ? must(change) : race(change));
     select(...selected);
     // eslint-disable-next-line no-await-in-loop
     await native();
@@ -487,6 +688,12 @@ path t-folder 1.0 usr/share/folder-data/a usr/share/folder-arm64/version; deb t-
     // eslint-disable-next-line no-await-in-loop
     expect(await database(), taker).toBe(known);
   }
+  // Dropping the managed package lets one apply remove it and install the one that takes over.
+  managed.delete('ok-tool');
+  select('t-managed');
+  expect(
+    (await apply()).steps.map(({ action, key, outcome }) => `${action} ${key} ${outcome}`),
+  ).toEqual(['install t-managed:arm64 verified', 'uninstall ok-tool:arm64 verified']);
   select('t-kept', 't-folder');
   expect(await apply()).toMatchObject({
     outcome: 'verified',
@@ -622,6 +829,23 @@ systemctl daemon-reload; systemctl start lab-user; sleep 1`);
   // Ubuntu ships needrestart, and Debian does not.
   expect(restarted).toBe(machine.kind === 'ubuntu');
   note(`a service that uses the upgraded library ${restarted ? 'restarted' : 'kept running'}`);
+
+  // A recipe that is gone removes nothing. An empty selection withdraws everything that is managed.
+  const full = await database();
+  writeFileSync(join(w.fleet, 'fleet.json'), JSON.stringify({ nodes: {}, recipes: {} }));
+  await expect(plan()).rejects.toThrow();
+  declare({ base: ['Not A Name'] });
+  expect(await plan()).toMatchObject({ planId: null, steps: [] });
+  expect(await database()).toBe(full);
+  declare({ base: [] });
+  const withdrawn = await apply();
+  expect(withdrawn.outcome).toBe('verified');
+  expect(withdrawn.steps.filter(({ action }) => !/^(?:release|uninstall)$/u.test(action!))).toEqual(
+    [],
+  );
+  expect((await plan()).steps).toEqual([]);
+  expect(await states('bystander', 'used')).toEqual(['bystander installed']);
+  note('an empty selection uninstalls what is managed and nothing else');
 }
 
 test.runIf(enabled)(

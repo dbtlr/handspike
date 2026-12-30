@@ -167,11 +167,40 @@ The last lost selection proposes uninstall even for an adopted item. If already 
 
 ## Debian and Ubuntu policy in the example
 
-The `apt` recipe previews and applies changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It can adopt, install, upgrade, release and hand back packages. It cannot uninstall one yet, so a preview with that action shows its steps with a reason and gets no plan ID. To clear such a step, select the package again or [hand it back](#release-without-an-uninstall). The recipe requires [exact review](#exact-review), so a Node that is away gets no ID once the Hub knows that.
+The `apt` recipe previews and applies changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It can adopt, install, upgrade, uninstall, release and hand back packages. The recipe requires [exact review](#exact-review), so a Node that is away gets no ID once the Hub knows that.
 
-Installing and upgrading need root. Every such step is a [privileged step](privileged.md), so the Node must approve this exact bundle first. `adopt`, `release` and `hand-back` change only what Handspike manages. An apply with nothing else runs under the recipe account and needs no approval. Beside an install or an upgrade the whole apply runs as root, so approve the actions `install`, `upgrade`, `adopt` and `release`. A plan with `--hand-back` never needs root.
+Installing, upgrading and uninstalling need root. Every such step is a [privileged step](privileged.md), so the Node must approve this exact bundle first. `adopt`, `release` and `hand-back` change only what Handspike manages. An apply with nothing else runs under the recipe account and needs no approval. Beside a privileged step the whole apply runs as root, so approve the actions `install`, `upgrade`, `uninstall`, `adopt` and `release`. A plan with `--hand-back` never needs root.
 
 A preview reads the local dpkg database and package lists as the opted-in account and asks apt to simulate one transaction for the whole declared list. It never refreshes the lists, takes no lock and writes nothing. The [age of the indexes](inventory.md#check-the-indexes) bounds what it can know.
+
+### From the first plan to a handback
+
+This example manages `curl`, which is already installed, and `jq`, which is not, on the Node `node-a`.
+
+1. [Prepare the Node](privileged.md#prepare-a-node) and [approve the bundle](privileged.md#approve-a-bundle) with the five actions above.
+2. Select the packages in `fleet.json`, for example `"base": { "input": { "packages": ["curl", "jq"] } }`.
+3. Preview, and review every step: the action, the version before, the proposed version and the reason.
+
+   ```sh
+   handspike plan --state ./hub --recipe apt --node node-a
+   ```
+
+   Here the plan adopts `curl` and installs `jq` with the libraries that it needs. If `curl` has a newer version, its step is `upgrade` instead. An upgrade that needs a new library shows both, and one approval covers them.
+
+4. Apply the plan with its ID, and read the outcome of each step.
+
+   ```sh
+   handspike apply --state ./hub --recipe apt --plan <id>
+   handspike history --state ./hub --recipe apt --node node-a
+   ```
+
+5. Preview again. Every step now has a null action, and there is no plan ID.
+6. To uninstall `jq`, remove it from every group that selects it, preview and apply. As long as one group selects a package, it stays.
+7. To keep a package but stop managing it, [hand it back](#release-without-an-uninstall) instead.
+
+Over operator MCP, call the tools `plan`, `apply` and `history` of `handspike mcp` with the same names as the options: `state`, `recipe`, `node`, `plan` and `hand-back`. The results are the same.
+
+If an attempt ends with `needsReview`, preview again and review the new steps. If it ends as `uncertain`, check the package on the Node with `dpkg --list` before you apply another plan.
 
 ### What each step means
 
@@ -182,7 +211,7 @@ There is one step per package that a group selects, that this recipe manages, or
 | `adopt` | A selected package is already installed. Manage it as it is. |
 | `install` | Install a missing selected package, or a new package that apt adds to the transaction. An added package stays unmanaged, and an old record of it is retired. |
 | `upgrade` | Move an installed package to a newer version. A selected package that is not managed yet is adopted with it. |
-| `uninstall` | Remove a managed package that no group selects any more, including an adopted one. |
+| `uninstall` | [Remove](#what-an-uninstall-leaves) a managed package that no group selects any more, including an adopted one. |
 | `release` | Such a package is already absent. Retire its record. |
 | `hand-back` | Release such a package and leave it installed. Only with `--hand-back`. |
 | `remove`, `downgrade`, `reinstall` | What apt would do beyond the request, to any package. These always stop the plan. |
@@ -192,12 +221,12 @@ Versions compare in Debian order, so `1:1.0` is newer than `9.0`. New packages c
 
 ### How a change runs
 
-All steps that change a package are one apt transaction. The recipe names each selected package among them, with its architecture and reviewed version. Apt chooses the rest, so the recipe checks the choice before dpkg starts:
+All steps that change a package are one apt transaction. The recipe names each selected package among them, with its architecture and reviewed version, and each package to uninstall. Apt chooses the rest, so the recipe checks the choice before dpkg starts:
 
 1. Apt takes dpkg’s frontend lock, reads the installed packages and works out the transaction. From here on no other apt or dpkg command can change a package.
 2. Before apt runs dpkg or any script of a package, it passes its final list to the recipe through `DPkg::Pre-Install-Pkgs` and waits.
 3. The recipe compares every entry with the reviewed steps: package, installed version, new version, architecture and direction. The list must hold every reviewed change and nothing else, so a package to adopt or release must not be in it. It also reads the dpkg database again. An unfinished package or one that waits for a trigger, a new hold, or an item with an action that is no longer as reviewed is a difference too, because the list does not show them all.
-4. The recipe looks for installed packages that dpkg could remove by itself, without telling apt. dpkg can do that once no path of a package belongs to it alone, apart from the root folder. So the recipe reads the paths of every installed package and of every archive in this transaction, for an install or an upgrade. It judges the state after the transaction: a package in it by the paths of its new archive, and any other by its installed paths. The same package of another architecture does not count as another owner, and a package without any path is not affected. If a package would have no path of its own left, the recipe refuses the transaction, also when a group selects that package or it is on hold. It refuses even where dpkg would keep the package, for example because another package needs it.
+4. The recipe looks for installed packages that dpkg could remove by itself, without telling apt. dpkg can do that once no path of a package belongs to it alone, apart from the root folder. So the recipe reads the paths of every installed package and of every archive in this transaction. A transaction that only uninstalls has no archive, and dpkg removes nothing by itself then, so the recipe skips this step. It judges the state after the transaction: a package in it by the paths of its new archive, and any other by its installed paths. The same package of another architecture does not count as another owner, and a package without any path is not affected. If a package would have no path of its own left, the recipe refuses the transaction, also when a group selects that package or it is on hold. It refuses even where dpkg would keep the package, for example because another package needs it.
 5. Only when all of it agrees does apt continue. If the recipe finds a difference, stops, or does not answer, apt ends without running dpkg.
 
 The check comes before every other `DPkg::Pre-Install-Pkgs` hook of the Node. Those still run after it. The Node’s own `DPkg::Pre-Invoke` hooks run before it, so they also run for a change that is then refused.
@@ -216,7 +245,7 @@ If dpkg did not start, this transaction changed no package. Apt may have downloa
 
 The recipe waits one minute for a lock that another package tool holds. If the lock is still held, the reason says that another package tool is working. Plan again when it has finished. After an interrupted dpkg command the Node needs a repair by hand. The recipe never runs `dpkg --configure -a` or any other repair.
 
-If the check allowed the transaction, the recipe waits until apt and every dpkg process it started have ended. Then it reads the dpkg database and reports each package by itself. A package is `verified` when it is `installed` with exactly the reviewed version and architecture. It is `failed` when it is as before or unfinished, and the reason says which. If the database cannot be read, or it cannot be established that dpkg has ended, every step is `uncertain`. One failing package script therefore gives a `partial` attempt with the other packages verified. The recipe also compares every other package with the listing that it read under the lock. If one has another state or version now, for example because its trigger failed, the attempt cannot be `verified`. Its reason names that package, but not the cause: apt has released the lock by then, so another package tool may have changed it. An unfinished package blocks the next plan until it is repaired.
+If the check allowed the transaction, the recipe waits until apt and every dpkg process it started have ended. Then it reads the dpkg database and reports each package by itself. A package is `verified` when it is `installed` with exactly the reviewed version and architecture. An uninstalled package is `verified` when dpkg no longer lists it or lists only its configuration files. A package is `failed` when it is as before or unfinished, and the reason says which. A failed uninstall keeps its record, so the next plan proposes it again. If the database cannot be read, or it cannot be established that dpkg has ended, every step is `uncertain`. One failing package script therefore gives a `partial` attempt with the other packages verified. The recipe also compares every other package with the listing that it read under the lock. If one has another state or version now, for example because its trigger failed, the attempt cannot be `verified`. Its reason names that package, but not the cause: apt has released the lock by then, so another package tool may have changed it. An unfinished package blocks the next plan until it is repaired.
 
 A package that you repair by hand, or whose result was `uncertain`, can be installed without being managed. Its next step is then `adopt`.
 
@@ -227,6 +256,13 @@ Adoptions and releases in the same apply count only with the transaction. If it 
 An apply with only such steps starts no apt transaction and waits for no lock. The Node still plans again first, as for every apply, so a missing index or unfinished work of dpkg ends it as `refused`, and a package that changed since the review ends it as `stale`. With `--hand-back` that plan reads only the dpkg database.
 
 Adopting does not touch the mark that apt keeps for automatically installed packages. If an adopted package has that mark and nothing needs it, `apt autoremove` or a tool that calls it can still remove it, and the next plan would install it again. To prevent this, run `apt-mark manual <package>` on the Node.
+
+### What an uninstall leaves
+
+- **Configuration files stay**, also on a Node whose apt purges by default. To delete them, run `apt-get purge <package>` on the Node afterwards.
+- **Dependencies stay.** The recipe never cleans up packages that nothing needs any more. If the Node sets `APT::Get::AutomaticRemove`, apt would remove them in the same transaction, so every plan with a change is stopped while there are any. Clean them up by hand, or drop that setting.
+- **Packages that need it are never removed with it.** The plan is stopped and its reason names them. Select the package again or [hand it back](#release-without-an-uninstall).
+- **Another package can take its place.** When an installed package needs one of two alternatives, removing one installs the other. The review shows it, and it stays unmanaged.
 
 ### Release without an uninstall
 
@@ -241,7 +277,10 @@ This releases every managed package of that Node that no group selects. It reads
 
 ### A package that dpkg could remove
 
-When a package takes over all files of another one, leave the first one out of the selection. If it comes in as a dependency, leave out the package that needs it. If the package to leave out is managed, drop it from every group and [hand it back](#release-without-an-uninstall), or keep it and hold its upgrade with `apt-mark hold`.
+When a package takes over all files of another one, leave one of the two out of the selection:
+
+- If the other one is managed, drop it from every group. The same apply then uninstalls it and installs the package that takes its files over.
+- Otherwise, leave out the package that takes the files over, or the one that needs it as a dependency. If that one is managed, drop it, which uninstalls it or [hands it back](#release-without-an-uninstall), or keep it and hold its upgrade with `apt-mark hold`.
 
 You can also remove the other package by hand first, but only if no group selects it, this recipe does not manage it and no installed package needs it. This is the only way when that package has no path of its own already, because then any change could remove it.
 
@@ -272,7 +311,7 @@ The preview shows the transaction and a reason when apt would:
 - upgrade, downgrade, reinstall or remove an installed package that no group selects, except the `uninstall` of a managed package
 - remove, downgrade or reinstall a selected package
 - change a package on hold in dpkg
-- remove a package that is marked as essential or protected.
+- remove a package that apt protects. These are the packages that dpkg marks as essential or protected, and others such as `apt` itself. To stop managing one, [hand it back](#release-without-an-uninstall).
 
 The preview gives a reason without steps when it lacks the evidence to compute them:
 
