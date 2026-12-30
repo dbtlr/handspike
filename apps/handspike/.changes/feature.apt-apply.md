@@ -1,5 +1,5 @@
 - Install, upgrade and uninstall packages with the apt example on Debian 13 and Ubuntu 26.04, exactly as you reviewed them. The recipe compares the final list of apt with the review while apt holds its lock. Any difference changes no package and asks for a new review. The recipe also refuses a change that would let dpkg remove another package by itself. History shows a result for each package, and names other packages that broke or changed meanwhile.
-- Uninstall a managed package with the apt example when its last group drops it. Its configuration files and its dependencies stay. A plan that would remove a package that apt protects, or one that another package needs, is stopped.
+- Uninstall a managed package with the apt example when its last group drops it. Its configuration files and its dependencies stay. A plan that would remove a package that apt protects, or that would take along another package that you still select or never managed, is stopped.
 - Adopt installed packages with the apt example, and release them from management with `--hand-back`. Neither changes a package or needs root by itself.
 - Let a recipe carry out all steps of an apply as one transaction with `applyAll`. A step after a failed one keeps its own result.
 - Give an apply 30 minutes instead of 5. A privileged change that has started gets 15 more to finish.

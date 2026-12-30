@@ -73,14 +73,14 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   cpSync(join(root, 'examples/inventory/recipes'), join(w.fleet, 'recipes'), { recursive: true });
   // What the recipe manages stays selected, so that a case proposes only its own changes.
   const managed = new Set<string>();
-  const declare = (declared: Record<string, string[]>) => {
+  const declare = (declared: Record<string, string[]>, on?: { tagsAny: string[] }) => {
     const groups = Object.fromEntries(
       Object.entries(declared).map(([name, packages]) => [name, { input: { packages } }]),
     );
     const nodes = { 'node-a': { account: 'builder', os: 'linux', tags: [] } };
     writeFileSync(
       join(w.fleet, 'fleet.json'),
-      JSON.stringify({ nodes, recipes: { apt: { groups } } }),
+      JSON.stringify({ nodes, recipes: { apt: { groups, ...(on ? { on } : {}) } } }),
     );
   };
   const select = (...packages: string[]) =>
@@ -289,6 +289,18 @@ echo 'APT::Get::AutomaticRemove "true";' > /etc/apt/apt.conf.d/97auto`);
         /remove apt:arm64, which is essential; remove e2fsprogs:arm64, which is essential/u,
       ),
     });
+    // These settings make apt hide its warning or stop before it simulates.
+    await must(
+      `echo 'APT::Get::Download-Only "true"; APT::Get::Assume-Yes "true"; quiet "2";' > /etc/apt/apt.conf.d/97quiet`,
+    );
+    expect(await plan()).toMatchObject({
+      planId: null,
+      reason: expect.stringContaining('remove apt:arm64, which is essential'),
+      steps: expect.arrayContaining([
+        expect.objectContaining({ action: 'uninstall', key: 'apt:arm64' }),
+      ]),
+    });
+    await must('rm /etc/apt/apt.conf.d/97quiet');
     only([], ['un-both', 'un-next']);
     expect((await apply(true)).steps.map(({ action, key }) => `${action} ${key}`)).toEqual([
       'hand-back apt:arm64',
@@ -830,22 +842,24 @@ systemctl daemon-reload; systemctl start lab-user; sleep 1`);
   expect(restarted).toBe(machine.kind === 'ubuntu');
   note(`a service that uses the upgraded library ${restarted ? 'restarted' : 'kept running'}`);
 
-  // A recipe that is gone removes nothing. An empty selection withdraws everything that is managed.
+  // A recipe that is gone removes nothing. One that no longer targets the Node is withdrawn there.
   const full = await database();
   writeFileSync(join(w.fleet, 'fleet.json'), JSON.stringify({ nodes: {}, recipes: {} }));
   await expect(plan()).rejects.toThrow();
   declare({ base: ['Not A Name'] });
   expect(await plan()).toMatchObject({ planId: null, steps: [] });
   expect(await database()).toBe(full);
-  declare({ base: [] });
+  declare({ base: ['bystander'] }, { tagsAny: ['nobody'] });
+  expect((await plan()).withdrawal).toBe(true);
   const withdrawn = await apply();
   expect(withdrawn.outcome).toBe('verified');
   expect(withdrawn.steps.filter(({ action }) => !/^(?:release|uninstall)$/u.test(action!))).toEqual(
     [],
   );
-  expect((await plan()).steps).toEqual([]);
+  // Nothing is managed there any more, so the recipe has no work for this Node.
+  expect((await planChanges(w.state, 'apt')).entries).toEqual([]);
   expect(await states('bystander', 'used')).toEqual(['bystander installed']);
-  note('an empty selection uninstalls what is managed and nothing else');
+  note('a withdrawal uninstalls what is managed and nothing else');
 }
 
 test.runIf(enabled)(

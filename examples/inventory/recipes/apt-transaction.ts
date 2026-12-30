@@ -136,6 +136,11 @@ async function removable(
   changes: Map<string, Entry>,
   { native, packages }: { native: string; packages: Package[] },
 ) {
+  const archives = [...changes.values()].filter(({ to }) => to);
+  if (!archives.length) {
+    // dpkg does this only when it unpacks an archive.
+    return [];
+  }
   const known = await readPaths(reader, native);
   if (!known) {
     return undefined;
@@ -145,11 +150,6 @@ async function removable(
     if (installed) {
       after.set(key, known.get(key));
     }
-  }
-  const archives = [...changes.values()].filter(({ to }) => to);
-  if (!archives.length) {
-    // dpkg does this only when it unpacks an archive.
-    return [];
   }
   for (const { key } of changes.values()) {
     after.delete(key);

@@ -45,8 +45,21 @@ function selections(groups: Context['groups'], native: string) {
   return wanted;
 }
 
+/**
+ * Settings of the Node that make a simulation say less. Apt leaves out its warning about protected
+ * packages when it only downloads or is very quiet, and with an assumed yes it ends before it
+ * simulates their removal. The real run keeps the settings of the Node.
+ */
+const sayEverything = [
+  'APT::Get::Download-Only=false',
+  'APT::Get::Assume-Yes=false',
+  // What apt uses by itself when its output is not a terminal.
+  'quiet=1',
+].flatMap((setting) => ['-o', setting]);
+
 function simulate(reader: Reader, ...args: string[]) {
-  return reader.read(['apt-get', ...memoryOnly, ...keepConfiguration, '--simulate', ...args]);
+  const options = [...memoryOnly, ...keepConfiguration, ...sayEverything];
+  return reader.read(['apt-get', ...options, '--simulate', ...args]);
 }
 
 /** What apt would leave of one package. A removal leaves nothing. */

@@ -226,7 +226,7 @@ All steps that change a package are one apt transaction. The recipe names each s
 1. Apt takes dpkg’s frontend lock, reads the installed packages and works out the transaction. From here on no other apt or dpkg command can change a package.
 2. Before apt runs dpkg or any script of a package, it passes its final list to the recipe through `DPkg::Pre-Install-Pkgs` and waits.
 3. The recipe compares every entry with the reviewed steps: package, installed version, new version, architecture and direction. The list must hold every reviewed change and nothing else, so a package to adopt or release must not be in it. It also reads the dpkg database again. An unfinished package or one that waits for a trigger, a new hold, or an item with an action that is no longer as reviewed is a difference too, because the list does not show them all.
-4. The recipe looks for installed packages that dpkg could remove by itself, without telling apt. dpkg can do that once no path of a package belongs to it alone, apart from the root folder. So the recipe reads the paths of every installed package and of every archive in this transaction. A transaction that only uninstalls has no archive, and dpkg removes nothing by itself then, so the recipe skips this step. It judges the state after the transaction: a package in it by the paths of its new archive, and any other by its installed paths. The same package of another architecture does not count as another owner, and a package without any path is not affected. If a package would have no path of its own left, the recipe refuses the transaction, also when a group selects that package or it is on hold. It refuses even where dpkg would keep the package, for example because another package needs it.
+4. The recipe looks for installed packages that dpkg could remove by itself, without telling apt. dpkg can do that once no path of a package belongs to it alone, apart from the root folder. So the recipe reads the paths of every installed package and of every archive in this transaction. A transaction that only uninstalls has no archive, and dpkg removes nothing by itself then, so the recipe skips this step. It judges the state after the transaction: a package in it by the paths of its new archive, and any other by its installed paths. A package to uninstall still counts as an owner of its paths, because dpkg can unpack an archive before it removes that package. The same package of another architecture does not count as another owner, and a package without any path is not affected. If a package would have no path of its own left, the recipe refuses the transaction, also when a group selects that package or it is on hold. It refuses even where dpkg would keep the package, for example because another package needs it.
 5. Only when all of it agrees does apt continue. If the recipe finds a difference, stops, or does not answer, apt ends without running dpkg.
 
 The check comes before every other `DPkg::Pre-Install-Pkgs` hook of the Node. Those still run after it. The Node’s own `DPkg::Pre-Invoke` hooks run before it, so they also run for a change that is then refused.
@@ -260,8 +260,8 @@ Adopting does not touch the mark that apt keeps for automatically installed pack
 ### What an uninstall leaves
 
 - **Configuration files stay**, also on a Node whose apt purges by default. To delete them, run `apt-get purge <package>` on the Node afterwards.
-- **Dependencies stay.** The recipe never cleans up packages that nothing needs any more. If the Node sets `APT::Get::AutomaticRemove`, apt would remove them in the same transaction, so every plan with a change is stopped while there are any. Clean them up by hand, or drop that setting.
-- **Packages that need it are never removed with it.** The plan is stopped and its reason names them. Select the package again or [hand it back](#release-without-an-uninstall).
+- **Dependencies stay.** The recipe never cleans up packages that nothing needs any more. If the Node sets `APT::Get::AutomaticRemove`, apt would remove them in the same transaction. That stops every plan while there are any, except a handback, and also an uninstall that would leave some. Drop that setting on the Node. Cleaning up by hand does not help such an uninstall, because its dependencies are needed until then.
+- **A package that needs it stops the plan**, unless that package lost its last selection too. Then one plan uninstalls both. The reason names the packages, or says that apt cannot satisfy the changes together. Select the package again, [hand it back](#release-without-an-uninstall), or drop the ones that need it.
 - **Another package can take its place.** When an installed package needs one of two alternatives, removing one installs the other. The review shows it, and it stays unmanaged.
 
 ### Release without an uninstall
@@ -281,8 +281,9 @@ When a package takes over all files of another one, leave one of the two out of 
 
 - If the other one is managed, drop it from every group. The same apply then uninstalls it and installs the package that takes its files over.
 - Otherwise, leave out the package that takes the files over, or the one that needs it as a dependency. If that one is managed, drop it, which uninstalls it or [hands it back](#release-without-an-uninstall), or keep it and hold its upgrade with `apt-mark hold`.
+- If apt adds the package that takes the files over because an uninstall needs a replacement, select the uninstalled package again or [hand it back](#release-without-an-uninstall).
 
-You can also remove the other package by hand first, but only if no group selects it, this recipe does not manage it and no installed package needs it. This is the only way when that package has no path of its own already, because then any change could remove it.
+If no group selects the other package, this recipe does not manage it and no installed package needs it, you can also remove it by hand first. For such a package this is the only way when it has no path of its own already, because then any install or upgrade could remove it.
 
 ### What else happens on the Node
 

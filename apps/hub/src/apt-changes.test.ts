@@ -228,7 +228,15 @@ Conf tool+ (1.0 Lab:lab [arm64])`,
   for (const args of apt) {
     expect(args.join(' ')).toContain('Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=');
     // A Node that purges by default would delete configuration, and the list of apt does not tell.
-    expect(args.includes('--simulate')).toBe(args.includes('APT::Get::Purge=false'));
+    // Three other settings hide the warning about protected packages, or end apt before it simulates.
+    for (const setting of [
+      'APT::Get::Purge=false',
+      'APT::Get::Download-Only=false',
+      'APT::Get::Assume-Yes=false',
+      'quiet=1',
+    ]) {
+      expect(args.includes('--simulate')).toBe(args.includes(setting));
+    }
     expect(args.some((arg) => ['--simulate', 'policy', 'indextargets'].includes(arg))).toBe(true);
   }
 });
@@ -1563,7 +1571,7 @@ test('one transaction uninstalls beside an install, and a removal that keeps con
   });
 });
 
-test('an uninstall alone reads no archive, because dpkg removes nothing by itself then', async () => {
+test('an uninstall alone reads no paths, because dpkg removes nothing by itself then', async () => {
   // The base has no path of its own, so any unpacked archive could make dpkg remove it.
   const w = removalWorld({ paths: { base: ['/usr', '/usr/share'] } });
   w.apt.run = async (_operands, { check }) => {
@@ -1574,6 +1582,7 @@ test('an uninstall alone reads no archive, because dpkg removes nothing by itsel
   expect(await w.apply([])).toMatchObject({
     results: [{ after: { status: 'missing' }, outcome: 'verified', state: null }],
   });
+  expect(w.calls.flat().filter((arg) => arg.includes('db-fsys'))).toEqual([]);
 });
 
 test.each<[string, string[], string]>([
