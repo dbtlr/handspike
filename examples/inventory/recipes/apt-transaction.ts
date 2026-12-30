@@ -328,8 +328,16 @@ async function report<S>(
     throw new Error('Cannot read the dpkg package database');
   }
   const rows = new Map(listing.packages.map((row) => [row.key, row]));
+  // A hook of the Node that runs after the check can still stop apt.
+  const refused = steps
+    .filter(changesPackage)
+    .every((step) => isUnchanged(step, rows.get(step.key)!));
   const results = steps.map((step): Reported<S> => {
     const { key } = step;
+    if (refused && !changesPackage(step)) {
+      const reason = 'Apt changed no package of this plan. This record stays as it was.';
+      return { key, outcome: 'failed', reason };
+    }
     const row = rows.get(key)!;
     const { architecture, installed, version } = row;
     const unchanged = isUnchanged(step, row);
@@ -352,7 +360,7 @@ export type Patience = { everyMs: number; forMs: number };
 
 /**
  * Carry out the reviewed steps, or change nothing. Apt gets those that change a package as one
- * transaction. The others count only if that one runs and leaves their packages as they were.
+ * transaction. The others count only if that one changes something and leaves their packages alone.
  */
 export async function transact<S>(
   reader: Reader,

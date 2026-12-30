@@ -1245,7 +1245,7 @@ function recordsWorld(world: Partial<World> = {}) {
   return { ...w, apply };
 }
 
-test('an adoption records the installed package for every group and never runs apt', async () => {
+test('an adoption records the installed package for every group and starts no transaction', async () => {
   const w = recordsWorld();
   const groups = { base: ['kept', 'shared'], more: ['shared'] };
   const reply = await w.apply(groups, {});
@@ -1410,6 +1410,27 @@ test('a package to adopt that changed before the lock stops the whole apply', as
   expect(await w.apply()).toEqual({
     kind: 'stale',
     reason: 'Changed on the Node since the review: kept:arm64.',
+  });
+});
+
+test('a transaction that apt refuses after the check adopts and releases nothing', async () => {
+  const w = mixedWorld();
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(...reviewedList))).toBe(true);
+    // A hook of the Node that runs after the check fails, so apt ends without dpkg.
+    return ran({ messages: 'E: Failure running script /usr/bin/hook' });
+  };
+  const unchanged = { outcome: 'failed', reason: 'Apt did not change this package.' };
+  const kept = { outcome: 'failed', reason: expect.stringContaining('This record stays') };
+  expect(await w.apply()).toMatchObject({
+    kind: 'applied',
+    results: [
+      { key: 'app:arm64', ...unchanged },
+      { key: 'kept:arm64', ...kept },
+      { key: 'tool:arm64', ...unchanged },
+      { key: 'stale:arm64', ...kept },
+      { key: 'lib:arm64', ...unchanged },
+    ],
   });
 });
 

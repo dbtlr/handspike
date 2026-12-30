@@ -222,7 +222,9 @@ A package that you repair by hand, or whose result was `uncertain`, can be insta
 
 Selected packages come under management with their result: a newly installed one as installed by Handspike, and an upgraded one that was not managed as adopted. A package that apt adds stays unmanaged.
 
-Adoptions and releases in the same apply count only with the transaction. If it is refused, no record changes. If it ran, each of them is `verified` when its package is still as it was reviewed, and `failed` otherwise. An apply with only such steps does not run apt or wait for a lock. It reads the dpkg database and ends as `stale` if one of the packages changed since the review.
+Adoptions and releases in the same apply count only with the transaction. If it is refused, or changes none of its packages, no record changes and these steps are `unattempted` or `failed`. If it changed at least one, each of them is `verified` when its own package is still as it was reviewed, and `failed` otherwise.
+
+An apply with only such steps starts no apt transaction and waits for no lock. The Node still plans again first, as for every apply, so a missing index or unfinished work of dpkg ends it as `refused`, and a package that changed since the review ends it as `stale`. With `--hand-back` that plan reads only the dpkg database.
 
 Adopting does not touch the mark that apt keeps for automatically installed packages. If an adopted package has that mark and nothing needs it, `apt autoremove` or a tool that calls it can still remove it, and the next plan would install it again. To prevent this, run `apt-mark manual <package>` on the Node.
 
@@ -239,7 +241,7 @@ This releases every managed package of that Node that no group selects. It reads
 
 ### A package that dpkg could remove
 
-When a package takes over all files of another one, leave the first one out of the selection. If it comes in as a dependency, leave out the package that needs it. That is not possible for a managed package, because the recipe cannot uninstall yet, so hold its upgrade with `apt-mark hold`.
+When a package takes over all files of another one, leave the first one out of the selection. If it comes in as a dependency, leave out the package that needs it. If the package to leave out is managed, drop it from every group and [hand it back](#release-without-an-uninstall), or keep it and hold its upgrade with `apt-mark hold`.
 
 You can also remove the other package by hand first, but only if no group selects it, this recipe does not manage it and no installed package needs it. This is the only way when that package has no path of its own already, because then any change could remove it.
 

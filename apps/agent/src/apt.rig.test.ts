@@ -251,6 +251,16 @@ apt-get install -y -q ok-tool >/dev/null; deb ok-tool 2.0 arm64; deb ok-a 1.1 ar
 echo 'DPkg::Pre-Install-Pkgs:: "echo site-hook >> /srv/out/config";' > /etc/apt/apt.conf.d/98lab`);
   await native();
   select('ok-a', 'ok++', 'ok-tool', 'own-a');
+  // A hook of the Node that runs after the check stops apt, so the adoption does not count either.
+  await must(`echo 'DPkg::Pre-Install-Pkgs:: "/bin/false";' > /etc/apt/apt.conf.d/99refuse`);
+  const intact = await database();
+  const refused = await apply();
+  expect(refused.outcome).toBe('failed');
+  expect(refused.steps.map((step) => step.outcome)).toEqual(refused.steps.map(() => 'failed'));
+  expect(await native()).toEqual({ log: [], unfinished: [] });
+  expect(await database()).toBe(intact);
+  await must('rm /etc/apt/apt.conf.d/99refuse; : > /srv/out/config');
+  note('a hook that stops apt after the check leaves every record as it was');
   const good = await apply();
   expect(good).toMatchObject({
     outcome: 'verified',
