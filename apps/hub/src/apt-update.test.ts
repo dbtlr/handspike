@@ -1,5 +1,6 @@
 import type { Item, TaskReply } from '@handspike/api/tasks.js';
 import { expect, test } from 'vite-plus/test';
+import { z } from 'zod';
 
 import { both, demo, listed, ok, ran, setup } from './apt.fixture.js';
 import type { World } from './apt.fixture.js';
@@ -23,7 +24,7 @@ const installed = (...names: string[]): World['packages'] =>
 /** `app` and `tool` are managed. An upgrade of `app` also moves `libapp`, built from its source. */
 function world(more: Partial<World> = {}) {
   const packages = more.packages ?? installed('app', 'libapp', 'tool', 'other');
-  const w = setup({
+  const tables = {
     candidates: newer('app', 'libapp', 'tool', 'other'),
     sources: { app: 'app-src', libapp: 'app-src' },
     ...more,
@@ -33,13 +34,14 @@ function world(more: Partial<World> = {}) {
       'install tool:arm64': upgraded('tool'),
       ...more.simulations,
     },
-  });
+  };
+  const w = setup(tables);
   /** Replace the dpkg line of a package. */
   const dpkg = (name: string, status: string, version: string) => {
     const index = packages.findIndex(([known]) => known === name);
     packages.splice(index === -1 ? packages.length : index, 1, [name, 'arm64', status, version]);
   };
-  return { ...w, dpkg, packages };
+  return { ...w, dpkg, packages, tables };
 }
 type Asked = Parameters<ReturnType<typeof world>['update']>[0];
 const base = { groups: { base: ['app', 'tool'] }, managed: managed('app', 'tool') };
@@ -326,6 +328,7 @@ test('the record of another managed package follows, and a broken one is named',
   });
 });
 
+const proposalOf = ({ proposed }: Item) => z.record(z.string(), z.json()).parse(proposed);
 test.each<[string, (item: Item) => Item, Partial<Asked>, string]>([
   ['another action', (item) => ({ ...item, action: 'uninstall' }), {}, 'can only upgrade'],
   ['a scheduled run', (item) => item, { schedule: 'nightly' }, 'schedule'],
@@ -345,7 +348,7 @@ test.each<[string, (item: Item) => Item, Partial<Asked>, string]>([
   ['a key that dpkg does not know', (item) => ({ ...item, key: '-o' }), {}, 'does not cover'],
   [
     'a lower version',
-    (item) => ({ ...item, proposed: { also: {}, architecture: 'arm64', version: '1.0' } }),
+    (item) => ({ ...item, proposed: { ...proposalOf(item), version: '1.0' } }),
     {},
     'differs from the plan',
   ],
@@ -468,6 +471,74 @@ test('a difference under the lock, a busy lock and a failed script each say what
     also: [{ key: 'libapp:arm64' }],
     outcome: 'failed',
     reason: 'Apt did not change this package.',
+  });
+});
+
+test.each([false, true])(
+  'a new version that is withdrawn is no upgrade by anybody (during the wait: %s)',
+  async (during) => {
+    const w = world();
+    const item = itemOf(await w.update(base), 'app:arm64');
+    const withdraw = () => {
+      w.tables.candidates = Object.assign(w.tables.candidates, { 'app:arm64': { version: '1.0' } });
+    };
+    w.apt.run = async () => {
+      withdraw();
+      // The version that apt was asked for is gone, so it ends before it asks.
+      return ran({ asked: false });
+    };
+    if (!during) {
+      withdraw();
+    }
+    expect(await w.update({ ...base, item })).toMatchObject({
+      result: {
+        outcome: 'failed',
+        reason: expect.stringMatching(/differs from the plan.*No package changed\.$/u),
+      },
+    });
+  },
+);
+
+test.each([
+  ['unpacks a newer version', 'install ok unpacked', '9.0'],
+  ['purges it', 'unknown ok not-installed', ''],
+])('a tool that %s right afterwards changes no claim', async (_case, dpkgStatus, version) => {
+  const w = world();
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(...appList))).toBe(true);
+    w.dpkg('app', ok, '2.0');
+    w.dpkg('libapp', ok, '2.0');
+    // The first listing from here on judges the upgrade. The other tool comes before the second.
+    let listings = 0;
+    const { calls } = w;
+    calls.push = (...args) => {
+      if (args[0]?.[1] === '--print-architecture' && (listings += 1) === 2) {
+        w.dpkg('app', dpkgStatus, version);
+      }
+      return Array.prototype.push.apply(calls, args);
+    };
+    return ran();
+  };
+  expect(await act(w)).toMatchObject({
+    after: { status: 'installed', upgradeCommandRan: true, version: '2.0' },
+    outcome: 'verified',
+    state: { version: '2.0' },
+  });
+});
+
+test('an upgrade that its publisher stops during the wait does not run', async () => {
+  const w = world();
+  w.apt.run = async (_operands, { check }) => {
+    Object.assign(w.tables.candidates, { 'app:arm64': { phased: true, version: '2.0' } });
+    Object.assign(w.tables.simulations, {
+      upgrade: `The following upgrades have been deferred due to phasing:\n  app\n${demo('', '0 upgraded, 0 newly installed, 0 to remove')}`,
+    });
+    expect(await check(listed(...appList))).toBe(false);
+    return ran();
+  };
+  expect(await act(w)).toMatchObject({
+    outcome: 'failed',
+    reason: expect.stringMatching(/Released in phases.*app:arm64\. No package changed\.$/u),
   });
 });
 

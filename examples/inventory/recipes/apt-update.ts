@@ -207,6 +207,10 @@ const unchanged = (reason: string): Result => ({
     : brief(reason, ' No package changed.'),
 });
 
+const differs =
+  'The package, its offer or what apt would change with it differs from the plan. Run the task again.';
+const versioned = z.looseObject({ version: z.string() });
+
 /**
  * Upgrade one package as root. The item comes from the recipe account, so nothing in it is trusted:
  * the Node is read again, every rule of the planner holds again, and the item can only narrow that.
@@ -236,39 +240,66 @@ async function upgrade(
       ? { facts, ...(await propose(reader, facts, item.key)) }
       : { blocked: 'This run does not cover the package.' };
   };
-  /** Another tool or an earlier item brought the package to the offered version. */
-  const settled = (now: Awaited<ReturnType<typeof look>>): Result | undefined => {
+  type Look = Awaited<ReturnType<typeof look>>;
+  /**
+   * Another tool or an earlier item brought the package to the offered version. When it still has the
+   * version of the plan, only its offer went away.
+   */
+  const settled = (now: Look): Result | undefined => {
     if ('blocked' in now || now.item.state === undefined) {
       return undefined;
     }
-    const after = { ...snapshot(now.facts.rows.get(item.key)!), upgradeCommandRan: false };
-    return { after, outcome: 'verified', state: state.parse(now.item.state) };
+    const row = now.facts.rows.get(item.key)!;
+    const { data } = versioned.safeParse(item.before);
+    return data && data.version !== row.version
+      ? {
+          after: { ...snapshot(row), upgradeCommandRan: false },
+          outcome: 'verified',
+          state: state.parse(now.item.state),
+        }
+      : undefined;
+  };
+  /** Why the upgrade that was planned must not run, or undefined. */
+  const refusal = (now: Look) => {
+    if ('blocked' in now) {
+      return now.blocked;
+    }
+    if (now.steps) {
+      return isAsPlanned(item, now.item) ? undefined : differs;
+    }
+    return now.item.state === undefined ? now.item.reason : differs;
   };
 
   if (item.action !== 'upgrade') {
     return unchanged('This task can only upgrade.');
   }
   const now = await look();
-  if ('blocked' in now) {
-    return unchanged(now.blocked);
+  const reason = refusal(now);
+  if (reason !== undefined || 'blocked' in now || !now.steps) {
+    return settled(now) ?? unchanged(reason ?? differs);
   }
   const { facts, steps } = now;
-  if (!steps) {
-    return settled(now) ?? unchanged(now.item.reason);
-  }
-  if (!isAsPlanned(item, now.item)) {
-    return unchanged(
-      'The package, its offer or what apt would change with it differs from the plan. Run the task again.',
-    );
-  }
 
+  let stopped: string | undefined;
+  /** Apt compares neither offers nor phases under its lock, so look once more when it has it. */
+  const checked: RunApt = async (operands, { check, startWithin: left }) =>
+    runApt(operands, {
+      check: async (list) => {
+        stopped = refusal(await look());
+        return stopped === undefined && check(list);
+      },
+      startWithin: left,
+    });
   const { managed, native, wanted } = facts;
-  const ended = await transact<null>(reader, runApt, {
+  const ended = await transact<null>(reader, checked, {
     native,
     patience,
     replan: async () => {
       const again = await look();
-      return 'blocked' in again ? again : (again.steps ?? { blocked: again.item.reason });
+      const blocked = refusal(again);
+      return blocked === undefined && 'steps' in again
+        ? again.steps
+        : { blocked: blocked ?? differs };
     },
     requested: ({ key }) => key === item.key,
     startWithin: startBefore - performance.now(),
@@ -276,7 +307,7 @@ async function upgrade(
     steps,
   });
   if (ended.kind !== 'applied') {
-    return settled(await look()) ?? unchanged(ended.reason);
+    return settled(await look()) ?? unchanged(stopped ?? ended.reason);
   }
 
   const listing = await readPackages(reader, [item.key]);
@@ -314,13 +345,13 @@ async function upgrade(
     .map((other) => `${other.key} (${other.status})`);
   return {
     after: {
-      ...snapshot(row),
+      ...z.record(z.string(), z.json()).parse(own.after),
       ...(unfinished.length ? { unfinished } : {}),
       upgradeCommandRan: true,
     },
     also,
     outcome: 'verified',
-    state: recorded(item.key, row.version!),
+    state: recorded(item.key, steps.find((step) => step.key === item.key)!.proposed.version),
   };
 }
 

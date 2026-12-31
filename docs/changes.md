@@ -204,7 +204,7 @@ If an attempt ends with `needsReview`, preview again and review the new steps. I
 
 ### What each step means
 
-There is one step per package that a group selects, that this recipe manages, or that apt would change. The key is the `name:architecture` of the inventory. `before` holds the architecture, status, hold and version now. `proposed` holds the architecture and version that apt would leave, or null for a removal. The reason names the groups that select the package. For any other package it says that the last selection was lost or that apt adds or changes the package for this plan. It also says when a step brings a package under management. Steps for selected and managed packages come first.
+There is one step per package that a group selects, that this recipe manages, or that apt would change. The key is the `name:architecture` of the inventory. `before` holds the architecture, status, hold and version now. `proposed` holds the architecture and version that apt would leave, or null for a removal. The reason names the groups that select the package. For any other package it says that the last selection was lost, that the package is [from the same source](#packages-from-the-same-source) as one that this plan upgrades, or that apt adds or changes the package for this plan. It also says when a step brings a package under management. Steps for selected and managed packages come first.
 
 | Action | Meaning |
 | --- | --- |

@@ -232,8 +232,9 @@ An item is held, and its reason says why, when:
 - the upgrade needs new packages. The reason lists all of them. [Review a plan](changes.md#debian-and-ubuntu-policy-in-the-example), which can install them together with the upgrade.
 - the upgrade would remove, downgrade or reinstall a package, or would upgrade one that is on hold, that is phased and not offered to this machine yet, or that is in neither of the two groups above.
 - apt cannot satisfy its dependencies.
+- the versions, the simulation or the phasing that apt reports cannot be read in full.
 
-The run on that Node is refused when dpkg has unfinished work or a required index is missing, as for [a plan](changes.md#why-a-plan-is-stopped).
+The run on that Node is refused when the dpkg database cannot be read, dpkg has unfinished work or a required index is missing, as for [a plan](changes.md#why-a-plan-is-stopped).
 
 The task never refreshes the package lists, also not in a run. It offers what the Node's own `apt-get update` last found. Many Nodes run that daily, for example when `unattended-upgrades` is set up. To see whether a Node does, run `apt-config dump APT::Periodic::Update-Package-Lists` there. The [dates of the indexes](inventory.md#check-the-indexes) do not tell when a refresh last succeeded.
 
@@ -244,15 +245,15 @@ As root, the recipe trusts no part of the item. It reads the Node again and work
 1. Before anything else, also before it reports a package as already upgraded, it checks that the action is `upgrade`, that no schedule asked for the run, that dpkg has no unfinished work, that the indexes are present, and that this run covers the package. The package must be installed, managed and selected by a group.
 2. Every rule of [what runs and what is held](#what-runs-and-what-is-held) must hold again for what apt would do now, for the package and for each other one. The list in the item can only narrow that: apt may upgrade no package that the item does not list. One that is listed and has moved meanwhile may be missing.
 3. The package must still be as it was planned, and the offered version the same.
-4. It carries out the transaction with the [same check under the lock of dpkg](changes.md#how-a-change-runs) as a reviewed change.
+4. It carries out the transaction with the [same check under the lock of dpkg](changes.md#how-a-change-runs) as a reviewed change. While apt holds that lock, the recipe also checks steps 1 to 3 again, because an offer or its phasing can change during the wait.
 
 The first row that applies gives the result:
 
 | What happened | Result of the item |
 | --- | --- |
 | A check of step 1 failed. | `failed`, and no package changed |
-| The package is at the version that apt offers now, and this action did not upgrade it. An automatic update or an earlier item did, also while this one waited for the lock. | `verified`, with `upgradeCommandRan: false` in `after`. Handspike does not claim that upgrade. |
-| The package or its offer changed since the plan, it is held now, or apt would change a package that the item does not list. | `failed`, and no package changed. Run the task again. |
+| The package has another version than in the plan, it is the one that apt offers now, and this action did not upgrade it. An automatic update or an earlier item did, also while this one waited for the lock. | `verified`, with `upgradeCommandRan: false` in `after`. Handspike does not claim that upgrade. |
+| The package or its offer changed since the plan, it is held now, a listed package has another offer or changed while this action waited for the lock, or apt would change a package that the item does not list. | `failed`, and no package changed. Run the task again. |
 | Another package tool kept its lock for a minute, the time to start was over, a download failed, an archive could not be read, [dpkg could remove a package by itself](changes.md#a-package-that-dpkg-could-remove), or apt ended without a start. | `failed`, and no package changed |
 | Apt ran, and dpkg shows the package installed with the offered version. | `verified`, with `upgradeCommandRan: true` in `after` |
 | Apt ran, and the package is as it was before or unfinished. | `failed`. The reason says which. |
@@ -260,7 +261,7 @@ The first row that applies gives the result:
 
 When no package changed, the reason of a `failed` item says so.
 
-`also` in the result lists every other package whose version or status changed during the action, before and after. Another package tool can have caused such a change. If another package is unfinished afterwards, the item can still be `verified`, and so can a run in which nothing else follows. `after.unfinished` then names that package. Repair it before the next run.
+When apt ran, `also` in the result lists every other package whose version or status changed during the action, before and after. Another package tool can have caused such a change. If another package is unfinished afterwards, the item can still be `verified`, and so can a run in which nothing else follows. `after.unfinished` then names that package. Repair it before the next run.
 
 ## Homebrew policy in the example
 

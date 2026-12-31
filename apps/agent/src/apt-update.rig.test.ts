@@ -243,7 +243,22 @@ deb ord 5.0 arm64; rm /srv/post/ord; index`);
   });
   expect((await native()).log).toEqual(['upgrade ord:arm64 5.0 6.0']);
   await must('apt-mark unhold ord >/dev/null');
-  note('an upgrade by another tool is not claimed, and a new hold stops this one');
+  // The publisher takes a version back, or stops its release, also while apt waits.
+  await race('rm /srv/repo/pool/ord_7.0_arm64.deb; index');
+  expect(await update({ packages: ['ord'] })).toMatchObject({
+    outcome: 'failed',
+    steps: [{ reasonForOutcome: expect.stringContaining('differs from the plan') }],
+  });
+  await must('deb ord 7.0 arm64; index');
+  await race(String.raw`deb ord 7.0 arm64 'Phased-Update-Percentage: 0\n'; index`);
+  expect(await update({ packages: ['ord'] })).toMatchObject({
+    outcome: 'failed',
+    steps: [{ reasonForOutcome: expect.stringContaining('Released in phases') }],
+  });
+  expect((await native()).log).toEqual([]);
+  note(
+    'an upgrade by another tool is not claimed, and a new hold, a lost offer or a stopped release ends this one',
+  );
 
   // A trigger of another package breaks. The upgrade counts, and the next item changes nothing.
   await must(String.raw`mkdir -p /srv/files/trig-1.0/DEBIAN /srv/files/ord-8.0/usr/share/lab-trig

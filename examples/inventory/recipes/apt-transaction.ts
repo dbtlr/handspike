@@ -89,7 +89,7 @@ const wording = ({ from, key, to }: Entry) => {
     : `change ${key} from ${from} to ${to.version}`;
 };
 
-/** Whether dpkg still shows this package as it was reviewed. A missing one has no architecture. */
+/** Whether dpkg still shows this package as it was planned. A missing one has no architecture. */
 function isUnchanged(step: Step, row: Package) {
   const { data } = z.looseObject({ architecture: z.string() }).safeParse(step.before);
   const now = snapshot(row);
@@ -99,7 +99,7 @@ function isUnchanged(step: Step, row: Package) {
   );
 }
 
-/** Name the steps whose package is not as it was reviewed. */
+/** Name the steps whose package is not as it was planned. */
 function movedSince(steps: Step[], packages: Package[]) {
   const rows = new Map(packages.map((row) => [row.key, row]));
   const moved = steps.filter((step) => !isUnchanged(step, rows.get(step.key)!));
@@ -108,7 +108,7 @@ function movedSince(steps: Step[], packages: Package[]) {
     : undefined;
 }
 
-/** Say how the packages on the Node differ from the ones that were reviewed, or list them. */
+/** Say how the packages on the Node differ from the ones that were planned, or list them. */
 async function drift(reader: Reader, steps: Step[]): Promise<string | Package[]> {
   const listing = await readPackages(
     reader,
@@ -252,7 +252,7 @@ async function explain(
     const reason = 'Another package tool is working on the Node. Try again when it has finished.';
     return { kind: 'blocked', reason };
   }
-  // The texts of apt differ by release, so look for what changed since the review instead.
+  // The texts of apt differ by release, so look for what changed since the plan instead.
   const moved = await drift(reader, steps);
   if (typeof moved === 'string') {
     return stale(moved);
@@ -338,7 +338,7 @@ function isDone(step: Step, row: Package) {
     : installed && Bun.deepEquals({ architecture, version }, step.proposed);
 }
 
-/** What dpkg shows for each reviewed package after apt ended, whatever apt reported. */
+/** What dpkg shows for each planned package after apt ended, whatever apt reported. */
 async function report<S>(
   reader: Reader,
   before: Package[],
@@ -379,7 +379,7 @@ async function report<S>(
 export type Patience = { everyMs: number; forMs: number };
 
 /**
- * Carry out the reviewed steps, or change nothing. Apt gets those that change a package as one
+ * Carry out the planned steps, or change nothing. Apt gets those that change a package as one
  * transaction. The others count only if that one changes something and leaves their packages alone.
  */
 export async function transact<S>(
