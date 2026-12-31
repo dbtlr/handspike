@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 
-import { compare, isAbsent, memoryOnly, readIndexes, some } from './apt-native.js';
+import { compare, isAbsent, memoryOnly, readIndexes, readSources, some } from './apt-native.js';
 import type { Package, Reader } from './apt-native.js';
 import { keepConfiguration } from './apt-transaction.js';
 import type { target } from './apt-transaction.js';
@@ -225,4 +225,24 @@ export async function simulateChanges(
     result.set(key, { ...effect, action, essential: essential.has(key) });
   }
   return result;
+}
+
+/**
+ * The packages that a transaction upgrades beside its own ones, and that were built from the same
+ * source as one of those. A source that dpkg does not tell counts as another one.
+ */
+export async function readSiblings(
+  reader: Reader,
+  native: string,
+  changes: Map<string, Change>,
+  isOwn: (key: string) => boolean,
+) {
+  const moving = [...changes.keys()].filter((key) => changes.get(key)!.action === 'upgrade');
+  const others = moving.filter((key) => !isOwn(key));
+  if (!others.length) {
+    return new Set<string>();
+  }
+  const sources = await readSources(reader, native);
+  const own = new Set(moving.filter(isOwn).map((key) => sources.get(key)));
+  return new Set(others.filter((key) => sources.has(key) && own.has(sources.get(key))));
 }

@@ -1,9 +1,11 @@
+import type { TaskRequest } from '@handspike/api/tasks.js';
 import { expect } from 'vite-plus/test';
 
 import { aptChanges } from '../../../examples/inventory/recipes/apt-changes.js';
 import type { Reader } from '../../../examples/inventory/recipes/apt-native.js';
 // A Node with apt and dpkg, without either: it answers the commands of the recipe from a table.
 import type { AptRun, RunApt } from '../../../examples/inventory/recipes/apt-transaction.js';
+import { aptTasks } from '../../../examples/inventory/recipes/apt-update.js';
 
 // The reports below have the form that apt 3.0.4 on Debian 13 and apt 3.2.2 on Ubuntu 26.04 print.
 // Debian order of the versions used here, oldest first.
@@ -21,6 +23,8 @@ export type World = {
   packages: [string, string, string, string?][];
   /** Simulation bodies by their operands, or `upgrade`. */
   simulations: Record<string, string>;
+  /** The source package of a package, by name. Otherwise it has its own name. */
+  sources: Record<string, string>;
 };
 export const ok = 'install ok installed';
 const nothing = '0 upgraded, 0 newly installed, 0 to remove and 60 not upgraded.';
@@ -35,6 +39,7 @@ export function setup(world: Partial<World>) {
     packages = [],
     paths = {},
     simulations = {},
+    sources = {},
   } = world;
   const calls: string[][] = [];
   let delay = 0;
@@ -70,6 +75,11 @@ export function setup(world: Partial<World>) {
             '\n',
           ),
         )
+        .join('\n');
+    }
+    if (program === 'dpkg-query' && rest.some((arg) => arg.includes('source:'))) {
+      return packages
+        .map(([name, arch]) => `${name}\t${arch}\t${sources[name] ?? name}`)
         .join('\n');
     }
     if (program === 'dpkg-query') {
@@ -138,11 +148,30 @@ export function setup(world: Partial<World>) {
     const { exact: _, ...rest } = reply;
     return rest;
   };
+  const task = aptTasks(reader, async (...args) => apt.run(...args), { everyMs: 5, forMs: 50 });
+  /** Ask the task `update`: to plan, or to carry out one item. */
+  const update = async ({
+    groups,
+    otherGroups = {},
+    ...request
+  }: { groups: Record<string, string[]> } & Pick<TaskRequest, 'managed'> &
+    Partial<Pick<TaskRequest, 'input' | 'item' | 'otherGroups' | 'schedule'>>) =>
+    task(Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, { packages: v }])), {
+      allowApply: true,
+      input: {},
+      known: {},
+      name: 'update',
+      otherGroups,
+      preview: false,
+      schedule: null,
+      settings: {},
+      ...request,
+    });
   /** Let dpkg take this long to name its architecture, once per listing. */
   const slow = (ms: number) => {
     delay = ms;
   };
-  return { apt, broken, calls, change, files, plan, slow };
+  return { apt, broken, calls, change, files, plan, slow, update };
 }
 export const record = { adopted: false, sources: ['old'], version: '1.0' };
 type Reply = Awaited<ReturnType<ReturnType<typeof setup>['plan']>>;

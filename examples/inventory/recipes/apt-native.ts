@@ -277,7 +277,7 @@ function enumerate(records: string, native: string, selections: string[]) {
   return rows;
 }
 
-type Candidate = {
+export type Candidate = {
   /** An index offers this version, not only dpkg's own status file. */
   indexed: boolean;
   /** The publisher releases this version to a share of machines at a time. */
@@ -383,6 +383,23 @@ export async function addOffers(
     const relation = await compare(reader, candidate.version, row.version);
     row.offer = offers[relation ?? 'older'];
   }
+}
+
+// dpkg-query expands these fields.
+// eslint-disable-next-line no-template-curly-in-string
+const sourceFormat = '${Package}\\t${Architecture}\\t${source:Package}\\n';
+
+/** The source package that each installed package was built from, by key. */
+export async function readSources(reader: Reader, native: string) {
+  const report = await reader.read(['dpkg-query', '-W', `-f=${sourceFormat}`]);
+  const found = new Map<string, string>();
+  for (const line of report?.split('\n') ?? []) {
+    const [name, architecture, source] = line.split('\t');
+    if (source) {
+      found.set(`${name}:${architecture === 'all' ? native : architecture}`, source);
+    }
+  }
+  return found;
 }
 
 // dpkg-query expands these fields. A path has a space before it, and no package name starts so.

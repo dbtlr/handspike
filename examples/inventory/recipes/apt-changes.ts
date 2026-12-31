@@ -11,8 +11,14 @@ import {
   snapshot,
   some,
 } from './apt-native.js';
-import type { Package, Reader } from './apt-native.js';
-import { obstacle, readDeferred, readEssential, simulateChanges } from './apt-simulation.js';
+import type { Candidate, Package, Reader } from './apt-native.js';
+import {
+  obstacle,
+  readDeferred,
+  readEssential,
+  readSiblings,
+  simulateChanges,
+} from './apt-simulation.js';
 import type { Change } from './apt-simulation.js';
 import { target, transact } from './apt-transaction.js';
 import type { Patience, RunApt } from './apt-transaction.js';
@@ -52,6 +58,30 @@ type Facts = {
   request: string[];
 };
 
+/**
+ * What apt offers for an installed package: a newer version, a note why it stays, or neither when it
+ * is current. Undefined when the versions cannot be compared.
+ */
+export async function assess(
+  reader: Reader,
+  row: Package,
+  candidate: Candidate | undefined,
+): Promise<{ newer?: string; note?: string } | undefined> {
+  if (!candidate?.indexed) {
+    return { note: 'Apt has no candidate from an index.' };
+  }
+  const relation = await compare(reader, candidate.version, row.version!);
+  if (relation === 'older') {
+    return { note: `Apt prefers the older ${candidate.version}. It stays.` };
+  }
+  if (relation === 'newer') {
+    return row.held
+      ? { note: `On hold in dpkg. ${candidate.version} waits.` }
+      : { newer: candidate.version };
+  }
+  return relation && {};
+}
+
 /** Decide what to ask apt for. Naming a package overrides its hold and its phasing. */
 async function decide(
   reader: Reader,
@@ -83,19 +113,15 @@ async function decide(
     }
     // Serial for the same reason as the inventory: many dpkg processes would crowd a small Node.
     // eslint-disable-next-line no-await-in-loop
-    const relation = candidate?.indexed && (await compare(reader, candidate.version, row.version!));
-    if (candidate?.indexed && !relation) {
+    const offer = await assess(reader, row, candidate);
+    if (!offer) {
       return { blocked: `Cannot compare the versions of ${key}.` };
     }
-    if (!candidate?.indexed) {
-      notes.set(key, 'Apt has no candidate from an index.');
-    } else if (relation === 'older') {
-      notes.set(key, `Apt prefers the older ${candidate.version}. It stays.`);
-    } else if (relation === 'newer' && row.held) {
-      notes.set(key, `On hold in dpkg. ${candidate.version} waits.`);
-    } else if (relation === 'newer') {
-      if (candidate.phased) {
-        phased.push({ key, version: candidate.version });
+    if (offer.note) {
+      notes.set(key, offer.note);
+    } else if (offer.newer) {
+      if (candidate!.phased) {
+        phased.push({ key, version: offer.newer });
       }
       request.push(key);
     }
@@ -173,11 +199,14 @@ function describe(
     action,
     note,
     prior,
+    sibling,
     sources,
   }: {
     action: string | null;
     note: string | undefined;
     prior: Managed[string] | undefined;
+    /** It moves with a selected package of the same source. */
+    sibling: boolean;
     sources: string[] | undefined;
   },
 ) {
@@ -199,6 +228,10 @@ function describe(
     if (action === 'install') {
       parts.push('Apt adds it for this plan. Its record is retired.');
     }
+  } else if (sibling) {
+    parts.push(
+      'It is from the same source as a selected package that this plan upgrades. It stays unmanaged.',
+    );
   } else {
     parts.push(
       action === 'install'
@@ -209,11 +242,25 @@ function describe(
   return [...parts, ...(note ? [note] : [])].join(' ');
 }
 
-/** Why the plan must not touch this package, or undefined when a review can allow it. */
-function objection(
+/** Why apt must not touch this package, or undefined when a review or a task can allow it. */
+export function objection(
   key: string,
   { action, essential: guarded }: Change,
-  { essential, row, selected }: { essential: Set<string>; row?: Package; selected: boolean },
+  {
+    essential,
+    outside = 'no group selects',
+    row,
+    selected,
+    sibling,
+  }: {
+    essential: Set<string>;
+    /** What to say of a package that is not selected. */
+    outside?: string;
+    row?: Package;
+    selected: boolean;
+    /** Built from the same source as a selected package that moves too. */
+    sibling: boolean;
+  },
 ) {
   const what = `${action === 'uninstall' ? 'remove' : action} ${key}`;
   if (row?.held) {
@@ -222,10 +269,14 @@ function objection(
   if ((guarded || essential.has(key)) && (action === 'remove' || action === 'uninstall')) {
     return `${what}, which is essential`;
   }
-  if (action === 'install' || action === 'uninstall' || (selected && action === 'upgrade')) {
+  if (
+    action === 'install' ||
+    action === 'uninstall' ||
+    (action === 'upgrade' && (selected || sibling))
+  ) {
     return undefined;
   }
-  return `${what}, which ${selected ? 'a group selects' : 'no group selects'}`;
+  return `${what}, which ${selected ? 'a group selects' : outside}`;
 }
 
 /** The row of a package that dpkg does not list, which only a new package can be. */
@@ -273,6 +324,7 @@ async function plan(reader: Reader, { groups, handBack, managed }: Context) {
     return { blocked: 'Cannot read which packages are essential.' };
   }
 
+  const siblings = await readSiblings(reader, native, changes, (key) => wanted.has(key));
   const own = [
     ...[...wanted.keys()].toSorted(),
     ...Object.keys(managed)
@@ -289,7 +341,13 @@ async function plan(reader: Reader, { groups, handBack, managed }: Context) {
     const row = rows.get(key) ?? unlisted(key, change?.after?.architecture ?? native);
     const action = change?.action ?? quietAction(row, sources !== undefined, prior !== undefined);
     const objected =
-      change && objection(key, change, { essential, row, selected: sources !== undefined });
+      change &&
+      objection(key, change, {
+        essential,
+        row,
+        selected: sources !== undefined,
+        sibling: siblings.has(key),
+      });
     if (objected) {
       objections.push(objected);
     }
@@ -298,7 +356,7 @@ async function plan(reader: Reader, { groups, handBack, managed }: Context) {
       action,
       before: snapshot(row),
       key,
-      reason: describe(row, { action, note, prior, sources }),
+      reason: describe(row, { action, note, prior, sibling: siblings.has(key), sources }),
     };
     if (change) {
       step.proposed = change.after;

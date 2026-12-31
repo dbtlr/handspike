@@ -515,8 +515,8 @@ test.each([
   });
 });
 
-test('a foreign architecture has its own step, and no preview can be applied', async () => {
-  const { change, plan } = setup({
+test('a foreign architecture has its own step, and the native one of the same source may move', async () => {
+  const { plan } = setup({
     candidates: { 'multi:armhf': { version: '2.0' } },
     packages: [
       ['multi', 'arm64', ok, '1.0'],
@@ -530,15 +530,12 @@ test('a foreign architecture has its own step, and no preview can be applied', a
     },
   });
   const reply = await plan({ base: ['multi:armhf'] });
-  expect(reply).toMatchObject({ reason: 'Apt would upgrade multi:arm64, which no group selects.' });
+  expect(reply).toMatchObject({ kind: 'planned' });
   expect(step(reply, 'multi:armhf')).toMatchObject({ action: 'upgrade' });
-  const reviewed = 'steps' in reply ? reply.steps! : [];
-  expect(
-    await change(
-      { base: { packages: ['multi:armhf'] } },
-      { handBack: false, managed: {}, reviewed },
-    ),
-  ).toMatchObject({ kind: 'blocked' });
+  expect(step(reply, 'multi:arm64')).toMatchObject({
+    action: 'upgrade',
+    reason: expect.stringContaining('It stays unmanaged.'),
+  });
 });
 
 test('installed packages with broken dependencies block even a converged list, and nothing requested is blamed', async () => {

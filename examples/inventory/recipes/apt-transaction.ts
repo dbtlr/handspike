@@ -304,7 +304,8 @@ async function settleRecords<S>(
   return { kind: 'applied', results };
 }
 
-const seen = (row: Package | undefined) =>
+/** The state of a package in one text, to compare two listings. */
+export const seen = (row: Package | undefined) =>
   row && !isAbsent(row) ? `${row.status} ${row.version}` : 'missing';
 
 /** Name the packages that are not steps and differ from the listing under the lock. */
