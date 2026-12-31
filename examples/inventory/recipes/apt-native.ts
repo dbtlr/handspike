@@ -49,7 +49,60 @@ const state = z.enum([
   'triggers-awaited',
   'triggers-pending',
 ]);
-export const input = z.strictObject({ packages: z.array(selector) });
+const field = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$/u);
+const distinct = (items: string[]) => new Set(items).size === items.length;
+const sourceArchitecture = z
+  .string()
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u)
+  .refine((name) => !['all', 'native'].includes(name) && !name.split('-').includes('any'));
+
+function repositoryUrl(text: string) {
+  if (!/^https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?(?:\/[a-zA-Z0-9_./+~-]*)?$/u.test(text)) {
+    return false;
+  }
+  const url = URL.parse(text);
+  return (
+    url !== null &&
+    (url.protocol === 'https:' || url.hostname === '127.0.0.1') &&
+    !text.split('/').some((part) => part === '.' || part === '..')
+  );
+}
+
+// Check the envelope here. Only the selected Node's planner needs GnuPG.
+function armored(text: string) {
+  const lines = text.replaceAll('\r\n', '\n').replace(/\n$/u, '').split('\n');
+  if (
+    lines.shift() !== '-----BEGIN PGP PUBLIC KEY BLOCK-----' ||
+    lines.pop() !== '-----END PGP PUBLIC KEY BLOCK-----'
+  ) {
+    return false;
+  }
+  const start = lines.indexOf('');
+  if (start === -1 || !lines.slice(0, start).every((line) => /^[A-Za-z]+: [ -~]*$/u.test(line))) {
+    return false;
+  }
+  if (/^=[A-Za-z0-9+/]{4}$/u.test(lines.at(-1) ?? '')) {
+    lines.pop();
+  }
+  const data = lines.slice(start + 1);
+  return data.length > 0 && data.every((line) => /^[A-Za-z0-9+/]+={0,2}$/u.test(line));
+}
+
+export const source = z.strictObject({
+  architectures: z.array(sourceArchitecture).min(1).refine(distinct),
+  components: z.array(field).min(1).refine(distinct),
+  keys: z.string().refine(armored),
+  name: z
+    .string()
+    .max(128)
+    .regex(/^[a-z][a-z0-9-]*$/u),
+  suite: field,
+  uri: z.string().refine(repositoryUrl),
+});
+export const input = z.strictObject({
+  packages: z.array(selector),
+  sources: z.array(source).optional(),
+});
 export const pkg = z.strictObject({
   architecture: z.string(),
   candidate: z.string().optional(),
