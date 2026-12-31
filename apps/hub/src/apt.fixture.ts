@@ -31,7 +31,7 @@ const nothing = '0 upgraded, 0 newly installed, 0 to remove and 60 not upgraded.
 
 const own = (name: string, arch: string) => ['/usr', '/usr/share', `/usr/share/${name}-${arch}`];
 
-export function setup(world: Partial<World>) {
+export function setup(world: Partial<World>, repositories?: Reader['repositories']) {
   const {
     archives = {},
     candidates = {},
@@ -117,6 +117,7 @@ export function setup(world: Partial<World>) {
     ];
   };
   const reader: Reader = {
+    ...(repositories ? { repositories } : {}),
     modified: async (file) => files.get(file),
     read,
     release: async () => undefined,
@@ -171,7 +172,7 @@ export function setup(world: Partial<World>) {
   const slow = (ms: number) => {
     delay = ms;
   };
-  return { apt, broken, calls, change, files, plan, slow, update };
+  return { apt, broken, calls, change, files, plan, slow, task, update };
 }
 export const record = { adopted: false, sources: ['old'], version: '1.0' };
 type Reply = Awaited<ReturnType<ReturnType<typeof setup>['plan']>>;

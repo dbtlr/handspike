@@ -1,6 +1,9 @@
 import { z } from 'zod';
 
+import type { SourceHost } from './apt-sources.js';
+
 export type Reader = {
+  repositories?: SourceHost;
   modified: (file: string) => Promise<number | undefined>;
   read: (args: string[]) => Promise<string | undefined>;
   release: (path: string) => Promise<string | undefined>;

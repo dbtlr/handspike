@@ -5,6 +5,7 @@ import { aptChanges } from './apt-changes.js';
 import { aptGet } from './apt-get.js';
 import { addOffers, indexes, input, local, pkg, readIndexes, readPackages } from './apt-native.js';
 import type { Reader } from './apt-native.js';
+import { repositories } from './apt-repository.js';
 import { aptTasks } from './apt-update.js';
 
 export function aptInventory(reader: Reader) {
@@ -34,5 +35,6 @@ export function aptInventory(reader: Reader) {
 }
 
 export default aptInventory(local);
-export const changes = aptChanges(local, aptGet);
-export const tasks = aptTasks(local, aptGet);
+const node = { ...local, repositories };
+export const changes = aptChanges(node, aptGet);
+export const tasks = aptTasks(node, aptGet);
