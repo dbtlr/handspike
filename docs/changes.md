@@ -171,7 +171,9 @@ The `apt` recipe previews and applies changes on the [releases that its inventor
 
 Installing, upgrading and uninstalling need root. Every such step is a [privileged step](privileged.md), so the Node must approve this exact bundle first. `adopt`, `release` and `hand-back` change only what Handspike manages. An apply with nothing else runs under the recipe account and needs no approval. Beside a privileged step the whole apply runs as root, so approve the actions `install`, `upgrade`, `uninstall`, `adopt` and `release`. A plan with `--hand-back` never needs root.
 
-A preview reads the local dpkg database and package lists as the opted-in account and asks apt to simulate one transaction for the whole declared list. It never refreshes the lists, takes no lock and writes nothing. The [age of the indexes](inventory.md#check-the-indexes) bounds what it can know.
+To add a repository or rotate its signing keys, [review the source first](apt-sources.md). The source plan contains no package steps.
+
+A package preview reads the local dpkg database and package lists as the opted-in account and asks apt to simulate one transaction for the whole declared list. It never refreshes the lists, takes no lock and writes nothing. The [age of the indexes](inventory.md#check-the-indexes) bounds what it can know.
 
 ### From the first plan to a handback
 
