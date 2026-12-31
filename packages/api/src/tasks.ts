@@ -5,7 +5,10 @@ import { nodeName } from './connection.js';
 
 const text = z.string().min(1);
 const at = z.iso.datetime();
-/** A long upgrade can build from source. Bound each task start, inspection and action. */
+/**
+ * A long upgrade can build from source. Bound each task start, inspection and action. A privileged
+ * action must start its native change within this time, and may finish later.
+ */
 export const taskTimeout = 30 * 60 * 1000;
 
 export const item = step.extend({

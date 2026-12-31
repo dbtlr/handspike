@@ -125,7 +125,7 @@ The [time limit](changes.md#time-limit) of an apply, or of one action of a task,
 
 A step or a native change that has started may go on until 45 minutes. Then the helper asks all programs of the change to stop, ends those that remain after one minute, and reports no result. The attempt or the action is `uncertain`, and a package tool that was stopped can leave unfinished packages.
 
-No other privileged change starts while a program of the last one still runs, however that one ended. An apply is then refused as busy. An action of a task often follows another one directly, so it waits for those programs within its own 30 minutes, and is refused as busy only after that:
+No other privileged change starts while a program of the last one still runs, however that one ended. An apply is then refused as busy. An action of a task often follows another one directly, so when the helper of the last change has ended, it waits for the programs left behind within its own 30 minutes, and is refused as busy only after that. While that helper still runs, it is refused at once, like an apply:
 
 - If the recipe ended without a result, the helper waits for the programs that it left, for as long as the change may take.
 - If the recipe returned a result, the helper passes it on and ends. A program that the recipe left is then stopped by systemd, within 90 seconds. If that program holds the output of the recipe open, the recipe counts as still running. systemd then ends the change after 46 minutes and 30 seconds, and the result that the recipe returned counts.
