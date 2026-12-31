@@ -26,7 +26,7 @@ export type SourceHost = {
   owner: number;
   fingerprints: (keys: string) => Promise<string[] | undefined>;
   architectures: () => Promise<string[] | undefined>;
-  configured: () => Promise<string | undefined>;
+  configured: (selectedFiles: string[]) => Promise<string | undefined>;
   refresh: (path: string, source: Source) => Promise<boolean>;
 };
 
@@ -166,18 +166,23 @@ type Prior = Record<string, SourceState | { adopted: boolean }>;
 function location({ uri, suite, components, architectures }: Source | Summary) {
   return { architectures, components, suite, uri };
 }
-// Apt groups HTTP and HTTPS entries by the same Release file. Compare them
-// under one scheme before URL normalization strips a default port.
-function identity(uri: string, suite: string) {
-  const address = new URL(uri.replace(/^http:/iu, 'https:'));
-  return `${address.href.replace(/\/+$/u, '')}\t${suite}`;
+
+// Apt groups entries by the directory of the Release file, even across transports.
+// For existing entries apt computes BASE_URI itself, including exact-path suites.
+function releaseDirectory(base: string) {
+  const address = new URL(base.replace(/^[a-z][a-z0-9+.-]*:\/\/(?=[^/])/iu, 'https://'));
+  return address.href.replace(/\/+$/u, '');
+}
+
+function identity({ uri, suite }: Source) {
+  return releaseDirectory(`${uri.replace(/\/+$/u, '')}/dists/${suite}/`);
 }
 
 function selections(groups: Groups) {
   const byName = new Map<string, Source>();
   const locations = new Map<string, string>();
   for (const source of Object.values(groups).flatMap((group) => group.sources ?? [])) {
-    const key = identity(source.uri, source.suite);
+    const key = identity(source);
     const prior = byName.get(source.name);
     if (
       (prior && !isDeepStrictEqual(prior, source)) ||
@@ -231,7 +236,9 @@ export async function sources(
       return { blocked: 'Cannot inspect apt source files.' };
     }
     const enabled = await host.architectures();
-    const entries = await host.configured();
+    const entries = await host.configured(
+      [...selected.keys()].map((name) => destination(host, name)),
+    );
     if (!enabled || entries === undefined) {
       return {
         blocked: 'Cannot read active apt sources and architectures. Check for conflicting entries.',
@@ -243,16 +250,15 @@ export async function sources(
         return { blocked: 'The source requests an architecture not enabled on this Node.' };
       }
       for (const line of entries.split('\n').filter(Boolean)) {
-        const [uri, suite, entry] = line.split('\t');
-        // Apt reports an empty RELEASE for the exact-path suite /.
-        if (!uri || suite === undefined || !entry) {
+        const [base, entry] = line.split('\t');
+        if (!base || !entry) {
           throw new Error('Unknown source');
         }
         if (
-          identity(uri, suite) === identity(source.uri, source.suite) &&
+          releaseDirectory(base) === identity(source) &&
           entry !== `${destination(host, name)}:1`
         ) {
-          return { blocked: 'Another apt entry already uses this source URI and suite.' };
+          return { blocked: 'Another apt entry already uses this Release file.' };
         }
       }
       // Keep native key readers serial on small Nodes.

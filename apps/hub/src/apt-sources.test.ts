@@ -170,7 +170,7 @@ test('drift, ambiguous declarations and a source already read through another fi
     }),
   );
   host.configured = async () =>
-    'https://example.com/tools/\tstable\t/etc/apt/sources.list.d/vendor.list:1';
+    'https://example.com/tools/dists/stable/\t/etc/apt/sources.list.d/vendor.list:1';
   expect(await change(groups(), request)).toMatchObject({ kind: 'blocked' });
   host.configured = async () => '';
   writeFileSync(file, 'other');
@@ -215,7 +215,7 @@ test('a transport change cannot give the same apt repository a second signing po
     throw new Error('expected a source plan');
   }
   host.configured = async () =>
-    'http://example.com/tools/\tstable\t/etc/apt/sources.list.d/vendor.list:1';
+    'http://example.com/tools/dists/stable/\t/etc/apt/sources.list.d/vendor.list:1';
   expect(await change(groups(), request)).toMatchObject({
     kind: 'blocked',
     reason: expect.stringContaining('already uses'),
@@ -233,9 +233,9 @@ test('a transport change cannot give the same apt repository a second signing po
   ).toMatchObject({ kind: 'planned' });
 });
 
-test('an unrelated flat archive with an empty suite permits source, package and update plans', async () => {
+test('an unrelated flat archive with its own Release directory permits source, package and update plans', async () => {
   const { host, change, preview, task } = fixture();
-  host.configured = async () => 'https://example.org/flat/\t\t/etc/apt/sources.list.d/flat.list:1';
+  host.configured = async () => 'https://example.org/flat/\t/etc/apt/sources.list.d/flat.list:1';
   const reviewed = await preview();
   const applied = await change(groups(), { ...request, reviewed });
   if (applied.kind !== 'applied' || applied.results[0]?.outcome !== 'verified') {
@@ -259,7 +259,7 @@ test('an unrelated flat archive with an empty suite permits source, package and 
       settings: {},
     }),
   ).toMatchObject({ items: [], kind: 'items' });
-  host.configured = async () => 'https://example.org/flat/\t/etc/apt/sources.list.d/flat.list:1';
+  host.configured = async () => 'https://example.org/flat/';
   expect(await change(groups(), { ...request, managed })).toMatchObject({ kind: 'blocked' });
 });
 
@@ -280,3 +280,18 @@ test('missing gpg blocks the source with a key-reader diagnosis and no write', a
     spawn.mockRestore();
   }
 });
+
+test.each(['https', 'tor+https'])(
+  'a flat %s entry with the same Release directory blocks review before writing',
+  async (transport) => {
+    const { host, change, root } = fixture();
+    host.configured = async () =>
+      `${transport}://example.com/tools/dists/stable/\t/etc/apt/sources.list.d/vendor.list:1`;
+    expect(await change(groups(), request)).toMatchObject({
+      kind: 'blocked',
+      reason: expect.stringContaining('already uses'),
+    });
+    expect(readdirSync(root)).toEqual(['parts']);
+    expect(readdirSync(host.parts)).toEqual([]);
+  },
+);

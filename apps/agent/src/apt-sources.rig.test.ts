@@ -62,7 +62,7 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   const file = '/etc/apt/sources.list.d/handspike-tools.sources';
   function select(keys: string, suite = 'any-version') {
     const sources = [
-      { architectures: ['arm64'], components: ['main'], keys, name: 'tools', suite, uri },
+      { architectures: ['arm64', 'armhf'], components: ['main'], keys, name: 'tools', suite, uri },
     ];
     const groups = { base: { input: { packages: ['signed-tool'], sources } } };
     const nodes = { 'node-a': { account: 'builder', os: 'linux', tags: [] } };
@@ -101,6 +101,19 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   });
   await must(`test ! -e ${file} && test ! -d /var/lib/handspike-apt`);
   await must('mv /etc/apt/sources.list.d/vendor.list /srv/off/');
+  // A flat archive can have exactly the Release file a conventional declaration uses.
+  await must(
+    `echo 'deb [signed-by=/etc/apt/keyrings/vendor.asc] ${uri}/dists/any-version/ /' > /etc/apt/sources.list.d/flat.list`,
+  );
+  expect(await plan()).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('already uses'),
+  });
+  await must(`test ! -e ${file} && test ! -d /var/lib/handspike-apt`);
+  await must(`echo 'deb ${uri}/elsewhere/ /' > /etc/apt/sources.list.d/flat.list`);
+  expect((await plan()).planId).not.toBeNull();
+  await must('mv /etc/apt/sources.list.d/flat.list /srv/off/');
+  await must('cp /etc/apt/sources.list.d/lab.list /etc/apt/sources.list.d/duplicate.list');
   const initial = await plan();
   expect(initial, initial.reason).toMatchObject({
     planId: expect.any(String),
@@ -146,8 +159,21 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
     outcome: 'verified',
     steps: [{ action: 'source', outcome: 'verified' }],
   });
+  // The signed repository has one arm64 package and explicitly publishes an empty armhf index.
+  await must(`grep -Eq ' 0 main/binary-armhf/Packages$' /var/lib/apt/lists/127.0.0.1*InRelease
+test -z "$(find /var/lib/apt/lists -name '127.0.0.1*binary-armhf_Packages*' -print -quit)"`);
+  note('the signed zero-byte armhf index was omitted and the requested arm64 index was present');
   expect(await states('signed-tool')).toEqual(['']);
   expect(await plan()).toMatchObject({ steps: [{ action: 'install', key: 'signed-tool:arm64' }] });
+  // Apt can report the managed entry only once on stdout, with the second path in a warning.
+  await must(`cp ${file} /etc/apt/sources.list.d/zz-copy.sources`);
+  expect(await plan()).toMatchObject({ planId: null, reason: expect.stringContaining('conflict') });
+  await must('mv /etc/apt/sources.list.d/zz-copy.sources /srv/off/');
+  await must('cmp /etc/apt/sources.list.d/lab.list /etc/apt/sources.list.d/duplicate.list');
+  await must('mv /etc/apt/sources.list.d/duplicate.list /srv/off/');
+  note(
+    'the related flat entry and a managed duplicate blocked review, while unrelated entries allowed it',
+  );
   const installed = await apply();
   expect(installed).toMatchObject({ outcome: 'verified', steps: [{ action: 'install' }] });
   note(JSON.stringify(installed.steps[0]));

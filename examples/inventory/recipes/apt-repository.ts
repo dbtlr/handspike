@@ -1,4 +1,4 @@
-import { local, memoryOnly, readIndexes } from './apt-native.js';
+import { local, memoryOnly, refreshedIndexes } from './apt-native.js';
 import type { SourceHost, Source } from './apt-sources.js';
 
 async function command(args: string[], input = '') {
@@ -68,17 +68,24 @@ async function fingerprints(keys: string) {
   return primary ? undefined : [...found].toSorted();
 }
 
-async function configured() {
+async function configured(selectedFiles: string[]) {
   const result = await command([
     'apt-get',
     ...memoryOnly,
     'indextargets',
     '--no-release-info',
     '--format',
-    '$(REPO_URI)\t$(RELEASE)\t$(SOURCESENTRY)',
+    '$(BASE_URI)\t$(SOURCESENTRY)',
   ]);
   // Apt coalesces identical targets on stdout. The second file is then visible only in a warning.
-  return result?.errors.includes('is configured multiple times') ? undefined : result?.output;
+  const duplicate = result?.errors
+    .split('\n')
+    .some(
+      (line) =>
+        line.includes('is configured multiple times') &&
+        selectedFiles.some((path) => line.includes(`${path}:`)),
+    );
+  return duplicate ? undefined : result?.output;
 }
 
 // A restricted update would otherwise clean away the package lists of all the other sources.
@@ -113,34 +120,7 @@ async function refresh(path: string, source: Source) {
     ...local,
     read: async ([program, ...args]: string[]) => local.read([program!, ...scope, ...args]),
   };
-  // A successful update can still skip a requested architecture or component.
-  const targets = await scoped.read([
-    'apt-get',
-    'indextargets',
-    '--format',
-    '$(METAKEY)\t$(FILENAME)',
-    'Created-By: Packages',
-    'Trusted: yes',
-  ]);
-  if (!targets) {
-    return false;
-  }
-  const files = new Map(
-    targets.split('\n').map((line) => {
-      const [key, file] = line.split('\t');
-      return [key, file];
-    }),
-  );
-  const expected = source.components.flatMap((component) =>
-    source.architectures.map((arch) => `${component}/binary-${arch}/Packages`),
-  );
-  const present = await Promise.all(
-    expected.map(async (key) => {
-      const file = files.get(key);
-      return file && local.modified(file);
-    }),
-  );
-  return present.every(Boolean) && (await readIndexes(scoped)).status === 'present';
+  return refreshedIndexes(scoped, source);
 }
 
 export const repositories: SourceHost = {

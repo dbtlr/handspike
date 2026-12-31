@@ -220,7 +220,27 @@ function skipped(
   return sizes.size > 0 && ![...sizes.keys()].some((key) => key.startsWith(`${meta}.`));
 }
 
-export async function readIndexes(reader: Reader): Promise<z.infer<typeof indexes>> {
+export async function readIndexes(reader: Reader) {
+  return indexEvidence(reader);
+}
+
+/** Only after apt authenticated one source. Inventory can skip unsupported targets, a refresh cannot. */
+export async function refreshedIndexes(
+  reader: Reader,
+  { components, architectures }: Pick<z.infer<typeof repository>, 'components' | 'architectures'>,
+) {
+  const requested = new Set(
+    components.flatMap((component) =>
+      architectures.map((arch) => `${component}/binary-${arch}/Packages`),
+    ),
+  );
+  return (await indexEvidence(reader, requested)).status === 'present';
+}
+
+async function indexEvidence(
+  reader: Reader,
+  requested?: Set<string>,
+): Promise<z.infer<typeof indexes>> {
   const base = {
     checkedAt: new Date().toISOString(),
     key: 'indexes' as const,
@@ -236,7 +256,12 @@ export async function readIndexes(reader: Reader): Promise<z.infer<typeof indexe
   ];
   const required = await reader.read([...configured, 'Optional: no']);
   const optional = await reader.read([...configured, 'Optional: yes', 'Architecture: all']);
-  const actual = await reader.read([...args, '--format', '$(FILENAME)']);
+  const actual = await reader.read([
+    ...args,
+    '--format',
+    '$(FILENAME)',
+    ...(requested ? ['Trusted: yes'] : []),
+  ]);
   if (required === undefined || optional === undefined || actual === undefined) {
     return { ...base, status: 'unknown' };
   }
@@ -248,13 +273,31 @@ export async function readIndexes(reader: Reader): Promise<z.infer<typeof indexe
   const paths = new Map(
     actual.split('\n').map((path) => [path.replace(/\.(?:lz4|zst|xz|gz|bz2|lzma)$/u, ''), path]),
   );
+  const accounted = new Set<string>();
+  let presentRequested = false;
   const readings = await Promise.all(
     [...targets, ...implicit].map(async (target) => {
       const [path, meta, arch] = target.split('\t');
       if (!path) {
         return undefined;
       }
-      const time = await reader.modified(paths.get(path) ?? path);
+      const file = paths.get(path);
+      // A leftover file that apt did not list as trusted cannot prove this refresh.
+      const time = requested && !file ? undefined : await reader.modified(file ?? path);
+      if (requested && meta && arch && requested.has(meta)) {
+        accounted.add(meta);
+        if (time !== undefined) {
+          presentRequested = true;
+          return time;
+        }
+        const info = await release(path, meta);
+        const component = meta.split('/')[0]!;
+        return info?.architectures.includes(arch) &&
+          info.components.includes(component) &&
+          info.sizes.get(meta) === 0
+          ? 'skipped'
+          : undefined;
+      }
       if (
         time === undefined &&
         meta &&
@@ -268,7 +311,8 @@ export async function readIndexes(reader: Reader): Promise<z.infer<typeof indexe
   );
   const dates = readings.filter((time) => typeof time === 'number');
   const expected = readings.filter((value) => value !== 'skipped').length;
-  const status = dates.length && dates.length === expected ? 'present' : 'missing';
+  const complete = !requested || (presentRequested && accounted.size === requested.size);
+  const status = complete && dates.length && dates.length === expected ? 'present' : 'missing';
   return {
     ...base,
     expected,
