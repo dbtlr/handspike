@@ -93,6 +93,13 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
     planId: null,
     reason: expect.stringContaining('already uses'),
   });
+  // Apt uses the same Release file over HTTP and HTTPS.
+  await must("sed -i 's|http:|https:|' /etc/apt/sources.list.d/vendor.list");
+  expect(await plan()).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('already uses'),
+  });
+  await must(`test ! -e ${file} && test ! -d /var/lib/handspike-apt`);
   await must('mv /etc/apt/sources.list.d/vendor.list /srv/off/');
   const initial = await plan();
   expect(initial, initial.reason).toMatchObject({

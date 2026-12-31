@@ -2,19 +2,27 @@ import { local, memoryOnly, readIndexes } from './apt-native.js';
 import type { SourceHost, Source } from './apt-sources.js';
 
 async function command(args: string[], input = '') {
-  const child = Bun.spawn(args, {
-    cwd: '/',
-    env: { DEBIAN_FRONTEND: 'noninteractive', LC_ALL: 'C', PATH: '/usr/sbin:/usr/bin:/sbin:/bin' },
-    stderr: 'pipe',
-    stdin: Buffer.from(input),
-    stdout: 'pipe',
-  });
-  const [output, errors, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return code === 0 ? { errors, output: output.trimEnd() } : undefined;
+  try {
+    const child = Bun.spawn(args, {
+      cwd: '/',
+      env: {
+        DEBIAN_FRONTEND: 'noninteractive',
+        LC_ALL: 'C',
+        PATH: '/usr/sbin:/usr/bin:/sbin:/bin',
+      },
+      stderr: 'pipe',
+      stdin: Buffer.from(input),
+      stdout: 'pipe',
+    });
+    const [output, errors, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    return code === 0 ? { errors, output: output.trimEnd() } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // Read the supplied block alone. A keyring or trust database must never be created by a preview.

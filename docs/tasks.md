@@ -235,7 +235,7 @@ An item is held, and its reason says why, when:
 - apt would move a package to a version other than the one that it offers. It does that only on a Node that turns off strict pinning.
 - the versions, the simulation or the phasing that apt reports cannot be read in full.
 
-The run on that Node is refused when the dpkg database cannot be read, dpkg has unfinished work or a required index is missing, as for [a plan](changes.md#why-a-plan-is-stopped).
+The run stops if a [repository](apt-sources.md) needs review or refresh, conflicts with another entry, cannot be inspected or has lost its declaration. Review the source in a separate plan first. The run on that Node is also refused when the dpkg database cannot be read, dpkg has unfinished work or a required index is missing, as for [a plan](changes.md#why-a-plan-is-stopped).
 
 The task never refreshes the package lists, also not in a run. It offers what the Node's own `apt-get update` last found. Many Nodes run that daily, for example when `unattended-upgrades` is set up. To see whether a Node does, run `apt-config dump APT::Periodic::Update-Package-Lists` there. The [dates of the indexes](inventory.md#check-the-indexes) do not tell when a refresh last succeeded.
 
@@ -243,7 +243,7 @@ The task never refreshes the package lists, also not in a run. It offers what th
 
 As root, the recipe trusts no part of the item. It reads the Node again and works out the transaction itself.
 
-1. Before anything else, also before it reports a package as already upgraded, it checks that the action is `upgrade`, that no schedule asked for the run, that dpkg has no unfinished work, that the indexes are present, and that this run covers the package. The package must be installed, managed and selected by a group.
+1. Before anything else, also before it reports a package as already upgraded, it checks that the action is `upgrade`, that no schedule asked for the run, that the source checks above pass, that dpkg has no unfinished work, that the indexes are present, and that this run covers the package. The package must be installed, managed and selected by a group.
 2. Every rule of [what runs and what is held](#what-runs-and-what-is-held) must hold again for what apt would do now, for the package and for each other one. The list in the item can only narrow that: apt may upgrade no package that the item does not list. One that is listed and has moved meanwhile may be missing.
 3. The package must still be as it was planned, and the offered version the same.
 4. It carries out the transaction with the [same check under the lock of dpkg](changes.md#how-a-change-runs) as a reviewed change. While apt holds that lock, the recipe also checks steps 1 to 3 again, because an offer or its phasing can change during the wait.

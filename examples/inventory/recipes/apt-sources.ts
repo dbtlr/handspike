@@ -166,8 +166,11 @@ type Prior = Record<string, SourceState | { adopted: boolean }>;
 function location({ uri, suite, components, architectures }: Source | Summary) {
   return { architectures, components, suite, uri };
 }
+// Apt groups HTTP and HTTPS entries by the same Release file. Compare them
+// under one scheme before URL normalization strips a default port.
 function identity(uri: string, suite: string) {
-  return `${new URL(uri).href.replace(/\/+$/u, '')}\t${suite}`;
+  const address = new URL(uri.replace(/^http:/iu, 'https:'));
+  return `${address.href.replace(/\/+$/u, '')}\t${suite}`;
 }
 
 function selections(groups: Groups) {
@@ -241,7 +244,8 @@ export async function sources(
       }
       for (const line of entries.split('\n').filter(Boolean)) {
         const [uri, suite, entry] = line.split('\t');
-        if (!uri || !suite || !entry) {
+        // Apt reports an empty RELEASE for the exact-path suite /.
+        if (!uri || suite === undefined || !entry) {
           throw new Error('Unknown source');
         }
         if (

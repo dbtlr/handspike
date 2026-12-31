@@ -2,8 +2,9 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'n
 import { join } from 'node:path';
 
 import { makeScratchDirectory } from '@handspike/testing/scratch.js';
-import { expect, test } from 'vite-plus/test';
+import { expect, test, vi } from 'vite-plus/test';
 
+import { repositories } from '../../../examples/inventory/recipes/apt-repository.js';
 import { setup } from './apt.fixture.js';
 
 const oldKey = 'A'.repeat(40);
@@ -205,4 +206,77 @@ test('a lost source step requires its completed refresh, even if the workspace c
     confirmed: [],
     kind: 'blocked',
   });
+});
+
+test('a transport change cannot give the same apt repository a second signing policy', async () => {
+  const { host, change, root } = fixture();
+  const reviewed = await change(groups(), request);
+  if (reviewed.kind !== 'planned') {
+    throw new Error('expected a source plan');
+  }
+  host.configured = async () =>
+    'http://example.com/tools/\tstable\t/etc/apt/sources.list.d/vendor.list:1';
+  expect(await change(groups(), request)).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('already uses'),
+  });
+  expect(await change(groups(), { ...request, reviewed: reviewed.steps })).toMatchObject({
+    kind: 'blocked',
+  });
+  expect(readdirSync(root)).toEqual(['parts']);
+  expect(readdirSync(host.parts)).toEqual([]);
+  expect(await change(groups({ ...tools, suite: 'testing' }), request)).toMatchObject({
+    kind: 'planned',
+  });
+  expect(
+    await change(groups({ ...tools, uri: 'https://example.com:8443/tools' }), request),
+  ).toMatchObject({ kind: 'planned' });
+});
+
+test('an unrelated flat archive with an empty suite permits source, package and update plans', async () => {
+  const { host, change, preview, task } = fixture();
+  host.configured = async () => 'https://example.org/flat/\t\t/etc/apt/sources.list.d/flat.list:1';
+  const reviewed = await preview();
+  const applied = await change(groups(), { ...request, reviewed });
+  if (applied.kind !== 'applied' || applied.results[0]?.outcome !== 'verified') {
+    throw new Error('source did not verify');
+  }
+  const managed = { 'source/tools': applied.results[0].state };
+  expect(await change(groups(), { ...request, managed })).toMatchObject({
+    kind: 'planned',
+    steps: [{ action: 'adopt' }],
+  });
+  expect(
+    await task(groups(), {
+      allowApply: true,
+      input: {},
+      known: {},
+      managed,
+      name: 'update',
+      otherGroups: {},
+      preview: true,
+      schedule: null,
+      settings: {},
+    }),
+  ).toMatchObject({ items: [], kind: 'items' });
+  host.configured = async () => 'https://example.org/flat/\t/etc/apt/sources.list.d/flat.list:1';
+  expect(await change(groups(), { ...request, managed })).toMatchObject({ kind: 'blocked' });
+});
+
+test('missing gpg blocks the source with a key-reader diagnosis and no write', async () => {
+  const { change, host, root } = fixture();
+  Object.assign(host, { fingerprints: repositories.fingerprints });
+  const spawn = vi.spyOn(Bun, 'spawn').mockImplementation(() => {
+    throw new Error('Executable not found in $PATH: "gpg"');
+  });
+  try {
+    expect(await change(groups(), request)).toMatchObject({
+      kind: 'blocked',
+      reason: expect.stringContaining('Check gpg'),
+    });
+    expect(readdirSync(root)).toEqual(['parts']);
+    expect(readdirSync(host.parts)).toEqual([]);
+  } finally {
+    spawn.mockRestore();
+  }
 });
