@@ -88,6 +88,8 @@ If the recipe account can already become root, for example through its own sudo 
    sudo handspike-agent approve apt --bundle <sha256> --action install --action upgrade --action uninstall --action adopt --action release --task update
    ```
 
+   Here `update` stands for a task that the approved bundle exports. The `apt` recipe has no tasks yet.
+
    The approved actions are the same for reviewed changes and for the named tasks. You cannot approve an action for a task alone.
 
 The name is a label for you, such as the recipe's name. Approving again under the same name replaces the earlier bundle, its actions and its tasks, so the older code loses its approval. Leave out `--task` to end the approval of the tasks. A bundle can be approved under one name only. `approve` refuses a digest that another name holds, and says which name. `approve` and `withdraw` fail while another one of them changes the list. Repeat the command then. `handspike-agent approvals` lists what is approved. The list is in `/etc/handspike/approvals.json`. Anyone on the Node can read it and only root can change it.
