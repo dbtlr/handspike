@@ -191,6 +191,12 @@ The apt change test starts the same rig and lets the shipped recipe adopt, insta
 HANDSPIKE_RIG=1 bun --bun vp test --run src/apt.rig.test.ts
 ```
 
+The apt source test publishes a signed repository on loopback in each guest. It checks source review, key rotation, interrupted refresh and recovery, then verifies a separate package install. It needs network access to install GnuPG in a guest that lacks it. Run it from `apps/agent` on an idle rig host.
+
+```sh
+HANDSPIKE_RIG=1 bun --bun vp test --run src/apt-sources.rig.test.ts
+```
+
 The apt update test starts the same rig and lets the task `update` of the shipped recipe upgrade packages made for the test, beside a reviewed apply and the automatic updates of the system. It takes about three minutes. Run it from `apps/agent`, also on an idle rig host:
 
 ```sh
