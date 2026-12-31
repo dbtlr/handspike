@@ -165,7 +165,10 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   });
   const preview = (await runTask(w.state, 'apt', { input: {}, preview: true, task: 'update' }))
     .entries[0]!;
-  expect(preview).toMatchObject({ outcome: 'planned', steps: [{ key: 'signed-tool:arm64' }] });
+  expect(preview).toMatchObject({
+    outcome: 'unchanged',
+    steps: [{ action: null, key: 'signed-tool:arm64' }],
+  });
   note(
     'overlap, failed key retirement against cached indexes and recovery left unrelated lists and keys intact',
   );
