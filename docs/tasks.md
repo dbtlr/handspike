@@ -44,13 +44,13 @@ A local time that a clock change skips is due at the first valid minute after th
 
 | Run | Agent options needed besides `--inventory-as` |
 | --- | --- |
-| A requested preview, or a requested task that only inspects | None |
+| A requested preview, or a requested task that only inspects | None. A preview with an item that needs root also needs the [setup for privileged changes](privileged.md#prepare-a-node) |
 | A requested task that acts | `--allow-apply` |
 | Any scheduled task | `--allow-apply --allow-scheduled` |
 
 `--allow-scheduled` requires `--allow-apply`. The Agent announces both permissions, and the Hub and the Agent each check them. The Agent checks a schedule or an action before it loads recipe code. When a task starts, only the recipe knows whether the task acts, so the SDK helper checks the Agent’s own permission before it calls the recipe’s planner. These checks bound trusted recipes. As with inventory, they do not sandbox them.
 
-A recipe marks an item whose action needs root with `privileged: true`. Root on the Node must have approved the recipe code, the action and [the task by name](privileged.md#how-a-privileged-task-runs). Otherwise a run with such an item, also a preview, is `refused` on that Node before anything acts.
+A recipe marks an item whose action needs root with `privileged: true`. Root on the Node must have approved the recipe code, the action and [the task by name](privileged.md#how-a-privileged-task-runs). Otherwise the Node refuses the plan of that task, also for a preview, and none of its actions runs.
 
 A schedule in a valid workspace is standing approval for the tasks it names. A task cannot take on or release management. The Hub refuses a result that would add a managed item or remove one. Adoption, installation, removal and handback stay in the reviewed plan. A withdrawn installation runs no tasks. A changed account or platform refuses the run, as it does for a plan.
 
@@ -92,7 +92,9 @@ type Inspection<I, X> = {
 
 An action’s planner returns every item it considered. An item with an action will run. `proposed` can hold what the action is meant to leave. Only an item with an action can have the mark `privileged`. A held item explains why it will not. Any other item needs nothing. Such an item may carry `state`, the record that matches what the planner found. The Hub uses it only to settle an action whose result was [lost](owed.md#interrupted-work), under the same rules as the `state` of a result, and never saves it in history. Keys are unique, and `__proto__` is refused as in [a plan](changes.md#recipe-interface). With `preview` the planner changes nothing on the machine, including the manager’s metadata. Otherwise it may refresh that metadata first.
 
-The Hub saves the planned actions as `unattempted`. It then sends each one separately, in order. It saves an action as `uncertain` before sending it, and saves its result before sending the next. The recipe rechecks the item’s precondition and verifies the outcome. Nothing compares the item with a new plan, so for a privileged item `apply` must establish by itself, as root, that the item is still eligible and that the native tool will do what the item says. `also` lists other items observed to change during that action. An omitted `state` keeps the previous record. A null `state`, or a `state` for a key that is not already managed, makes the whole result invalid. A thrown error or invalid result is uncertain and changes no managed record.
+The Hub saves the planned actions as `unattempted`. It then sends each one separately, in order. It saves an action as `uncertain` before sending it, and saves its result before sending the next. The recipe rechecks the item’s precondition and verifies the outcome. Nothing compares the item with a new plan.
+
+For a privileged item `apply` runs as root, but the item comes from the planner under the recipe account. That account may have been taken over, so no field of the item is trusted. Before it changes anything, `apply` must check as root that this task may take the action, that the key is eligible under the groups, the managed items and the input, and that the proposed result and what the native tool will really do agree with what root itself observes. `also` lists other items observed to change during that action. An omitted `state` keeps the previous record. A null `state`, or a `state` for a key that is not already managed, makes the whole result invalid. A thrown error or invalid result is uncertain and changes no managed record.
 
 - After a failed action the remaining items on that Node still run.
 - After an uncertain action the rest of that Node’s items are unattempted. The one exception is an item that a new plan holds or omits after its result was [lost](owed.md#interrupted-work).
@@ -160,7 +162,7 @@ The outcome of an entry is the first of these that applies:
 9. `partial`: at least one action was verified or one check completed.
 10. `failed`: none was. This includes a task that threw or ran out of time before its first action.
 
-The Hub saves each result as it arrives, so an interruption loses at most the result of one action. While an action is in flight its step reads `uncertain`. A preview returns the same entries and is not saved. Its `steps` list every planner item, including those that `quiet` counts, all `unattempted`. An inspection has no preview, so that request is refused and changes no findings. A run does not spend a pending plan. The plan becomes stale if the run changed what it was reviewed against.
+The Hub saves each result as it arrives, so an interruption loses at most the result of one action. While an action is in flight its step reads `uncertain`. A preview returns the same entries and is not saved. Its `steps` list every planner item, including those that `quiet` counts, all `unattempted`. A refused preview has no steps. An inspection has no preview, so that request is refused and changes no findings. A run does not spend a pending plan. The plan becomes stale if the run changed what it was reviewed against.
 
 `handspike run` returns `{ recipe, entries: Run[] }`. History returns previews, attempts, runs and unstarted schedules in the order they were recorded or started. A `--node` filter keeps schedule entries, because they concern every Node.
 
