@@ -301,7 +301,7 @@ The source is the one that dpkg records for the installed package. A package on 
 
 A hold in dpkg prevents `install`, `upgrade` and `uninstall`. Where one of them would be due, the step has no action and the reason says that the package is on hold. A selected package that is held and not installed needs no candidate. `adopt`, `release` and `hand-back` change nothing on the machine, so a hold does not prevent them.
 
-An upgrade that its publisher releases in phases waits until apt offers it to this machine. Apt itself decides that, and the reason says that the upgrade is phased. If it is not managed, its step is `adopt` at its present version. Phasing is not a hold: when a selected package needs the phased version of another selected package, apt includes it, and so does the plan.
+An upgrade that its publisher releases in phases waits until apt offers it to this machine. Apt itself decides that, and the reason says that the upgrade is phased. If it is not managed, its step is `adopt` at its present version. Phasing is not a hold: when a selected package needs the phased version of another selected package, or of an unselected one [from the same source](#packages-from-the-same-source), apt includes it, and so does the plan.
 
 Naming a package to `apt-get install` overrides both, so the recipe leaves held packages and phased upgrades out of its request.
 
