@@ -210,7 +210,7 @@ A package plan has one step per package that a group selects, that this recipe m
 
 | Action | Meaning |
 | --- | --- |
-| `source` | [Add a source, change its keys or retry its refresh](apt-sources.md) in a separate plan. |
+| `source` | [Add a source, correct it before its first successful verification, change its keys or retry its refresh](apt-sources.md) in a separate plan. |
 | `adopt` | A selected package is already installed. Manage it as it is. |
 | `install` | Install a missing selected package, or a new package that apt adds to the transaction. An added package stays unmanaged, and an old record of it is retired. |
 | `upgrade` | Move an installed package to a newer version. A selected package that is not managed yet is adopted with it. |
