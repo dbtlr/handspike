@@ -232,6 +232,7 @@ An item is held, and its reason says why, when:
 - the upgrade needs new packages. The reason lists all of them. [Review a plan](changes.md#debian-and-ubuntu-policy-in-the-example), which can install them together with the upgrade.
 - the upgrade would remove, downgrade or reinstall a package, or would upgrade one that is on hold, that is phased and not offered to this machine yet, or that is in neither of the two groups above.
 - apt cannot satisfy its dependencies.
+- apt would move a package to a version other than the one that it offers. It does that only on a Node that turns off strict pinning.
 - the versions, the simulation or the phasing that apt reports cannot be read in full.
 
 The run on that Node is refused when the dpkg database cannot be read, dpkg has unfinished work or a required index is missing, as for [a plan](changes.md#why-a-plan-is-stopped).
@@ -252,7 +253,7 @@ The first row that applies gives the result:
 | What happened | Result of the item |
 | --- | --- |
 | A check of step 1 failed. | `failed`, and no package changed |
-| The package has another version than in the plan, it is the one that apt offers now, and this action did not upgrade it. An automatic update or an earlier item did, also while this one waited for the lock. | `verified`, with `upgradeCommandRan: false` in `after`. Handspike does not claim that upgrade. |
+| The package has a newer version than in the plan, it is the one that apt offers now, and this action did not upgrade it. An automatic update or an earlier item did, also while this one waited for the lock. | `verified`, with `upgradeCommandRan: false` in `after`. Handspike does not claim that upgrade. |
 | The package or its offer changed since the plan, it is held now, a listed package has another offer or changed while this action waited for the lock, or apt would change a package that the item does not list. | `failed`, and no package changed. Run the task again. |
 | Another package tool kept its lock for a minute, the time to start was over, a download failed, an archive could not be read, [dpkg could remove a package by itself](changes.md#a-package-that-dpkg-could-remove), or apt ended without a start. | `failed`, and no package changed |
 | Apt ran, and dpkg shows the package installed with the offered version. | `verified`, with `upgradeCommandRan: true` in `after` |

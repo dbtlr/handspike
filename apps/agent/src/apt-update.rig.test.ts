@@ -256,6 +256,23 @@ deb ord 5.0 arm64; rm /srv/post/ord; index`);
     steps: [{ reasonForOutcome: expect.stringContaining('Released in phases') }],
   });
   expect((await native()).log).toEqual([]);
+  // Another tool downgrades the package to a version that is then the offered one.
+  await must('deb ord 5.0 arm64; deb ord 7.0 arm64; index');
+  await race(
+    'rm /srv/repo/pool/ord_[67].0_arm64.deb; index; dpkg -i --force-downgrade /srv/repo/pool/ord_5.0_arm64.deb',
+  );
+  expect(await update({ packages: ['ord'] })).toMatchObject({ outcome: 'failed' });
+  expect((await native()).log).toEqual(['upgrade ord:arm64 6.0 5.0']);
+  // Without strict pinning apt can take a phased version that is not the offered one.
+  await must(String.raw`echo 'APT::Get::Strict-Pinning "false"; APT::Solver::Strict-Pinning "false";' > /etc/apt/apt.conf.d/97pin
+deb libsib 4.0 arm64 'Source: sibsrc\nPhased-Update-Percentage: 0\n'; deb libsib 5.0 arm64 'Source: sibsrc\n'
+deb sib 4.0 arm64 'Source: sibsrc\nDepends: libsib (= 4.0)\n'; index`);
+  expect(stepOf(await update({ packages: ['sib'] }), 'sib')).toMatchObject({
+    held: true,
+    reason: expect.stringContaining('versions that it does not offer: libsib:arm64'),
+  });
+  await must('rm /etc/apt/apt.conf.d/97pin /srv/repo/pool/{sib_4,libsib_4,libsib_5}*; index');
+  expect((await native()).log).toEqual([]);
   note(
     'an upgrade by another tool is not claimed, and a new hold, a lost offer or a stopped release ends this one',
   );
@@ -278,7 +295,7 @@ apt-get install -y -q trig >/dev/null`);
       },
     ],
   });
-  expect((await native()).log).toEqual(['upgrade ord:arm64 6.0 8.0']);
+  expect((await native()).log).toEqual(['upgrade ord:arm64 5.0 8.0']);
   expect(await update()).toMatchObject({
     outcome: 'refused',
     reason: expect.stringContaining('trig:arm64 (half-configured)'),

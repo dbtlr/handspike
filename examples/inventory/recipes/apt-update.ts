@@ -3,7 +3,15 @@ import type { Item, ItemResult, Step, TaskContext } from '@handspike/api/recipe.
 import { z } from 'zod';
 
 import { assess, objection, selections, state } from './apt-changes.js';
-import { input, isAbsent, readCandidates, readPackages, snapshot, some } from './apt-native.js';
+import {
+  compare,
+  input,
+  isAbsent,
+  readCandidates,
+  readPackages,
+  snapshot,
+  some,
+} from './apt-native.js';
 import type { Package, Reader } from './apt-native.js';
 import { obstacle, readDeferred, readSiblings, simulateChanges } from './apt-simulation.js';
 import { seen, target, transact } from './apt-transaction.js';
@@ -151,6 +159,13 @@ async function propose(reader: Reader, facts: Facts, key: string): Promise<Propo
   if (!offers.complete || !deferred) {
     return waits('Cannot read which upgrades apt defers.');
   }
+  // Apt tells the phase of its candidate alone. A Node can let it take another version.
+  const foreign = keys.filter(
+    (other) => offers.found.get(other)?.version !== changes.get(other)!.after!.version,
+  );
+  if (foreign.length) {
+    return waits(`Apt would take versions that it does not offer: ${some(foreign)}.`);
+  }
   const later = phased.filter((other) => deferred.has(other));
   if (later.length) {
     return waits(`Released in phases and not offered to this machine yet: ${some(later)}.`);
@@ -209,7 +224,8 @@ const unchanged = (reason: string): Result => ({
 
 const differs =
   'The package, its offer or what apt would change with it differs from the plan. Run the task again.';
-const versioned = z.looseObject({ version: z.string() });
+/** The version in an item, which must look like one before it reaches a command. */
+const versioned = z.looseObject({ version: z.string().regex(/^[0-9][a-zA-Z0-9.+:~-]*$/u) });
 
 /**
  * Upgrade one package as root. The item comes from the recipe account, so nothing in it is trusted:
@@ -242,16 +258,16 @@ async function upgrade(
   };
   type Look = Awaited<ReturnType<typeof look>>;
   /**
-   * Another tool or an earlier item brought the package to the offered version. When it still has the
-   * version of the plan, only its offer went away.
+   * Another tool or an earlier item brought the package to the offered version. When its version is
+   * not newer than in the plan, only the offer changed, or another tool downgraded the package.
    */
-  const settled = (now: Look): Result | undefined => {
+  const settled = async (now: Look): Promise<Result | undefined> => {
     if ('blocked' in now || now.item.state === undefined) {
       return undefined;
     }
     const row = now.facts.rows.get(item.key)!;
     const { data } = versioned.safeParse(item.before);
-    return data && data.version !== row.version
+    return data && (await compare(reader, row.version!, data.version)) === 'newer'
       ? {
           after: { ...snapshot(row), upgradeCommandRan: false },
           outcome: 'verified',
@@ -276,7 +292,7 @@ async function upgrade(
   const now = await look();
   const reason = refusal(now);
   if (reason !== undefined || 'blocked' in now || !now.steps) {
-    return settled(now) ?? unchanged(reason ?? differs);
+    return (await settled(now)) ?? unchanged(reason ?? differs);
   }
   const { facts, steps } = now;
 
@@ -307,7 +323,7 @@ async function upgrade(
     steps,
   });
   if (ended.kind !== 'applied') {
-    return settled(await look()) ?? unchanged(stopped ?? ended.reason);
+    return (await settled(await look())) ?? unchanged(stopped ?? ended.reason);
   }
 
   const listing = await readPackages(reader, [item.key]);

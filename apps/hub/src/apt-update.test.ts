@@ -199,6 +199,12 @@ test.each<[string, Partial<World>, string]>([
     'Released in phases and not offered to this machine yet: libapp:arm64.',
   ],
   [
+    // Apt can do that only on a Node that turns off its strict pinning.
+    'moves a package to a version that apt does not offer',
+    { candidates: { ...newer('app', 'tool'), 'libapp:arm64': { version: '9.0' } } },
+    'Apt would take versions that it does not offer: libapp:arm64.',
+  ],
+  [
     'cannot be satisfied',
     { simulations: { 'install app:arm64': undefined! } },
     'Apt cannot satisfy the dependencies of app:arm64.',
@@ -212,6 +218,7 @@ test.each<[string, Partial<World>, string]>([
 
 test('a managed package may move, also with its own library, but not one that lost its selection', async () => {
   const w = world({
+    candidates: newer('app', 'tool', 'libtool'),
     packages: installed('app', 'tool', 'libtool'),
     simulations: { 'install app:arm64': upgraded('app', 'tool', 'libtool') },
     sources: { libtool: 'tool' },
@@ -498,6 +505,50 @@ test.each([false, true])(
     });
   },
 );
+
+test.each([false, true])(
+  'a downgrade by another tool is no upgrade (during the wait: %s)',
+  async (during) => {
+    const w = world({
+      candidates: { 'app:arm64': { version: '9.0' } },
+      packages: [['app', 'arm64', ok, '2.0']],
+      simulations: {
+        'install app:arm64': demo(
+          up('app', '2.0', '9.0'),
+          '1 upgraded, 0 newly installed, 0 to remove',
+        ),
+      },
+    });
+    const item = itemOf(await w.update({ ...base, input: { packages: ['app'] } }), 'app:arm64');
+    expect(item).toMatchObject({ action: 'upgrade', proposed: { version: '9.0' } });
+    const downgrade = () => {
+      w.dpkg('app', ok, '1.0');
+      Object.assign(w.tables.candidates, { 'app:arm64': { version: '1.0' } });
+    };
+    w.apt.run = async () => {
+      downgrade();
+      return ran({ asked: false });
+    };
+    if (!during) {
+      downgrade();
+    }
+    expect(await w.update({ ...base, item })).toMatchObject({
+      result: { outcome: 'failed', reason: expect.stringMatching(/No package changed\.$/u) },
+    });
+  },
+);
+
+test('a forged version never reaches a command', async () => {
+  const w = world();
+  const item = itemOf(await w.update(base), 'app:arm64');
+  w.dpkg('app', ok, '2.0');
+  const version = '--force-all';
+  const wrong = { ...item, before: { architecture: 'arm64', version } };
+  expect(await w.update({ ...base, item: wrong })).toMatchObject({
+    result: { outcome: 'failed' },
+  });
+  expect(w.calls.flat()).not.toContain(version);
+});
 
 test.each([
   ['unpacks a newer version', 'install ok unpacked', '9.0'],
