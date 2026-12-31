@@ -11,6 +11,7 @@ import {
   readInventory,
   readStatus,
   request,
+  runTask,
 } from '@handspike/service/operator.js';
 import type { Machine, Rig } from '@handspike/test-rig';
 import { runOpenssl } from '@handspike/testing/openssl.js';
@@ -28,9 +29,10 @@ const socket = '/run/handspike-privileged.sock';
 // `write` needs root. It proves who ran it. With the label `wait` it lasts until /run/go exists, with
 // `daemon` it leaves a program that holds the output open, and with `big` it has a large result. With
 // `session` and `stubborn` it waits for a program in a session of its own, as dpkg has. The second
-// program ignores the request to stop.
+// program ignores the request to stop. The task `touch` writes each name as an item, and only `plain`
+// needs no root. `wait` lasts until /run/task-go exists, and `leave` leaves a program behind.
 const recipe = `${example.split('export default')[0]!}
-import {defineChanges} from '@handspike/api/recipe.js'
+import {defineChanges,defineTasks} from '@handspike/api/recipe.js'
 import {text} from './library.js'
 import {appendFileSync,existsSync,mkdirSync} from 'node:fs'
 import {spawn} from 'node:child_process'
@@ -53,6 +55,20 @@ export const changes=defineChanges({
   while(step.reason==='wait'&&!existsSync('/run/go')) await Bun.sleep(50)
   return {outcome:'verified',state:step.reason,after:{text,uid:process.geteuid()}}
  }
+})
+export const tasks=defineTasks({
+ input:z.strictObject({label:z.string()}), state:z.string(), settings:z.strictObject({}),
+ tasks:{touch:{
+  input:z.strictObject({names:z.array(z.string())}),
+  plan:async(_,{names})=>names.map(key=>({key,action:'write',before:null,reason:'task',...(key==='plain'?{}:{privileged:true})})),
+  async apply({key}){
+   const uid=process.geteuid()
+   if(uid===0) appendFileSync('/var/lib/handspike-proof/log','task-'+key+' uid='+uid+'\\n')
+   if(key==='leave') spawn('/bin/sh',['-c','trap "" TERM; sleep 4 # left-by-task'],{stdio:'ignore',detached:true}).unref()
+   while(key==='wait'&&!existsSync('/run/task-go')) await Bun.sleep(50)
+   return {outcome:'verified',after:uid}
+  }
+ }}
 })`;
 // An ordinary recipe without a marked step.
 const ordinary = `${example}
@@ -106,10 +122,14 @@ async function hubFor(machine: Machine) {
       writeFileSync(join(recipes, 'library.ts'), `export const text='${text}'`),
     origin: hub.origin,
     plan,
+    runs: async () =>
+      (await readHistory(w.state, 'sample')).entries.filter((e) => e.kind === 'run'),
     status: async (wanted: string) =>
       expect
         .poll(async () => (await readStatus(w.state))[0]?.status, { timeout: 40_000 })
         .toBe(wanted),
+    touch: async (names: string[], preview = false) =>
+      (await runTask(w.state, 'sample', { input: { names }, preview, task: 'touch' })).entries[0]!,
     who: machine.kind,
   };
 }
@@ -402,6 +422,48 @@ chmod 755 /usr/bin/id`);
   expect(await over).toContain('too late');
   expect(await log()).not.toContain('over ');
   note('a change whose time was over did not start');
+
+  // A task acts without a review, so root must approve it by name.
+  const taskLines = async () =>
+    (await log()).split('\n').filter((line) => line.startsWith('task-'));
+  const byName = {
+    outcome: 'refused',
+    reason: expect.stringMatching(/not for the task touch/u),
+    steps: [],
+  };
+  expect(await hub.touch(['one', 'plain'], true)).toMatchObject(byName);
+  expect(await hub.touch(['one', 'plain'])).toMatchObject(byName);
+  expect(await taskLines()).toEqual([]);
+  await must(`${approval.replace(digest, changed)} --task touch`);
+  expect(await must('/usr/local/bin/handspike-agent approvals')).toContain('"touch"');
+  expect((await hub.touch(['one', 'plain'], true)).outcome).toBe('planned');
+  expect(await taskLines()).toEqual([]);
+  // The program that `leave` left ignores systemd, so the next action has to wait for it.
+  expect(await hub.touch(['one', 'plain', 'leave', 'after'])).toMatchObject({
+    outcome: 'verified',
+    steps: [{ after: 0 }, { after: uid }, { after: 0 }, { after: 0 }],
+  });
+  expect(await must('pgrep -fc "[l]eft-by-task" || true')).toBe('0');
+  expect(await taskLines()).toEqual(['task-one uid=0', 'task-leave uid=0', 'task-after uid=0']);
+  note('an approved task ran as root, and its next action waited for a program left behind');
+
+  // An Agent restart during an action of a task, and then an approval without the task.
+  const waiting = hub.touch(['wait', 'last']);
+  await expect.poll(taskLines, { timeout: 20_000 }).toContain('task-wait uid=0');
+  await must('systemctl restart handspike-agent');
+  expect((await waiting).outcome).toBe('owed');
+  await hub.status('connected');
+  await must('touch /run/task-go');
+  await expect
+    .poll(async () => (await hub.runs()).at(-1), { timeout: 60_000 })
+    .toMatchObject({ outcome: 'verified', steps: [{ after: 0 }, { after: 0 }] });
+  expect((await taskLines()).filter((line) => line.startsWith('task-wait'))).toHaveLength(1);
+  await must(approval.replace(digest, changed));
+  expect(await hub.touch(['never'])).toMatchObject(byName);
+  hub.label('reviewed');
+  expect((await hub.apply()).outcome).toBe('verified');
+  expect(await taskLines()).toHaveLength(5);
+  note('an action of a task outlived the restarted Agent, and a new approval ended the task');
 
   // Approving and withdrawing at the same moment never undo each other.
   const races = await must(`A=/usr/local/bin/handspike-agent; bad=0; done=0

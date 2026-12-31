@@ -126,6 +126,14 @@ async function collectLast(
   }
 }
 
+/** The steps that a request may carry out as root: a reviewed apply, or one item of a task. */
+function stepsOf({ change, task }: InventoryCommand) {
+  if (!task) {
+    return change?.reviewed;
+  }
+  return change || task.preview || !task.item ? undefined : [task.item];
+}
+
 async function apply(
   host: WorkerHost,
   { account, graceMs = 60_000, paths, unit }: Helper,
@@ -134,9 +142,9 @@ async function apply(
   { startBefore, stop }: { startBefore: number; stop: AbortSignal },
 ) {
   const refuse = (reason: string) => answerTo(request, { kind: 'blocked', reason });
-  const reviewed = request.change?.reviewed;
-  if (request.task || !reviewed || !needsRoot(reviewed)) {
-    return refuse('Only a reviewed apply with a privileged step can run as root.');
+  const steps = stepsOf(request);
+  if (!steps || !needsRoot(steps)) {
+    return refuse('Only a reviewed apply or an item of a task that is privileged can run as root.');
   }
   if (request.authority.account !== account) {
     return refuse('The service unit of the root helper names another recipe account.');
@@ -147,6 +155,15 @@ async function apply(
     return refuse('Another privileged change is running on this Node. Plan again when it ended.');
   }
   try {
+    // The Hub sends the actions of a task without a pause, so the programs of the last one may
+    // still be ending. An apply is one request, which the operator can repeat.
+    while (request.task && lastStillRuns(paths.held) && performance.now() < startBefore) {
+      if (stop.aborted) {
+        break;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await Bun.sleep(100);
+    }
     if (lastStillRuns(paths.held)) {
       return refuse(
         'Programs of the last privileged change still run on this Node. Plan again when they ended.',
@@ -158,7 +175,7 @@ async function apply(
     if (await openToOthers(host, paths, account)) {
       return refuse('Accounts other than the one of the Agent can reach the root helper.');
     }
-    const reason = refusal(paths, request.code, reviewed);
+    const reason = refusal(paths, request.code, steps, request.task?.name);
     if (reason) {
       return refuse(reason);
     }

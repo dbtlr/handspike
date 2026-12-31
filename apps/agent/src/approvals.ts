@@ -23,6 +23,8 @@ const approval = z.strictObject({
   actions: z.array(z.string().min(1)).min(1),
   approvedAt: z.iso.datetime(),
   bundle: digest,
+  /** The tasks that may use the actions without a review. An older list names none. */
+  tasks: z.array(z.string().min(1)).default([]),
 });
 const list = z.record(z.string().min(1), approval);
 export type Approvals = z.infer<typeof list>;
@@ -82,13 +84,18 @@ function changeList<T>(paths: PrivilegedPaths, edit: (current: Approvals) => T):
 export function approve(
   paths: PrivilegedPaths,
   name: string,
-  { actions, bundle }: { actions: string[]; bundle: string },
+  { actions, bundle, tasks }: { actions: string[]; bundle: string; tasks: string[] },
 ): string | undefined {
   return changeList(paths, (current) => {
     const holder = Object.keys(current).find((k) => k !== name && current[k]!.bundle === bundle);
     if (!holder) {
       const approvedAt = new Date().toISOString();
-      const entry = { actions: [...new Set(actions)], approvedAt, bundle };
+      const entry = {
+        actions: [...new Set(actions)],
+        approvedAt,
+        bundle,
+        tasks: [...new Set(tasks)],
+      };
       save(paths, list.parse({ ...current, [name]: entry }));
     }
     return holder;
@@ -106,11 +113,17 @@ export function withdraw(paths: PrivilegedPaths, name: string) {
   });
 }
 
-/** Whether an apply of these steps goes through the root helper. */
-export const needsRoot = (steps: Step[] | undefined) => steps?.some((s) => s.privileged) === true;
+/** Whether work with these steps or items goes through the root helper. */
+export const needsRoot = (steps: Step[] | undefined) =>
+  steps?.some((s) => s.privileged && s.action !== null) === true;
 
-/** Why this Node does not let this code carry out these steps as root. */
-export function refusal(paths: PrivilegedPaths, code: string, steps: Step[]): string | undefined {
+/** Why this Node does not let this code carry out these steps as root, for a review or for a task. */
+export function refusal(
+  paths: PrivilegedPaths,
+  code: string,
+  steps: Step[],
+  task?: string,
+): string | undefined {
   let approvals: Approvals;
   try {
     approvals = readApprovals(paths);
@@ -126,7 +139,10 @@ export function refusal(paths: PrivilegedPaths, code: string, steps: Step[]): st
   const missing = new Set(
     steps.flatMap(({ action }) => (action && !held.actions.includes(action) ? [action] : [])),
   );
-  return missing.size
-    ? `This Node approved this recipe code, but not for: ${[...missing].join(', ').slice(0, 200)}. ${advice}`
-    : undefined;
+  if (missing.size) {
+    return `This Node approved this recipe code, but not for: ${[...missing].join(', ').slice(0, 200)}. ${advice}`;
+  }
+  return task === undefined || held.tasks.includes(task)
+    ? undefined
+    : `This Node approved this recipe code, but not for the task ${task.slice(0, 100)} without a review. ${advice}`;
 }

@@ -69,7 +69,7 @@ export type ChangeContext<I, S> = {
 export type ChangeResult<S> =
   | { outcome: 'verified'; after: Step['before']; state: S | null }
   | { outcome: 'failed' | 'uncertain'; reason: string };
-/** How long the native change of an apply may still wait before it starts, in milliseconds. */
+/** How long a native change may still wait before it starts, in milliseconds. */
 export type ChangeTime = { startWithin: number };
 /**
  * What one transaction came to. `stale` and `blocked` promise that it changed no item. The native
@@ -284,7 +284,11 @@ export type ItemResult<S> =
 type Action<I extends z.ZodType, X, S> = {
   input: I;
   plan: (context: X, input: z.output<I>) => Promise<Item[] | { blocked: string }>;
-  apply: (item: Item, context: X, input: z.output<I>) => Promise<ItemResult<S>>;
+  /**
+   * Carry out one planned item. An item that is `privileged` arrives as root, but its planner ran
+   * under the recipe account, so check every field of it again.
+   */
+  apply: (item: Item, context: X, input: z.output<I>, time: ChangeTime) => Promise<ItemResult<S>>;
 };
 type Inspection<I extends z.ZodType, X> = {
   input: I;
@@ -357,7 +361,12 @@ export function defineTasks<
 }) {
   const inputs = z.record(z.string(), recipe.input);
   const prior = z.record(z.string(), recipe.state);
-  return async (raw: unknown, request: TaskRequest): Promise<TaskReply> => {
+  return async (
+    raw: unknown,
+    request: TaskRequest,
+    { startWithin }: ChangeTime = { startWithin: Infinity },
+  ): Promise<TaskReply> => {
+    const startBefore = performance.now() + startWithin;
     const task = Object.hasOwn(recipe.tasks, request.name) ? recipe.tasks[request.name] : undefined;
     if (!task) {
       return blocked('This recipe has no task with that name.');
@@ -378,6 +387,9 @@ export function defineTasks<
       return blocked('Invalid task input.');
     }
     const { input } = parsed;
+    if (request.item && (request.preview || 'inspect' in task)) {
+      return blocked('Only an action that is no preview can carry out an item.');
+    }
     if ('inspect' in task) {
       if (request.preview) {
         return blocked('An inspection has no preview.');
@@ -402,7 +414,8 @@ export function defineTasks<
         : blocked(publicReason.parse(proposed.blocked));
     }
     try {
-      const result = await task.apply(request.item, context, input);
+      const left = { startWithin: Math.max(0, startBefore - performance.now()) };
+      const result = await task.apply(request.item, context, input, left);
       return {
         kind: 'acted',
         result: publicItemResult(result, recipe.state, context.managed, request.item.key),

@@ -99,19 +99,26 @@ export function inventoryRunner(
     }
     const limit = limitOf(task) - 1000;
     const stop = AbortSignal.any([signal, AbortSignal.timeout(limit)]);
-    if (needsRoot(task.change?.reviewed)) {
-      const request = { ...task, deadline: secondsUp() + limit / 1000 };
+    // The recipe helper trusts this Agent's own permission, never the Hub's claim.
+    const own = task.task ? { ...task, task: { ...task.task, allowApply } } : task;
+    if (needsRoot(task.task?.item ? [task.task.item] : task.change?.reviewed)) {
+      const request = { ...own, deadline: secondsUp() + limit / 1000 };
       const wait = AbortSignal.any([signal, AbortSignal.timeout(changeWait - 1000)]);
       return applyAsRoot(request, { stop, wait });
     }
-    // The recipe helper trusts this Agent's own permission, never the Hub's claim.
-    const own = task.task ? { ...task, task: { ...task.task, allowApply } } : task;
     const result = await runWorker(host, own, { account: sudo ? account : undefined }, stop);
     if (result && 'kind' in result && result.kind === 'planned' && needsRoot(result.steps)) {
       const { steps } = result;
       const reason = (await cannotUseHelper()) ?? refusal(paths, task.code, steps);
       // Keep what else the recipe answered, such as the lost steps that it confirmed.
       return reason ? { ...result, kind: 'blocked', reason } : result;
+    }
+    if (task.task && result && 'kind' in result && result.kind === 'items') {
+      const marked = result.items.filter((item) => item.privileged);
+      const reason = marked.length
+        ? ((await cannotUseHelper()) ?? refusal(paths, task.code, marked, task.task.name))
+        : undefined;
+      return reason ? blocked(reason) : result;
     }
     return result;
   }

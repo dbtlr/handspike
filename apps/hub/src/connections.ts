@@ -42,7 +42,7 @@ type Socket = Bun.ServerWebSocket<Session>;
 
 function timeLimit({ change, task }: InventoryCommand) {
   if (task) {
-    return taskTimeout;
+    return task.item?.privileged ? changeWait : taskTimeout;
   }
   return change?.reviewed ? changeWait : readTimeout;
 }

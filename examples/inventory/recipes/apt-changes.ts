@@ -6,18 +6,24 @@ import {
   compare,
   input,
   isAbsent,
-  memoryOnly,
   readCandidates,
-  readIndexes,
   readPackages,
   snapshot,
   some,
 } from './apt-native.js';
-import type { Package, Reader } from './apt-native.js';
-import { keepConfiguration, target, transact as carryOut } from './apt-transaction.js';
+import type { Candidate, Package, Reader } from './apt-native.js';
+import {
+  obstacle,
+  readDeferred,
+  readEssential,
+  readSiblings,
+  simulateChanges,
+} from './apt-simulation.js';
+import type { Change } from './apt-simulation.js';
+import { target, transact } from './apt-transaction.js';
 import type { Patience, RunApt } from './apt-transaction.js';
 
-const state = z.strictObject({
+export const state = z.strictObject({
   adopted: z.boolean(),
   sources: z.array(z.string()),
   version: z.string(),
@@ -30,7 +36,7 @@ type Blocked = { blocked: string; steps?: Step[] };
 const carried = new Set(['install', 'uninstall', 'upgrade']);
 
 /** The groups that select each `name:architecture`. A bare name means the native architecture. */
-function selections(groups: Context['groups'], native: string) {
+export function selections(groups: Context['groups'], native: string) {
   const wanted = new Map<string, string[]>();
   for (const [group, { packages }] of Object.entries(groups)) {
     for (const name of packages) {
@@ -45,130 +51,36 @@ function selections(groups: Context['groups'], native: string) {
   return wanted;
 }
 
-/**
- * Settings of the Node that make a simulation say less. Apt leaves out its warning about protected
- * packages when it only downloads or is very quiet, and with an assumed yes it ends before it
- * simulates their removal. The real run keeps these settings of the Node.
- */
-const sayEverything = [
-  'APT::Get::Download-Only=false',
-  'APT::Get::Assume-Yes=false',
-  // What apt uses by itself when its output is not a terminal.
-  'quiet=1',
-].flatMap((setting) => ['-o', setting]);
-
-function simulate(reader: Reader, ...args: string[]) {
-  const options = [...memoryOnly, ...keepConfiguration, ...sayEverything];
-  return reader.read(['apt-get', ...options, '--simulate', ...args]);
-}
-
-/** What apt would leave of one package. A removal leaves nothing. */
-type Effect = { before?: string; after: z.infer<typeof target> | null };
-
-/** An effect that agrees with dpkg, and whether apt protects the package from a removal. */
-type Change = Effect & { action: string; essential: boolean };
-
-/** Read every effect from a simulation, or undefined when any line or the total disagrees. */
-function effects(report: string, native: string) {
-  const found = new Map<string, Effect>();
-  const configured = new Set<string>();
-  const total = { changed: 0, removed: 0 };
-  for (const line of report.split('\n')) {
-    const [verb, name] = line.split(' ', 2);
-    if (!name || !verb || !['Inst', 'Conf', 'Remv', 'Purg'].includes(verb)) {
-      continue;
-    }
-    const key = name.includes(':') ? name : `${name}:${native}`;
-    if (verb === 'Conf') {
-      configured.add(key);
-      continue;
-    }
-    const removes = verb !== 'Inst';
-    // Inst name [installed] (proposed origins [architecture]), then notes about the order.
-    const [, before, version, architecture] =
-      (removes
-        ? /^\S+ \S+ \[([^\]\s]+)\]/u.exec(line)
-        : /^\S+ \S+(?: \[([^\]\s]+)\])? \((\S+) (?:.*? )?\[([a-z0-9-]+)\]\)/u.exec(line)) ?? [];
-    if (found.has(key) || (removes ? !before : !version || !architecture)) {
-      return undefined;
-    }
-    if (
-      architecture &&
-      key !== `${key.split(':')[0]}:${architecture === 'all' ? native : architecture}`
-    ) {
-      return undefined;
-    }
-    found.set(key, {
-      after: version && architecture ? { architecture, version } : null,
-      ...(before ? { before } : {}),
-    });
-    total[removes ? 'removed' : 'changed'] += 1;
-  }
-  const summary =
-    /^(\d+) upgraded, (\d+) newly installed, (?:(\d+) reinstalled, )?(?:(\d+) downgraded, )?(\d+) to remove and \d+ not upgraded\.$/mu.exec(
-      report,
-    );
-  if (!summary) {
-    return undefined;
-  }
-  const [upgraded, added, reinstalled, downgraded, removed] = summary
-    .slice(1)
-    .map((count) => Number(count ?? 0));
-  const changed = upgraded! + added! + reinstalled! + downgraded!;
-  const complete =
-    total.changed === changed &&
-    total.removed === removed &&
-    // Apt configures what it unpacks. Anything else is work it would finish for another package.
-    [...configured].every((key) => found.get(key)?.after);
-  return complete ? found : undefined;
-}
-
-/**
- * The packages in a simulated removal that apt protects, or undefined when its warning cannot be
- * read. Apt protects more than dpkg marks, such as itself, and refuses to remove any of them.
- */
-function protectedByApt(report: string, native: string) {
-  const [, listed] =
-    /^WARNING: The following essential packages will be removed\.\n.*\n((?: {2}.*\n)*)/mu.exec(
-      report,
-    ) ?? [];
-  if (listed === undefined) {
-    return report.includes('essential packages will be removed') ? undefined : new Set<string>();
-  }
-  // A name can be followed by the package that needs it.
-  const names = listed
-    .replaceAll(/\(due to [^)]*\)/gu, '')
-    .split(/\s+/u)
-    .filter(Boolean);
-  return names.length
-    ? new Set(names.map((name) => (name.includes(':') ? name : `${name}:${native}`)))
-    : undefined;
-}
-
-/** The packages whose upgrade apt defers on this machine because it is released in phases. */
-async function deferred(reader: Reader, native: string) {
-  const report = await simulate(reader, 'upgrade');
-  if (report === undefined) {
-    return undefined;
-  }
-  const names =
-    /^The following upgrades have been deferred due to phasing:\n((?: .*(?:\n|$))+)/mu.exec(
-      report,
-    )?.[1] ?? '';
-  return new Set(
-    names
-      .split(/\s+/u)
-      .filter(Boolean)
-      .map((name) => (name.includes(':') ? name : `${name}:${native}`)),
-  );
-}
-
 type Facts = {
   /** Why a selected package keeps its version, or is not installed. */
   notes: Map<string, string>;
   /** What to ask apt for: a key to install or upgrade, or a key with a final `-` to remove. */
   request: string[];
 };
+
+/**
+ * What apt offers for an installed package: a newer version, a note why it stays, or neither when it
+ * is current. Undefined when the versions cannot be compared.
+ */
+export async function assess(
+  reader: Reader,
+  row: Package,
+  candidate: Candidate | undefined,
+): Promise<{ newer?: string; note?: string } | undefined> {
+  if (!candidate?.indexed) {
+    return { note: 'Apt has no candidate from an index.' };
+  }
+  const relation = await compare(reader, candidate.version, row.version!);
+  if (relation === 'older') {
+    return { note: `Apt prefers the older ${candidate.version}. It stays.` };
+  }
+  if (relation === 'newer') {
+    return row.held
+      ? { note: `On hold in dpkg. ${candidate.version} waits.` }
+      : { newer: candidate.version };
+  }
+  return relation && {};
+}
 
 /** Decide what to ask apt for. Naming a package overrides its hold and its phasing. */
 async function decide(
@@ -201,19 +113,15 @@ async function decide(
     }
     // Serial for the same reason as the inventory: many dpkg processes would crowd a small Node.
     // eslint-disable-next-line no-await-in-loop
-    const relation = candidate?.indexed && (await compare(reader, candidate.version, row.version!));
-    if (candidate?.indexed && !relation) {
+    const offer = await assess(reader, row, candidate);
+    if (!offer) {
       return { blocked: `Cannot compare the versions of ${key}.` };
     }
-    if (!candidate?.indexed) {
-      notes.set(key, 'Apt has no candidate from an index.');
-    } else if (relation === 'older') {
-      notes.set(key, `Apt prefers the older ${candidate.version}. It stays.`);
-    } else if (relation === 'newer' && row.held) {
-      notes.set(key, `On hold in dpkg. ${candidate.version} waits.`);
-    } else if (relation === 'newer') {
-      if (candidate.phased) {
-        phased.push({ key, version: candidate.version });
+    if (offer.note) {
+      notes.set(key, offer.note);
+    } else if (offer.newer) {
+      if (candidate!.phased) {
+        phased.push({ key, version: offer.newer });
       }
       request.push(key);
     }
@@ -223,7 +131,7 @@ async function decide(
       blocked: `Apt has no candidate from an index for ${some(unavailable)}. Check the names, the sources and the pins.`,
     };
   }
-  const waiting = phased.length ? await deferred(reader, native) : new Set<string>();
+  const waiting = phased.length ? await readDeferred(reader, native) : new Set<string>();
   if (!waiting) {
     return { blocked: 'Cannot read which upgrades apt defers.' };
   }
@@ -245,71 +153,6 @@ async function decide(
     }
   }
   return { notes, request };
-}
-
-/** Say which selections apt cannot satisfy. Its own explanation can name private sources. */
-async function explainFailure(reader: Reader, request: string[]) {
-  if ((await simulate(reader, 'install')) === undefined) {
-    return 'Apt cannot simulate any change. Installed packages may have unmet dependencies. Run "apt-get --simulate install" on the Node to see why.';
-  }
-  const failing: string[] = [];
-  // Each try takes up to a second, so a long list gets the general reason.
-  for (const item of request.length <= 16 ? request : []) {
-    // eslint-disable-next-line no-await-in-loop
-    if ((await simulate(reader, 'install', item)) === undefined) {
-      failing.push(item.replace(/-$/u, ''));
-    }
-  }
-  const subject = failing.length ? some(failing) : 'these changes together';
-  return `Apt cannot satisfy the dependencies of ${subject}. Simulate the change on the Node to see why.`;
-}
-
-const disagrees = 'The apt simulation cannot be read in full or disagrees with the dpkg listing.';
-
-/**
- * Simulate one transaction for the whole request and check it against the dpkg listing. An empty
- * request matters too: apt refuses it when installed packages have unmet dependencies.
- */
-async function transact(
-  reader: Reader,
-  native: string,
-  rows: Map<string, Package>,
-  request: string[],
-): Promise<Map<string, Change> | Blocked> {
-  const report = await simulate(reader, 'install', ...request);
-  if (report === undefined) {
-    return { blocked: await explainFailure(reader, request) };
-  }
-  const found = effects(report, native);
-  const essential = protectedByApt(report, native);
-  const honored = request.every((item) =>
-    item.endsWith('-') ? found?.get(item.slice(0, -1))?.after === null : found?.get(item)?.after,
-  );
-  if (!found || !essential || !honored) {
-    return { blocked: disagrees };
-  }
-  const result = new Map<string, Change>();
-  for (const [key, effect] of found) {
-    const row = rows.get(key);
-    const installed = row && !isAbsent(row) ? row.version : undefined;
-    if (effect.before !== installed) {
-      return { blocked: disagrees };
-    }
-    let action = effect.after ? 'install' : 'remove';
-    if (effect.after && installed !== undefined) {
-      // eslint-disable-next-line no-await-in-loop
-      const relation = await compare(reader, effect.after.version, installed);
-      if (!relation) {
-        return { blocked: `Cannot compare the versions of ${key}.` };
-      }
-      action = { newer: 'upgrade', older: 'downgrade', same: 'reinstall' }[relation];
-    }
-    if (request.includes(`${key}-`)) {
-      action = 'uninstall';
-    }
-    result.set(key, { ...effect, action, essential: essential.has(key) });
-  }
-  return result;
 }
 
 const lost = ({ adopted, sources }: Managed[string]) =>
@@ -356,11 +199,14 @@ function describe(
     action,
     note,
     prior,
+    sibling,
     sources,
   }: {
     action: string | null;
     note: string | undefined;
     prior: Managed[string] | undefined;
+    /** It moves with a selected package of the same source. */
+    sibling: boolean;
     sources: string[] | undefined;
   },
 ) {
@@ -382,6 +228,10 @@ function describe(
     if (action === 'install') {
       parts.push('Apt adds it for this plan. Its record is retired.');
     }
+  } else if (sibling) {
+    parts.push(
+      'It is from the same source as a selected package that this plan upgrades. It stays unmanaged.',
+    );
   } else {
     parts.push(
       action === 'install'
@@ -392,11 +242,25 @@ function describe(
   return [...parts, ...(note ? [note] : [])].join(' ');
 }
 
-/** Why the plan must not touch this package, or undefined when a review can allow it. */
-function objection(
+/** Why apt must not touch this package, or undefined when a review or a task can allow it. */
+export function objection(
   key: string,
   { action, essential: guarded }: Change,
-  { essential, row, selected }: { essential: Set<string>; row?: Package; selected: boolean },
+  {
+    essential,
+    outside = 'no group selects',
+    row,
+    selected,
+    sibling,
+  }: {
+    essential: Set<string>;
+    /** What to say of a package that is not selected. */
+    outside?: string;
+    row?: Package;
+    selected: boolean;
+    /** Built from the same source as a selected package that moves too. */
+    sibling: boolean;
+  },
 ) {
   const what = `${action === 'uninstall' ? 'remove' : action} ${key}`;
   if (row?.held) {
@@ -405,29 +269,14 @@ function objection(
   if ((guarded || essential.has(key)) && (action === 'remove' || action === 'uninstall')) {
     return `${what}, which is essential`;
   }
-  if (action === 'install' || action === 'uninstall' || (selected && action === 'upgrade')) {
+  if (
+    action === 'install' ||
+    action === 'uninstall' ||
+    (action === 'upgrade' && (selected || sibling))
+  ) {
     return undefined;
   }
-  return `${what}, which ${selected ? 'a group selects' : 'no group selects'}`;
-}
-
-// dpkg-query expands these fields.
-// eslint-disable-next-line no-template-curly-in-string
-const essentialFormat = '${Essential}${Protected}\\t${Package}\\t${Architecture}\\n';
-
-/** What dpkg itself marks. A missing mark says nothing, because apt protects more. */
-async function readEssential(reader: Reader, native: string) {
-  const listing = await reader.read(['dpkg-query', '-W', `-f=${essentialFormat}`]);
-  if (!listing) {
-    return undefined;
-  }
-  return new Set(
-    listing
-      .split('\n')
-      .map((line) => line.split('\t'))
-      .filter(([flags]) => flags?.includes('yes'))
-      .map(([, name, architecture]) => `${name}:${architecture === 'all' ? native : architecture}`),
-  );
+  return `${what}, which ${selected ? 'a group selects' : outside}`;
 }
 
 /** The row of a package that dpkg does not list, which only a new package can be. */
@@ -458,28 +307,15 @@ async function plan(reader: Reader, { groups, handBack, managed }: Context) {
     return handBackSteps(rows, wanted, managed);
   }
 
-  const unfinished = packages.filter((row) => !row.installed && !isAbsent(row));
-  if (unfinished.length) {
-    const list = some(unfinished.map((row) => `${row.key} (${row.status})`));
-    return {
-      blocked: `dpkg has unfinished work: ${list}. Any apt command would act on it. Repair it first.`,
-    };
-  }
-  const evidence = await readIndexes(reader);
-  if (evidence.status !== 'present') {
-    const count =
-      evidence.expected === undefined
-        ? ''
-        : ` ${evidence.present} of ${evidence.expected} are present.`;
-    return {
-      blocked: `Required package indexes are missing or unreadable.${count} Refresh them on the Node.`,
-    };
+  const problem = await obstacle(reader, packages);
+  if (problem) {
+    return { blocked: problem };
   }
   const facts = await decide(reader, native, rows, wanted, managed);
   if ('blocked' in facts) {
     return facts;
   }
-  const changes = await transact(reader, native, rows, facts.request);
+  const changes = await simulateChanges(reader, native, rows, facts.request);
   if ('blocked' in changes) {
     return changes;
   }
@@ -488,6 +324,7 @@ async function plan(reader: Reader, { groups, handBack, managed }: Context) {
     return { blocked: 'Cannot read which packages are essential.' };
   }
 
+  const siblings = await readSiblings(reader, native, changes, (key) => wanted.has(key));
   const own = [
     ...[...wanted.keys()].toSorted(),
     ...Object.keys(managed)
@@ -504,7 +341,13 @@ async function plan(reader: Reader, { groups, handBack, managed }: Context) {
     const row = rows.get(key) ?? unlisted(key, change?.after?.architecture ?? native);
     const action = change?.action ?? quietAction(row, sources !== undefined, prior !== undefined);
     const objected =
-      change && objection(key, change, { essential, row, selected: sources !== undefined });
+      change &&
+      objection(key, change, {
+        essential,
+        row,
+        selected: sources !== undefined,
+        sibling: siblings.has(key),
+      });
     if (objected) {
       objections.push(objected);
     }
@@ -513,7 +356,7 @@ async function plan(reader: Reader, { groups, handBack, managed }: Context) {
       action,
       before: snapshot(row),
       key,
-      reason: describe(row, { action, note, prior, sources }),
+      reason: describe(row, { action, note, prior, sibling: siblings.has(key), sources }),
     };
     if (change) {
       step.proposed = change.after;
@@ -579,7 +422,7 @@ export function aptChanges(
         return { kind: 'blocked', reason: 'Cannot read the dpkg package database.' };
       }
       const wanted = selections(groups, native);
-      return carryOut<Managed[string]>(reader, runApt, {
+      return transact<Managed[string]>(reader, runApt, {
         native,
         patience,
         replan: async () => plan(reader, context),

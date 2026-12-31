@@ -5,7 +5,10 @@ import { nodeName } from './connection.js';
 
 const text = z.string().min(1);
 const at = z.iso.datetime();
-/** A long upgrade can build from source. Bound each task start, inspection and action. */
+/**
+ * A long upgrade can build from source. Bound each task start, inspection and action. A privileged
+ * action must start its native change within this time, and may finish later.
+ */
 export const taskTimeout = 30 * 60 * 1000;
 
 export const item = step.extend({
@@ -18,6 +21,7 @@ export const items = z
   .array(item)
   .refine((all) => new Set(all.map((i) => i.key)).size === all.length, 'Duplicate item key')
   .refine((all) => all.every((i) => !i.held || i.action === null), 'A held item has no action')
+  .refine((all) => all.every((i) => i.action !== null || !i.privileged), 'No action to mark')
   .refine(
     (all) => all.every((i) => i.state === undefined || (i.action === null && !i.held)),
     'Only an item that needs nothing has a state',

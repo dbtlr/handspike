@@ -44,11 +44,13 @@ A local time that a clock change skips is due at the first valid minute after th
 
 | Run | Agent options needed besides `--inventory-as` |
 | --- | --- |
-| A requested preview, or a requested task that only inspects | None |
+| A requested preview, or a requested task that only inspects | None. A preview with an item that needs root also needs the [setup for privileged changes](privileged.md#prepare-a-node) |
 | A requested task that acts | `--allow-apply` |
 | Any scheduled task | `--allow-apply --allow-scheduled` |
 
 `--allow-scheduled` requires `--allow-apply`. The Agent announces both permissions, and the Hub and the Agent each check them. The Agent checks a schedule or an action before it loads recipe code. When a task starts, only the recipe knows whether the task acts, so the SDK helper checks the Agent’s own permission before it calls the recipe’s planner. These checks bound trusted recipes. As with inventory, they do not sandbox them.
+
+A recipe marks an item whose action needs root with `privileged: true`. Root on the Node must have approved the recipe code, the action and [the task by name](privileged.md#how-a-privileged-task-runs). Otherwise the Node refuses the plan of that task, also for a preview, and none of its actions runs.
 
 A schedule in a valid workspace is standing approval for the tasks it names. A task cannot take on or release management. The Hub refuses a result that would add a managed item or remove one. Adoption, installation, removal and handback stay in the reviewed plan. A withdrawn installation runs no tasks. A changed account or platform refuses the run, as it does for a plan.
 
@@ -57,7 +59,8 @@ A schedule in a valid workspace is standing approval for the tasks it names. A t
 A module may export `tasks` using `defineTasks` from `@handspike/api/recipe.js`. The Hub never evaluates it. The Node validates the inputs, settings and state against the recipe’s schemas.
 
 ```ts
-type Item = { key: string, action: string | null, held?: true, before: Json, reason: string, state?: Json }
+type Item = { key: string, action: string | null, held?: true, before: Json, reason: string,
+  proposed?: Json, privileged?: true, state?: Json }
 type Context<G, S, C> = {
   groups: Record<string, G>
   otherGroups: string[]
@@ -73,7 +76,7 @@ type ItemResult =
 type Action<I, X> = {
   input: z.ZodType<I>
   plan(context: X, input: I): Promise<Item[] | { blocked: string }>
-  apply(item: Item, context: X, input: I): Promise<ItemResult>
+  apply(item: Item, context: X, input: I, time: { startWithin: number }): Promise<ItemResult>
 }
 type Finding = { id: string, subject: string, severity: 'warning' | 'error', message: string }
 type Check =
@@ -87,14 +90,17 @@ type Inspection<I, X> = {
 
 `defineTasks` takes `input` (the group schema), `state`, `settings` and a `tasks` map of actions and inspections. `otherGroups` names the configured groups that do not match this Node, so a recipe can tell a misspelled group from one selected elsewhere. All configured group inputs are validated, as they are for a plan.
 
-An action’s planner returns every item it considered. An item with an action will run. A held item explains why it will not. Any other item needs nothing. Such an item may carry `state`, the record that matches what the planner found. The Hub uses it only to settle an action whose result was [lost](owed.md#interrupted-work), under the same rules as the `state` of a result, and never saves it in history. Keys are unique, and `__proto__` is refused as in [a plan](changes.md#recipe-interface). With `preview` the planner changes nothing on the machine, including the manager’s metadata. Otherwise it may refresh that metadata first.
+An action’s planner returns every item it considered. An item with an action will run. `proposed` can hold what the action is meant to leave. Only an item with an action can have the mark `privileged`. A held item explains why it will not. Any other item needs nothing. Such an item may carry `state`, the record that matches what the planner found. The Hub uses it only to settle an action whose result was [lost](owed.md#interrupted-work), under the same rules as the `state` of a result, and never saves it in history. Keys are unique, and `__proto__` is refused as in [a plan](changes.md#recipe-interface). With `preview` the planner changes nothing on the machine, including the manager’s metadata. Otherwise it may refresh that metadata first.
 
-The Hub saves the planned actions as `unattempted`. It then sends each one separately, in order. It saves an action as `uncertain` before sending it, and saves its result before sending the next. The recipe rechecks the item’s precondition and verifies the outcome. `also` lists other items observed to change during that action. An omitted `state` keeps the previous record. A null `state`, or a `state` for a key that is not already managed, makes the whole result invalid. A thrown error or invalid result is uncertain and changes no managed record.
+The Hub saves the planned actions as `unattempted`. It then sends each one separately, in order. It saves an action as `uncertain` before sending it, and saves its result before sending the next. The recipe rechecks the item’s precondition and verifies the outcome. Nothing compares the item with a new plan.
+
+For a privileged item `apply` runs as root, but the item comes from the planner under the recipe account. That account may have been taken over, so no field of the item is trusted. Before it changes anything, `apply` must check as root that this task may take the action, that the key is eligible under the groups, the managed items and the input, and that the proposed result and what the native tool will really do agree with what root itself observes. `also` lists other items observed to change during that action. An omitted `state` keeps the previous record. A null `state`, or a `state` for a key that is not already managed, makes the whole result invalid. A thrown error or invalid result is uncertain and changes no managed record.
 
 - After a failed action the remaining items on that Node still run.
 - After an uncertain action the rest of that Node’s items are unattempted. The one exception is an item that a new plan holds or omits after its result was [lost](owed.md#interrupted-work).
 - When the connection is lost, the rest of the entry is [owed](owed.md#interrupted-work). An action already sent keeps running, so a brief loss never kills an upgrade halfway, and its result is collected when the Node returns.
-- Each start, inspection and action has 30 minutes. One that runs out of time is not repeated.
+- Each start, inspection and action has 30 minutes. One that runs out of time is not repeated. `startWithin` tells `apply` how many milliseconds it has left to start its native change. A [privileged action](privileged.md#when-a-change-takes-too-long) that has started gets 15 more minutes to finish.
+- If the Node refuses an action that was sent, for example because its approval was withdrawn, nothing ran for it. Its step is `failed` with the reason.
 
 An inspection reports one or more named checks. `covered` lists every subject the check examined, including subjects it established are absent. `uncovered` lists subjects it could not examine. `known` gives the subjects of the stored findings of each check. A completed check lists every one of its known subjects as covered or uncovered, so a warning about a package that is gone can clear. A finding’s subject must be covered, and its ID is unique within the check. Finding messages and the reasons of blocked, failed and uncertain results are limited to 512 characters. Keep raw output, credentials and private state out of all of these values.
 
@@ -156,7 +162,7 @@ The outcome of an entry is the first of these that applies:
 9. `partial`: at least one action was verified or one check completed.
 10. `failed`: none was. This includes a task that threw or ran out of time before its first action.
 
-The Hub saves each result as it arrives, so an interruption loses at most the result of one action. While an action is in flight its step reads `uncertain`. A preview returns the same entries and is not saved. Its `steps` list every planner item, including those that `quiet` counts, all `unattempted`. An inspection has no preview, so that request is refused and changes no findings. A run does not spend a pending plan. The plan becomes stale if the run changed what it was reviewed against.
+The Hub saves each result as it arrives, so an interruption loses at most the result of one action. While an action is in flight its step reads `uncertain`. A preview returns the same entries and is not saved. Its `steps` list every planner item, including those that `quiet` counts, all `unattempted`. A refused preview has no steps. An inspection has no preview, so that request is refused and changes no findings. A run does not spend a pending plan. The plan becomes stale if the run changed what it was reviewed against.
 
 `handspike run` returns `{ recipe, entries: Run[] }`. History returns previews, attempts, runs and unstarted schedules in the order they were recorded or started. A `--node` filter keeps schedule entries, because they concern every Node.
 
@@ -191,6 +197,72 @@ type Findings = {
 ```
 
 Findings of Nodes the recipe no longer targets are kept but not listed. When the workspace is invalid, every stored entry is listed with a warning. Reading findings runs no task.
+
+## Apt policy in the example
+
+`update` upgrades packages that the `apt` recipe manages on a Node, on [Debian and Ubuntu](changes.md#debian-and-ubuntu-policy-in-the-example). It needs root, so [approve the bundle, the action `upgrade` and the task](privileged.md#approve-a-bundle) on the Node first.
+
+```sh
+handspike run --state ./hub --recipe apt --task update --node node-a --preview
+handspike run --state ./hub --recipe apt --task update --node node-a
+handspike run --state ./hub --recipe apt --task update --input '{"packages":["curl"]}'
+handspike history --state ./hub --recipe apt --node node-a
+```
+
+`{}` means every package that this recipe manages on the Node. `packages` names some of them, in the form of a declaration. `groups` narrows them to the ones that those groups select. Give at most one of the two. An unknown group blocks the run on that Node. The recipe refuses this task for every schedule, also on a Node with `--allow-scheduled`.
+
+A Node that is away is [owed](owed.md) the run. When it returns, the task plans there and upgrades to the versions offered then, not to those of an earlier preview.
+
+The task only upgrades. It never installs, removes, adopts or releases a package, changes no source or key, and never upgrades the whole system. The Node's automatic security updates go on beside it.
+
+### What runs and what is held
+
+Each package is an apt transaction of its own, so one that is held or fails does not stop the others. The exception is unfinished work of dpkg: every item after it fails without a change, because any apt command would act on that work too. The item of a package shows the version now in `before` and the offered one in `proposed`. `proposed.also` lists every other package that apt would upgrade with it, by key:
+
+- packages that a group selects and this recipe manages.
+- other installed packages [of the same source](changes.md#packages-from-the-same-source) as a selected and managed package that this transaction upgrades.
+
+The record of each managed package that moves follows its new version. A package that is not managed stays so. After a [lost result](owed.md#interrupted-work) only the record of the item's own package is corrected.
+
+An item is held, and its reason says why, when:
+
+- the package is not managed, not installed, or no longer selected by a group. Review a plan for it.
+- a newer version is offered, but the package is on hold in dpkg, or its upgrade is released in phases and not offered to this machine yet.
+- apt has no candidate from an index, or prefers an older version.
+- the upgrade needs new packages. The reason lists all of them. [Review a plan](changes.md#debian-and-ubuntu-policy-in-the-example), which can install them together with the upgrade.
+- the upgrade would remove, downgrade or reinstall a package, or would upgrade one that is on hold, that is phased and not offered to this machine yet, or that is in neither of the two groups above.
+- apt cannot satisfy its dependencies.
+- apt would move a package to a version other than the one that it offers. It does that only on a Node that turns off strict pinning.
+- the versions, the simulation or the phasing that apt reports cannot be read in full.
+
+The run on that Node is refused when the dpkg database cannot be read, dpkg has unfinished work or a required index is missing, as for [a plan](changes.md#why-a-plan-is-stopped).
+
+The task never refreshes the package lists, also not in a run. It offers what the Node's own `apt-get update` last found. Many Nodes run that daily, for example when `unattended-upgrades` is set up. To see whether a Node does, run `apt-config dump APT::Periodic::Update-Package-Lists` there. The [dates of the indexes](inventory.md#check-the-indexes) do not tell when a refresh last succeeded.
+
+### How an upgrade runs
+
+As root, the recipe trusts no part of the item. It reads the Node again and works out the transaction itself.
+
+1. Before anything else, also before it reports a package as already upgraded, it checks that the action is `upgrade`, that no schedule asked for the run, that dpkg has no unfinished work, that the indexes are present, and that this run covers the package. The package must be installed, managed and selected by a group.
+2. Every rule of [what runs and what is held](#what-runs-and-what-is-held) must hold again for what apt would do now, for the package and for each other one. The list in the item can only narrow that: apt may upgrade no package that the item does not list. One that is listed and has moved meanwhile may be missing.
+3. The package must still be as it was planned, and the offered version the same.
+4. It carries out the transaction with the [same check under the lock of dpkg](changes.md#how-a-change-runs) as a reviewed change. While apt holds that lock, the recipe also checks steps 1 to 3 again, because an offer or its phasing can change during the wait.
+
+The first row that applies gives the result:
+
+| What happened | Result of the item |
+| --- | --- |
+| A check of step 1 failed. | `failed`, and no package changed |
+| The package has a newer version than in the plan, it is the one that apt offers now, and this action did not upgrade it. An automatic update or an earlier item did, also while this one waited for the lock. | `verified`, with `upgradeCommandRan: false` in `after`. Handspike does not claim that upgrade. |
+| The package or its offer changed since the plan, it is held now, a listed package has another offer or changed while this action waited for the lock, or apt would change a package that the item does not list. | `failed`, and no package changed. Run the task again. |
+| Another package tool kept its lock for a minute, the time to start was over, a download failed, an archive could not be read, [dpkg could remove a package by itself](changes.md#a-package-that-dpkg-could-remove), or apt ended without a start. | `failed`, and no package changed |
+| Apt ran, and dpkg shows the package installed with the offered version. | `verified`, with `upgradeCommandRan: true` in `after` |
+| Apt ran, and the package is as it was before or unfinished. | `failed`. The reason says which. |
+| The dpkg database cannot be read afterwards, or it is unknown whether dpkg has ended. | `uncertain` |
+
+When no package changed, the reason of a `failed` item says so.
+
+When apt ran, `also` in the result lists every other package whose version or status changed during the action, before and after. Another package tool can have caused such a change. If another package is unfinished afterwards, the item can still be `verified`, and so can a run in which nothing else follows. `after.unfinished` then names that package. Repair it before the next run.
 
 ## Homebrew policy in the example
 

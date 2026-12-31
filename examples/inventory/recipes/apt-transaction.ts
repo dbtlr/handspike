@@ -89,7 +89,7 @@ const wording = ({ from, key, to }: Entry) => {
     : `change ${key} from ${from} to ${to.version}`;
 };
 
-/** Whether dpkg still shows this package as it was reviewed. A missing one has no architecture. */
+/** Whether dpkg still shows this package as it was planned. A missing one has no architecture. */
 function isUnchanged(step: Step, row: Package) {
   const { data } = z.looseObject({ architecture: z.string() }).safeParse(step.before);
   const now = snapshot(row);
@@ -99,16 +99,16 @@ function isUnchanged(step: Step, row: Package) {
   );
 }
 
-/** Name the steps whose package is not as it was reviewed. */
+/** Name the steps whose package is not as it was planned. */
 function movedSince(steps: Step[], packages: Package[]) {
   const rows = new Map(packages.map((row) => [row.key, row]));
   const moved = steps.filter((step) => !isUnchanged(step, rows.get(step.key)!));
   return moved.length
-    ? `Changed on the Node since the review: ${some(moved.map((step) => step.key))}.`
+    ? `Changed on the Node since the plan: ${some(moved.map((step) => step.key))}.`
     : undefined;
 }
 
-/** Say how the packages on the Node differ from the ones that were reviewed, or list them. */
+/** Say how the packages on the Node differ from the ones that were planned, or list them. */
 async function drift(reader: Reader, steps: Step[]): Promise<string | Package[]> {
   const listing = await readPackages(
     reader,
@@ -120,7 +120,7 @@ async function drift(reader: Reader, steps: Step[]): Promise<string | Package[]>
   const { packages } = listing;
   const unfinished = packages.filter((row) => !row.installed && !isAbsent(row));
   if (unfinished.length) {
-    return `dpkg has unfinished work since the review: ${some(unfinished.map((row) => `${row.key} (${row.status})`))}.`;
+    return `dpkg has unfinished work since the plan: ${some(unfinished.map((row) => `${row.key} (${row.status})`))}.`;
   }
   return movedSince(steps, packages) ?? packages;
 }
@@ -215,7 +215,7 @@ async function judge(
     ...[...configured].filter((key) => !changes.has(key)).map((key) => `finish ${key}`),
   ];
   if (other.length) {
-    return stale(`Apt would now ${some(other, '; ')}, unlike the review.`);
+    return stale(`Apt would now ${some(other, '; ')}, unlike the plan.`);
   }
   const lost = await removable(reader, changes, { native, packages });
   if (!lost?.length) {
@@ -249,10 +249,10 @@ async function explain(
     return { kind: 'blocked', reason };
   }
   if (busy.test(messages)) {
-    const reason = 'Another package tool is working on the Node. Plan again when it has finished.';
+    const reason = 'Another package tool is working on the Node. Try again when it has finished.';
     return { kind: 'blocked', reason };
   }
-  // The texts of apt differ by release, so look for what changed since the review instead.
+  // The texts of apt differ by release, so look for what changed since the plan instead.
   const moved = await drift(reader, steps);
   if (typeof moved === 'string') {
     return stale(moved);
@@ -268,9 +268,9 @@ async function explain(
     ? {
         kind: 'blocked',
         reason:
-          'Apt did not start the change, although nothing changed since the review. A download may have failed, or its configuration may only simulate. Try "apt-get --download-only install" on the Node.',
+          'Apt did not start the change, although nothing changed since the plan. A download may have failed, or its configuration may only simulate. Try "apt-get --download-only install" on the Node.',
       }
-    : { kind: 'stale', reason: 'Packages or their candidates changed since the review.' };
+    : { kind: 'stale', reason: 'Packages or their candidates changed since the plan.' };
 }
 
 type Reported<S> = Extract<TransactionResult<S>, { kind: 'applied' }>['results'][number];
@@ -304,7 +304,8 @@ async function settleRecords<S>(
   return { kind: 'applied', results };
 }
 
-const seen = (row: Package | undefined) =>
+/** The state of a package in one text, to compare two listings. */
+export const seen = (row: Package | undefined) =>
   row && !isAbsent(row) ? `${row.status} ${row.version}` : 'missing';
 
 /** Name the packages that are not steps and differ from the listing under the lock. */
@@ -322,9 +323,7 @@ function others(before: Package[], after: Package[], steps: Step[]) {
     return `${key} (${row.installed ? row.version : row.status})`;
   });
   return names.length
-    ? brief(
-        `Changed outside the review, by this change or by another package tool: ${some(names)}.`,
-      )
+    ? brief(`Changed outside the plan, by this change or by another package tool: ${some(names)}.`)
     : undefined;
 }
 
@@ -339,7 +338,7 @@ function isDone(step: Step, row: Package) {
     : installed && Bun.deepEquals({ architecture, version }, step.proposed);
 }
 
-/** What dpkg shows for each reviewed package after apt ended, whatever apt reported. */
+/** What dpkg shows for each planned package after apt ended, whatever apt reported. */
 async function report<S>(
   reader: Reader,
   before: Package[],
@@ -380,7 +379,7 @@ async function report<S>(
 export type Patience = { everyMs: number; forMs: number };
 
 /**
- * Carry out the reviewed steps, or change nothing. Apt gets those that change a package as one
+ * Carry out the planned steps, or change nothing. Apt gets those that change a package as one
  * transaction. The others count only if that one changes something and leaves their packages alone.
  */
 export async function transact<S>(

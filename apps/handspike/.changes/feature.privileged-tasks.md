@@ -1,0 +1,3 @@
+- Let an action of a recipe task use root when root on the Node approved that task by name, with `handspike-agent approve <name> --bundle <sha256> --action <action> --task <task>`. An approval without `--task` still allows only reviewed changes. A task whose plan has an action that needs root is refused with the reason when it is not approved, and none of its actions runs.
+- Tell a recipe task how long it may still start its native change, and give a privileged action that has started 15 more minutes to finish.
+- Record an action of a run as `failed` with the reason, and not as `uncertain`, when the Node refused it before it started.
