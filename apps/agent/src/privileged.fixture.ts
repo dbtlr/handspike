@@ -15,6 +15,7 @@ import { join } from 'node:path';
 
 import { buildRecipe } from '@handspike/hub/src/fleet.js';
 import { bundleDigest } from '@handspike/service/bundle-digest.js';
+import { runTask } from '@handspike/service/operator.js';
 import { expect, onTestFinished } from 'vite-plus/test';
 
 import { approve } from './approvals.js';
@@ -179,7 +180,10 @@ export const changes=defineChanges({
     /** The planner also proposes `note`, while the other step stays as it was. */
     addNote: () => writeFileSync(join(w.dir, 'joined'), ''),
     allow: async (...actions: string[]) =>
-      approve(paths, 'sample', { actions, bundle: await digestNow() }),
+      approve(paths, 'sample', { actions, bundle: await digestNow(), tasks: [] }),
+    /** Also let these tasks use the actions without a review. */
+    allowTasks: async (actions: string[], tasks: string[]) =>
+      approve(paths, 'sample', { actions, bundle: await digestNow(), tasks }),
     connectAgent: async ({ shared = false, sudo = true } = {}) => {
       const own: typeof host = {
         ...host,
@@ -263,6 +267,49 @@ export const changes=defineChanges({
     /** The planner lists the same steps in the opposite order. */
     turn: () => writeFileSync(join(w.dir, 'turned'), ''),
   };
+}
+
+/**
+ * A recipe with the task `update`. Its planner reads one line per item, `key action`, and an action
+ * with a final `!` needs root. `quiet` in place of an action leaves nothing to do. The task `look`
+ * inspects.
+ */
+export async function privilegedTaskSetup() {
+  const w = await privilegedSetup();
+  const script = join(w.dir, 'items');
+  const items = (...lines: string[]) => writeFileSync(script, lines.join('\n'));
+  items('a upgrade!');
+  writeFileSync(
+    w.source,
+    `${readFileSync(w.source, 'utf8')}
+import {defineTasks} from '@handspike/api/recipe.js'
+const note=text=>appendFileSync(${JSON.stringify(join(w.dir, 'log'))},text+'\\n')
+export const tasks=defineTasks({
+ input:z.strictObject({label:z.string()}), state:z.string(), settings:z.strictObject({}),
+ tasks:{
+  update:{ input:z.strictObject({}),
+   plan:async()=>readFileSync(${JSON.stringify(script)},'utf8').split('\\n').map(line=>{
+    const [key,action]=line.split(' ')
+    return action==='quiet'?{key,action:null,before:'new',reason:'done'}
+     :{key,action:action.replace('!',''),before:'old',proposed:'new',reason:'offered',...(action.endsWith('!')?{privileged:true}:{})}
+   }),
+   async apply(item,context,input,{startWithin}){
+    note(item.action+' '+item.key)
+    while(item.action==='wait'&&!existsSync(${JSON.stringify(join(w.dir, 'go'))})) await Bun.sleep(20)
+    return {outcome:'verified',after:{startWithin}}
+   }},
+  look:{ input:z.strictObject({}), async inspect(){ note('look'); return {} } }
+ }})`,
+  );
+  const run = async (preview = false) =>
+    (await runTask(w.state, 'sample', { input: {}, preview, task: 'update' })).entries[0]!;
+  const last = async () => (await w.history()).entries.findLast((e) => e.kind === 'run');
+  /** The last run once it is no longer owed. */
+  const ended = async () => {
+    await expect.poll(async () => (await last())?.outcome, { timeout: 15_000 }).not.toBe('owed');
+    return (await last())!;
+  };
+  return { ...w, ended, items, last, run };
 }
 
 /** Make the folder of the approval list, as `approve` does on a new Node. */

@@ -54,6 +54,8 @@ export async function createVm(host: Host, name: string, diskGb: number): Promis
   await tart(host, ['create', name, '--linux', '--disk-size', String(diskGb)]);
 }
 
+const DISK_ATTEMPTS = 10;
+
 /** Size a new VM and, when given one, put a copy of a raw disk in it. */
 export async function configureVm(
   host: Host,
@@ -62,7 +64,24 @@ export async function configureVm(
   disk?: string,
 ): Promise<void> {
   const sizes = ['--cpu', String(size.cpu), '--memory', String(size.memoryMb)];
-  await tart(host, ['set', name, ...sizes, ...(disk === undefined ? [] : ['--disk', disk])]);
+  if (disk === undefined) {
+    await tart(host, ['set', name, ...sizes]);
+    return;
+  }
+  // Tart copies the disk to its folder for temporary files first. Every Tart command deletes what
+  // it finds there, so one that starts at that moment, also of another project, makes this fail.
+  for (let left = DISK_ATTEMPTS - 1; ; left -= 1) {
+    try {
+      // Each attempt follows the failure of the one before it.
+      // oxlint-disable-next-line eslint/no-await-in-loop
+      await tart(host, ['set', name, ...sizes, '--disk', disk]);
+      return;
+    } catch (error) {
+      if (left === 0) {
+        throw error;
+      }
+    }
+  }
 }
 
 /**

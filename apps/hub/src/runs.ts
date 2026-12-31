@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { changeWait } from '@handspike/api/changes.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 import { taskTimeout } from '@handspike/api/tasks.js';
 import type { Item, Run, Runs, RunStep, TaskItemResult } from '@handspike/api/tasks.js';
@@ -195,6 +196,8 @@ function refusal(answer: Answer, trigger: Run['trigger']): Refusal | undefined {
     : { outcome: 'failed', reason: noAnswer };
 }
 
+const isRefusal = (answer: { kind: string }): answer is { kind: string; reason: string } =>
+  answer.kind === 'blocked' || answer.kind === 'invalid';
 const isLeft = (step: RunStep) => step.action !== null && step.outcome === 'unattempted';
 /** Record what the Agent answered about the action in flight. */
 function settle(context: HubContext, place: Place, answer: Answer) {
@@ -217,6 +220,9 @@ function settle(context: HubContext, place: Place, answer: Answer) {
     if (commit(context, place.recipe, row.entry.node, [...own, ...(answer.result.also ?? [])])) {
       ({ result } = answer);
     }
+  } else if (typeof answer === 'object' && 'kind' in answer && isRefusal(answer)) {
+    // The Node declined before the recipe acted.
+    result = { outcome: 'failed', reason: answer.reason };
   }
   change(context, place, (draft) => {
     const { entry, work } = draft;
@@ -240,7 +246,10 @@ export async function collectRun(context: HubContext, place: Place): Promise<Pro
   if (!row?.work.sent) {
     return undefined;
   }
-  const answer = await context.links().collect(row.entry.node, row.work.sent, taskTimeout);
+  const { keys } = row.work.sent;
+  const privileged = row.entry.steps.some((s) => s.privileged && keys.includes(s.key));
+  const limit = privileged ? changeWait : taskTimeout;
+  const answer = await context.links().collect(row.entry.node, row.work.sent, limit, privileged);
   if (answer === 'interrupted') {
     return 'away';
   }

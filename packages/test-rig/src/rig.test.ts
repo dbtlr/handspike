@@ -46,6 +46,8 @@ class FakeMac implements Host {
   cloneFailsAfterCreate = false;
   /** When true, `tart set` fails, as when the Mac has no room for the disk. */
   setFails = false;
+  /** How many of the next `tart set` calls with a disk fail, as when another Tart command runs. */
+  lostDisks = 0;
   /** When set, the next `tart exec` ends the VM's `tart run`, as a VM that dies after booting. */
   exitOnExec: ((code: number) => void) | undefined;
   /** When true, `tart run` keeps running until the first `tart exec`. */
@@ -105,6 +107,10 @@ class FakeMac implements Host {
       case 'set': {
         if (this.setFails) {
           return fail('no space left');
+        }
+        if (rest.includes('--disk') && this.lostDisks > 0) {
+          this.lostDisks -= 1;
+          return fail('The file “disk.img” couldn’t be saved');
         }
         return vmNamed(rest[0]) ? ok() : fail('no such VM');
       }
@@ -270,6 +276,13 @@ describe('up', () => {
     ]);
     expect(await status({ stateDir }, deps)).toEqual(rig);
     expect(await down({ stateDir }, deps)).toEqual({ removed: [ubuntuName] });
+  });
+
+  test('puts the disk in again when another Tart command deleted the copy', async () => {
+    mac.lostDisks = 3;
+    const rig = await up({ only: ['ubuntu'], stateDir }, deps);
+    expect(rig.machines).toHaveLength(1);
+    expect(mac.calls.filter(({ argv }) => argv[1] === 'set')).toHaveLength(4);
   });
 
   test('a failed up removes an Ubuntu VM that never got its disk', async () => {

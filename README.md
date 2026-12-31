@@ -56,7 +56,7 @@ The example `fleet.json` also has two schedules. They start nothing on a Node un
 
 ## Allow a change that needs root
 
-A recipe can mark steps that need root. A Linux Node with systemd runs them only when root there approved the exact recipe code and the actions. See [privileged changes](docs/privileged.md) for the setup, the approval and how to withdraw it.
+A recipe can mark steps that need root. A Linux Node with systemd runs them only when root there approved the exact recipe code and the actions, and for a task without a review also the task by name. See [privileged changes](docs/privileged.md) for the setup, the approval and how to withdraw it.
 
 ## Approve a device for login
 

@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { defineTasks } from './recipe.js';
 import type { ItemResult } from './recipe.js';
+import { items } from './tasks.js';
 import type { TaskRequest } from './tasks.js';
 
 const calls: string[] = [];
@@ -138,4 +139,41 @@ test('an item that needs nothing can carry its record, but never one for an unma
   const found = await run(groups, { ...request, input: { name: 'found' } });
   expect(found).toMatchObject({ items: [{ key: 'a', state: { version: '2' } }] });
   await expect(run(groups, { ...request, input: { name: 'claimed' } })).rejects.toThrow();
+});
+
+test('an item runs neither an inspection nor a preview', async () => {
+  calls.length = 0;
+  const refused = { kind: 'blocked', reason: expect.stringMatching(/item/u) };
+  expect(await run(groups, { ...request, item, name: 'inspect' })).toMatchObject(refused);
+  expect(await run(groups, { ...request, item, preview: true })).toMatchObject(refused);
+  expect(calls).toEqual([]);
+});
+
+test('only an item with an action can need root', () => {
+  const marked = { ...item, privileged: true };
+  expect(items.safeParse([marked]).success).toBe(true);
+  expect(items.safeParse([{ ...marked, action: null }]).success).toBe(false);
+});
+
+test('an action learns how long it may still wait before it starts', async () => {
+  let left = 0;
+  const timed = defineTasks({
+    input: z.strictObject({}),
+    settings: z.strictObject({}),
+    state: z.string(),
+    tasks: {
+      act: {
+        async apply(_item, _context, _input, { startWithin }) {
+          left = startWithin;
+          return { after: null, outcome: 'verified' };
+        },
+        input: z.strictObject({}),
+        plan: async () => [],
+      },
+    },
+  });
+  const asked = { ...request, item, managed: {}, name: 'act', otherGroups: {} };
+  await timed({}, asked, { startWithin: 60_000 });
+  expect(left).toBeGreaterThan(50_000);
+  expect(left).toBeLessThanOrEqual(60_000);
 });
