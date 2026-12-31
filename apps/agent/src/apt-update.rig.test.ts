@@ -161,6 +161,10 @@ deb libshare 2.0 arm64; for p in a b; do deb share-$p 2.0 arm64 'Depends: libsha
     planId: null,
     reason: 'Apt would upgrade libother:arm64, which no group selects.',
   });
+  // A plan follows the same rule for a package of the same source.
+  await must(
+    String.raw`deb libsib 3.0 arm64 'Source: sibsrc\n'; deb sib 3.0 arm64 'Source: sibsrc\nDepends: libsib (= 3.0)\n'; index`,
+  );
   select('libother');
   const reviewed = await apply();
   expect(reviewed.outcome).toBe('verified');
@@ -168,6 +172,8 @@ deb libshare 2.0 arm64; for p in a b; do deb share-$p 2.0 arm64 'Depends: libsha
     'upgrade libother:arm64',
     'upgrade need:arm64',
     'upgrade oth:arm64',
+    'upgrade sib:arm64',
+    'upgrade libsib:arm64',
     'install need-lib:arm64',
     'install need-more:arm64',
   ]);
@@ -175,10 +181,14 @@ deb libshare 2.0 arm64; for p in a b; do deb share-$p 2.0 arm64 'Depends: libsha
     'need-lib installed',
     'need-more installed',
   ]);
-  expect(await update({ packages: ['need-lib', 'need', 'libother'] })).toMatchObject({
+  expect(await update({ packages: ['need-lib', 'libsib', 'need', 'libother'] })).toMatchObject({
     outcome: 'unchanged',
     quiet: 2,
-    steps: [{ held: true, key: 'need-lib:arm64', reason: expect.stringContaining('Not managed') }],
+    steps: ['libsib', 'need-lib'].map((name) => ({
+      held: true,
+      key: `${name}:arm64`,
+      reason: expect.stringContaining('Not managed'),
+    })),
   });
   await native();
   note('a held upgrade was completed by a reviewed apply, and its new packages stay unmanaged');
