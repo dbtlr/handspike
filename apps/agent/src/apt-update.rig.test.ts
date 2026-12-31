@@ -1,0 +1,302 @@
+// The task `update` of the apt recipe on real machines, as docs/tasks.md describes it for an operator.
+import type { Run } from '@handspike/api/tasks.js';
+import { readHistory, runTask } from '@handspike/service/operator.js';
+import type { Machine, Rig } from '@handspike/test-rig';
+import { expect, test } from 'vite-plus/test';
+
+import { aptNode } from './apt.rig.fixture.js';
+import { onGuests } from './rig.fixture.js';
+
+// Starts real virtual machines, so it runs only when asked, on an idle rig: HANDSPIKE_RIG=1.
+const enabled = process.env.HANDSPIKE_RIG === '1';
+
+/** What a run or a preview could write: the databases, lists, caches and settings of apt and dpkg. */
+const traces = String.raw`find /var/lib/dpkg /var/lib/apt /var/cache/apt /etc/apt /var/log/apt /var/log/dpkg.log -type f -printf '%p %s %T@\n' | sort | sha256sum`;
+
+const outcomes = (run: Run) =>
+  Object.fromEntries(
+    run.steps.map((step) => [step.key.replace(':arm64', ''), step.held ? 'held' : step.outcome]),
+  );
+
+const stepOf = (run: Run, name: string) => run.steps.find((s) => s.key === `${name}:arm64`)!;
+
+async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
+  const node = await aptNode(rig, machine, binary);
+  const { apply, bundle, managed, must, native, note, plan, race, select, states, status, w } =
+    node;
+  const approve = async (...tasks: string[]) =>
+    must(
+      `/usr/local/bin/handspike-agent approve apt --bundle ${bundle} --action adopt --action install --action release --action uninstall --action upgrade ${tasks.map((name) => `--task ${name}`).join(' ')}`,
+    );
+  const update = async (input: Run['input'] = {}, preview = false) =>
+    (await runTask(w.state, 'apt', { input, preview, task: 'update' })).entries[0]!;
+  const last = async () =>
+    (await readHistory(w.state, 'apt')).entries.findLast((e): e is Run => e.kind === 'run')!;
+  const ended = async () => {
+    await expect.poll(async () => (await last()).outcome, { timeout: 60_000 }).not.toBe('owed');
+    return last();
+  };
+
+  // Managed packages, and libraries that came with them and stay unmanaged. Apt itself upgrades what
+  // is installed from one source together, as with `pair`. `share-a` and `share-b` need one library.
+  await must(String.raw`deb ord 1.0 arm64; deb pin 1.0 arm64; deb need 1.0 arm64; deb phase 1.0 arm64
+deb libsib 1.0 arm64 'Source: sibsrc\n'; deb sib 1.0 arm64 'Source: sibsrc\nDepends: libsib (= 1.0)\n'
+deb libother 1.0 arm64; deb oth 1.0 arm64 'Depends: libother\n'
+deb libpair 1.0 arm64 'Source: pair\n'; for p in a b; do deb pair-$p 1.0 arm64 'Source: pair\nDepends: libpair\n'; done
+deb libshare 1.0 arm64; for p in a b; do deb share-$p 1.0 arm64 'Depends: libshare\n'; done; index`);
+  await approve();
+  select(
+    'libshare',
+    'need',
+    'ord',
+    'oth',
+    'pair-a',
+    'pair-b',
+    'phase',
+    'pin',
+    'share-a',
+    'share-b',
+    'sib',
+  );
+  expect((await apply()).outcome).toBe('verified');
+  await must(String.raw`deb ord 2.0 arm64; deb pin 2.0 arm64; apt-mark hold pin >/dev/null
+deb need-lib 1.0 arm64; deb need-more 1.0 arm64; deb need 2.0 arm64 'Depends: need-lib, need-more\n'
+deb phase 2.0 arm64 'Phased-Update-Percentage: 0\n'
+deb libsib 2.0 arm64 'Source: sibsrc\n'; deb sib 2.0 arm64 'Source: sibsrc\nDepends: libsib (= 2.0)\n'
+deb libother 2.0 arm64; deb oth 2.0 arm64 'Depends: libother (>= 2.0)\n'
+deb libpair 2.0 arm64 'Source: pair\n'; for p in a b; do deb pair-$p 2.0 arm64 'Source: pair\nDepends: libpair (>= 2.0)\n'; done
+deb libshare 2.0 arm64; for p in a b; do deb share-$p 2.0 arm64 'Depends: libshare (>= 2.0)\n'; done; index`);
+  const automatic = await must('apt-mark showauto | sort');
+  await native();
+
+  // The approval of the actions alone does not let the task use them.
+  expect(await update()).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringContaining('not for the task update'),
+    steps: [],
+  });
+  await approve('update');
+  const untouched = await must(traces);
+  const preview = await update({}, true);
+  expect(preview.outcome).toBe('planned');
+  expect(await must(traces)).toBe(untouched);
+  const held = {
+    need: 'needs new packages: need-lib:arm64 1.0, need-more:arm64 1.0. Review them with "handspike plan"',
+    oth: 'upgrade libother:arm64, which is not managed',
+    phase: 'Released in phases',
+    pin: 'On hold in dpkg. 2.0 waits.',
+  };
+  for (const [name, reason] of Object.entries(held)) {
+    expect(stepOf(preview, name), name).toMatchObject({
+      action: null,
+      held: true,
+      reason: expect.stringContaining(reason),
+    });
+  }
+  expect(stepOf(preview, 'sib')).toMatchObject({
+    action: 'upgrade',
+    proposed: { also: { 'libsib:arm64': { version: '2.0' } }, version: '2.0' },
+    reason: 'Apt offers 2.0. It also upgrades libsib:arm64 (unmanaged).',
+  });
+  note('a preview lists what would run and why the rest is held, and writes nothing');
+
+  const run = await update();
+  expect(run).toMatchObject({ outcome: 'verified' });
+  expect(outcomes(run)).toEqual({
+    libshare: 'verified',
+    need: 'held',
+    ord: 'verified',
+    oth: 'held',
+    'pair-a': 'verified',
+    'pair-b': 'verified',
+    phase: 'held',
+    pin: 'held',
+    'share-a': 'verified',
+    'share-b': 'verified',
+    sib: 'verified',
+  });
+  expect(stepOf(run, 'ord')).toMatchObject({
+    after: { status: 'installed', upgradeCommandRan: true, version: '2.0' },
+  });
+  expect(stepOf(run, 'sib').also).toMatchObject([
+    { after: { version: '2.0' }, before: { version: '1.0' }, key: 'libsib:arm64' },
+  ]);
+  // The first one of a source takes the other one along, whose own item then claims nothing.
+  expect(stepOf(run, 'pair-a').also).toMatchObject([
+    { key: 'libpair:arm64' },
+    { key: 'pair-b:arm64' },
+  ]);
+  expect(stepOf(run, 'pair-b')).toMatchObject({ after: { upgradeCommandRan: false } });
+  // The library moved with its own item, so the two that need it upgrade alone.
+  for (const name of ['libshare', 'share-a', 'share-b']) {
+    expect(stepOf(run, name), name).toMatchObject({ after: { upgradeCommandRan: true } });
+    expect(stepOf(run, name).also ?? [], name).toEqual([]);
+  }
+  expect(stepOf(preview, 'share-b')).toMatchObject({
+    proposed: { also: { 'libshare:arm64': { version: '2.0' } } },
+  });
+  expect(await native()).toEqual({
+    log: [
+      'libpair',
+      'libshare',
+      'libsib',
+      'ord',
+      'pair-a',
+      'pair-b',
+      'share-a',
+      'share-b',
+      'sib',
+    ].map((name) => `upgrade ${name}:arm64 1.0 2.0`),
+    unfinished: [],
+  });
+  expect(await must('apt-mark showauto | sort')).toBe(automatic);
+  expect(await last()).toEqual(run);
+  const quiet = await update();
+  expect(quiet).toMatchObject({ outcome: 'unchanged', quiet: 7 });
+  expect(await native()).toEqual({ log: [], unfinished: [] });
+  note('each upgrade is a transaction of its own that matches the log of dpkg');
+
+  // The held upgrades go through a review. One of them needs the other library to be selected.
+  expect(await plan()).toMatchObject({
+    planId: null,
+    reason: 'Apt would upgrade libother:arm64, which no group selects.',
+  });
+  select('libother');
+  const reviewed = await apply();
+  expect(reviewed.outcome).toBe('verified');
+  expect(reviewed.steps.map(({ action, key }) => `${action} ${key}`)).toEqual([
+    'upgrade libother:arm64',
+    'upgrade need:arm64',
+    'upgrade oth:arm64',
+    'install need-lib:arm64',
+    'install need-more:arm64',
+  ]);
+  expect(await states('need-lib', 'need-more')).toEqual([
+    'need-lib installed',
+    'need-more installed',
+  ]);
+  expect(await update({ packages: ['need-lib', 'need', 'libother'] })).toMatchObject({
+    outcome: 'unchanged',
+    quiet: 2,
+    steps: [{ held: true, key: 'need-lib:arm64', reason: expect.stringContaining('Not managed') }],
+  });
+  await native();
+  note('a held upgrade was completed by a reviewed apply, and its new packages stay unmanaged');
+
+  // A run for an absent Node uses what apt offers when the Node returns.
+  await must('deb ord 3.0 arm64; index; systemctl stop handspike-agent');
+  await status('disconnected');
+  expect((await update({ packages: ['ord'] })).outcome).toBe('owed');
+  await must('deb ord 4.0 arm64; index; systemctl start handspike-agent');
+  expect(await ended()).toMatchObject({
+    outcome: 'verified',
+    steps: [{ after: { version: '4.0' }, key: 'ord:arm64' }],
+  });
+  expect((await native()).log).toEqual(['upgrade ord:arm64 2.0 4.0']);
+  note('an owed run upgrades to the version offered when the Node returns');
+
+  // The Agent restarts while a package script runs.
+  await must(String.raw`rm -f /srv/out/slow /srv/out/go
+printf '#!/bin/sh\n[ "$1" = configure ] || exit 0\ntouch /srv/out/slow\nwhile [ ! -e /srv/out/go ]; do sleep 0.1; done\n' > /srv/post/ord
+deb ord 5.0 arm64; rm /srv/post/ord; index`);
+  const slow = async () =>
+    expect
+      .poll(async () => must('ls /srv/out/slow 2>/dev/null || true'), { timeout: 20_000 })
+      .toBe('/srv/out/slow');
+  const interrupted = update({ packages: ['ord'] });
+  await slow();
+  await must('systemctl restart handspike-agent');
+  expect((await interrupted).outcome).toBe('owed');
+  await status('connected');
+  await must('touch /srv/out/go');
+  const collected = await ended();
+  expect(collected).toMatchObject({
+    outcome: 'verified',
+    steps: [{ after: { upgradeCommandRan: true, version: '5.0' } }],
+  });
+  expect(collected.steps[0]!.reasonForOutcome).toBeUndefined();
+  expect((await native()).log).toEqual(['upgrade ord:arm64 4.0 5.0']);
+  note('an upgrade outlives the restarted Agent and runs once');
+
+  // Another tool does the same upgrade, or puts another change in its way, while apt waits.
+  await must('deb ord 6.0 arm64; index');
+  await race('dpkg -i /srv/repo/pool/ord_6.0_arm64.deb');
+  expect(await update({ packages: ['ord'] })).toMatchObject({
+    outcome: 'verified',
+    steps: [{ after: { upgradeCommandRan: false, version: '6.0' } }],
+  });
+  await must('deb ord 7.0 arm64; index');
+  await race('apt-mark hold ord');
+  expect(await update({ packages: ['ord'] })).toMatchObject({
+    outcome: 'failed',
+    steps: [{ reasonForOutcome: expect.stringMatching(/No package changed\.$/u) }],
+  });
+  expect((await native()).log).toEqual(['upgrade ord:arm64 5.0 6.0']);
+  await must('apt-mark unhold ord >/dev/null');
+  note('an upgrade by another tool is not claimed, and a new hold stops this one');
+
+  // A trigger of another package breaks. The upgrade counts, and the next item changes nothing.
+  await must(String.raw`mkdir -p /srv/files/trig-1.0/DEBIAN /srv/files/ord-8.0/usr/share/lab-trig
+echo 'interest-noawait /usr/share/lab-trig' > /srv/files/trig-1.0/DEBIAN/triggers; echo x > /srv/files/ord-8.0/usr/share/lab-trig/f
+printf '#!/bin/sh\n[ "$1" != triggered ]\n' > /srv/post/trig; deb trig 1.0 arm64; deb ord 8.0 arm64; deb pair-a 3.0 arm64; index
+apt-get install -y -q trig >/dev/null`);
+  await native();
+  const broken = await update({ packages: ['ord', 'pair-a'] });
+  expect(broken).toMatchObject({
+    outcome: 'partial',
+    steps: [
+      { after: { unfinished: ['trig:arm64 (half-configured)'], version: '8.0' }, key: 'ord:arm64' },
+      {
+        key: 'pair-a:arm64',
+        outcome: 'failed',
+        reasonForOutcome: expect.stringMatching(/trig:arm64.*No package changed\.$/u),
+      },
+    ],
+  });
+  expect((await native()).log).toEqual(['upgrade ord:arm64 6.0 8.0']);
+  expect(await update()).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringContaining('trig:arm64 (half-configured)'),
+  });
+  await must('dpkg --purge --force-all trig >/dev/null');
+  await native();
+  note('a broken trigger is named, and nothing else runs until it is repaired');
+
+  // The automatic updates of the system take the same repository.
+  await must(String.raw`echo 'Unattended-Upgrade::Origins-Pattern { "origin=Lab"; }; Unattended-Upgrade::Allowed-Origins:: "Lab:lab";' > /etc/apt/apt.conf.d/99auto
+rm -f /srv/out/slow /srv/out/go
+printf '#!/bin/sh\n[ "$1" = configure ] || exit 0\ntouch /srv/out/slow\nwhile [ ! -e /srv/out/go ]; do sleep 0.1; done\n' > /srv/post/pair-a
+deb pair-a 4.0 arm64; rm /srv/post/pair-a; index
+systemd-run -q --collect --unit=maintenance unattended-upgrade`);
+  await slow();
+  const beside = await update({ packages: ['pair-a', 'ord'] });
+  expect(beside).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringContaining('unfinished'),
+  });
+  await must(
+    'touch /srv/out/go; while systemctl is-active -q maintenance; do sleep 0.2; done; rm /etc/apt/apt.conf.d/99auto',
+  );
+  // It decides for itself, so it can also upgrade what this task holds.
+  expect((await native()).log).toContain('upgrade pair-a:arm64 2.0 4.0');
+  expect(await update({ packages: ['pair-a'] })).toMatchObject({ outcome: 'unchanged', quiet: 1 });
+  expect((await plan()).steps.find((s) => s.key === 'pair-a:arm64')).toMatchObject({
+    action: null,
+    reason: expect.stringContaining('Version changed locally from 2.0.'),
+  });
+  note('an automatic upgrade of the system goes on, and is shown as a local change');
+
+  // Without the task in its approval the same code upgrades nothing again.
+  await must('deb ord 9.0 arm64; index');
+  await approve();
+  expect((await update({ packages: ['ord'] })).outcome).toBe('refused');
+  expect(await native()).toEqual({ log: [], unfinished: [] });
+  expect(managed.has('need-lib')).toBe(false);
+  note('a new approval without the task ends it');
+}
+
+test.runIf(enabled)(
+  'a requested upgrade moves what it may and holds the rest, on Debian and Ubuntu',
+  async () => onGuests(prove),
+  900_000,
+);
