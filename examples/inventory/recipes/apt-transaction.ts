@@ -104,7 +104,7 @@ function movedSince(steps: Step[], packages: Package[]) {
   const rows = new Map(packages.map((row) => [row.key, row]));
   const moved = steps.filter((step) => !isUnchanged(step, rows.get(step.key)!));
   return moved.length
-    ? `Changed on the Node since the review: ${some(moved.map((step) => step.key))}.`
+    ? `Changed on the Node since the plan: ${some(moved.map((step) => step.key))}.`
     : undefined;
 }
 
@@ -120,7 +120,7 @@ async function drift(reader: Reader, steps: Step[]): Promise<string | Package[]>
   const { packages } = listing;
   const unfinished = packages.filter((row) => !row.installed && !isAbsent(row));
   if (unfinished.length) {
-    return `dpkg has unfinished work since the review: ${some(unfinished.map((row) => `${row.key} (${row.status})`))}.`;
+    return `dpkg has unfinished work since the plan: ${some(unfinished.map((row) => `${row.key} (${row.status})`))}.`;
   }
   return movedSince(steps, packages) ?? packages;
 }
@@ -215,7 +215,7 @@ async function judge(
     ...[...configured].filter((key) => !changes.has(key)).map((key) => `finish ${key}`),
   ];
   if (other.length) {
-    return stale(`Apt would now ${some(other, '; ')}, unlike the review.`);
+    return stale(`Apt would now ${some(other, '; ')}, unlike the plan.`);
   }
   const lost = await removable(reader, changes, { native, packages });
   if (!lost?.length) {
@@ -249,7 +249,7 @@ async function explain(
     return { kind: 'blocked', reason };
   }
   if (busy.test(messages)) {
-    const reason = 'Another package tool is working on the Node. Plan again when it has finished.';
+    const reason = 'Another package tool is working on the Node. Try again when it has finished.';
     return { kind: 'blocked', reason };
   }
   // The texts of apt differ by release, so look for what changed since the review instead.
@@ -268,9 +268,9 @@ async function explain(
     ? {
         kind: 'blocked',
         reason:
-          'Apt did not start the change, although nothing changed since the review. A download may have failed, or its configuration may only simulate. Try "apt-get --download-only install" on the Node.',
+          'Apt did not start the change, although nothing changed since the plan. A download may have failed, or its configuration may only simulate. Try "apt-get --download-only install" on the Node.',
       }
-    : { kind: 'stale', reason: 'Packages or their candidates changed since the review.' };
+    : { kind: 'stale', reason: 'Packages or their candidates changed since the plan.' };
 }
 
 type Reported<S> = Extract<TransactionResult<S>, { kind: 'applied' }>['results'][number];
@@ -322,9 +322,7 @@ function others(before: Package[], after: Package[], steps: Step[]) {
     return `${key} (${row.installed ? row.version : row.status})`;
   });
   return names.length
-    ? brief(
-        `Changed outside the review, by this change or by another package tool: ${some(names)}.`,
-      )
+    ? brief(`Changed outside the plan, by this change or by another package tool: ${some(names)}.`)
     : undefined;
 }
 

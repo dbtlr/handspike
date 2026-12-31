@@ -571,7 +571,7 @@ cat > /srv/change <<'SH'\n${change}\nSH\nsystemd-run -q --collect race 'bash -e 
       before: 'deb other 1.0 arm64; index',
       change: 'dpkg --unpack /srv/repo/pool/other_1.0_arm64.deb',
       name: 'unfinished work of another package',
-      reason: /unfinished work since the review: other:arm64 \(unpacked\)/u,
+      reason: /unfinished work since the plan: other:arm64 \(unpacked\)/u,
     },
     {
       after: 'dpkg --configure -a >/dev/null',
@@ -586,7 +586,7 @@ cat > /srv/change <<'SH'\n${change}\nSH\nsystemd-run -q --collect race 'bash -e 
         'deb tool 1.0 arm64; index; apt-get install -y -q tool >/dev/null; deb tool 2.0 arm64; index',
       change: 'apt-mark hold tool',
       name: 'a new hold',
-      reason: /Changed on the Node since the review: tool:arm64/u,
+      reason: /Changed on the Node since the plan: tool:arm64/u,
     },
     {
       after: 'rm /var/lib/dpkg/updates/0001',
