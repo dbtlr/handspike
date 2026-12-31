@@ -18,6 +18,7 @@ export const items = z
   .array(item)
   .refine((all) => new Set(all.map((i) => i.key)).size === all.length, 'Duplicate item key')
   .refine((all) => all.every((i) => !i.held || i.action === null), 'A held item has no action')
+  .refine((all) => all.every((i) => i.action !== null || !i.privileged), 'No action to mark')
   .refine(
     (all) => all.every((i) => i.state === undefined || (i.action === null && !i.held)),
     'Only an item that needs nothing has a state',

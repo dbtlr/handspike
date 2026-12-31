@@ -41,11 +41,16 @@ export const approveCommand = new Command('approve', {
     required: true,
     type: 'string',
   })
+  .option('task', {
+    description: 'Task that may use these actions without a review. Repeat it for each one.',
+    multiple: true,
+    type: 'string',
+  })
   .result<Answer>({ views: { json: json() } })
-  .action(async ({ args, options: { action: actions, bundle }, out }) => {
+  .action(async ({ args, options: { action: actions, bundle, task: tasks }, out }) => {
     let holder: string | undefined;
     try {
-      holder = approve(privilegedPaths, args.name, { actions, bundle });
+      holder = approve(privilegedPaths, args.name, { actions, bundle, tasks });
     } catch (error) {
       out.fatal(unchanged(error));
     }

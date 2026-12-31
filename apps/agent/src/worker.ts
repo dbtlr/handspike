@@ -27,7 +27,7 @@ if (!own || process.platform !== task.authority.os)
 const url = 'data:text/javascript;base64,' + Buffer.from(task.code).toString('base64')
 const recipe = await import(url)
 const result = task.task
-  ? (recipe.tasks ? await recipe.tasks(task.groups,task.task) : {kind:'blocked',reason:'This recipe has no tasks export.'})
+  ? (recipe.tasks ? await recipe.tasks(task.groups,task.task,{startWithin}) : {kind:'blocked',reason:'This recipe has no tasks export.'})
   : task.change
   ? (recipe.changes ? await recipe.changes(task.groups,task.change,{startWithin}) : {kind:'blocked',reason:'This recipe has no changes export.'})
   : await recipe.default(task.groups)
@@ -65,7 +65,7 @@ type Conditions = {
   account?: string | undefined;
   /** The root helper sets this. A request cannot. */
   privileged?: { uid: number };
-  /** How long an apply may still start a native change, in milliseconds. */
+  /** How long the recipe may still start a native change, in milliseconds. */
   startWithin?: number;
 };
 
