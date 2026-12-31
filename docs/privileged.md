@@ -1,38 +1,53 @@
 # Allow privileged changes on a Node
 
-Some changes need root, such as a system package. Handspike never gives root to the account that runs recipes. Instead, the Node keeps a list of the exact recipe code that may make privileged changes, and of the actions it may be asked for. Only root on that Node can change the list. The Hub cannot.
+Some changes need root, such as a system package. Handspike never gives root to the account that runs recipes. Instead, the Node keeps a list of the exact recipe code that may make privileged changes, of the actions it may be asked for, and of the tasks that may ask for them without a review. Only root on that Node can change the list. The Hub cannot.
 
 This needs Linux with systemd and the unified control group hierarchy (cgroup v2), as on Debian 13 and Ubuntu 26.04. On a Node without systemd a privileged step is always refused.
 
 ## How a privileged change runs
 
-A recipe [marks each step that needs root](changes.md#recipe-interface). A preview shows the mark as `"privileged": true`. When a reviewed apply has a marked action, the Agent sends the whole apply to a root helper, and the other steps of that apply run as root too. So every action that such an apply can hold needs approval, marked or not. An apply without a marked action runs under the recipe account, as before. Inventory, previews, [tasks](tasks.md) and the [confirmation](changes.md#exact-review) of a lost result never use the helper.
+A recipe [marks each step that needs root](changes.md#recipe-interface). A preview shows the mark as `"privileged": true`. When a reviewed apply has a marked action, the Agent sends the whole apply to a root helper, and the other steps of that apply run as root too. So every action that such an apply can hold needs approval, marked or not. An apply without a marked action runs under the recipe account, as before. Inventory, previews, inspections and the [confirmation](changes.md#exact-review) of a lost result never use the helper. An action of a [task](tasks.md) uses it when it is marked, as [described below](#how-a-privileged-task-runs).
 
 systemd starts the helper when the Agent connects to a socket that only the Agent's own account can open. Before the helper loads any recipe code it checks that:
 
-- the request is a reviewed apply with at least one marked action
-- the time limit of the apply is not over, counted from when the Agent took it on
+- the request is a reviewed apply with at least one marked action, or one marked action of a task
+- its time limit is not over, counted from when the Agent took it on
 - the helper has not reported this request as unknown before
 - the SHA-256 of the code it received is in the approval list
 - that approval names every action in the request, marked or not
+- for an action of a task, that approval also names the task
 - the request is for the recipe account that root named in the service unit
 - the socket is open only to its owner, and the owner is not that recipe account
 - no other privileged change holds the helper, and no program of the last one still runs.
 
-It then runs the recipe's planner as root and compares every step with the steps that the Hub sent as reviewed, as [every apply does](changes.md#recipe-interface). A difference refuses the whole plan.
+For an apply it then runs the recipe's planner as root and compares every step with the steps that the Hub sent as reviewed, as [every apply does](changes.md#recipe-interface). A difference refuses the whole plan.
 
 When an apply has a marked action, in its review or in a new plan on the Node, only reviewed actions run, and only through the helper. Every action of the new plan must equal a reviewed step on every field, in the reviewed order, and at least one must carry the mark, because the helper accepts no other apply. The code, every group input of the recipe, the account, the platform and the managed records must be the reviewed ones too, because a step need not show every input it acts on. An edit to a group that does not select the Node counts as well. If anything differs, the apply ends with [`needsReview`](changes.md#hub-record) and nothing more is sent. A new plan without any action ends the apply as usual. A missing approval or permission ends it for that reason, without `needsReview`.
 
-This also holds for work [owed](owed.md) to a Node that was away, which otherwise follows the workspace. So a plan ID without steps never allows a marked action.
+This also holds for an apply [owed](owed.md) to a Node that was away, which otherwise follows the workspace. So a plan ID without steps never allows a marked action.
+
+## How a privileged task runs
+
+A task acts without a review, so it needs more than an approved action: root on the Node approves the task itself, by name. An approval that names no task allows reviewed changes only.
+
+1. The task's planner runs under the recipe account and marks each item whose action needs root. It never runs as root, also not for a preview.
+2. The Agent compares the marked items with the approval list. If the code, one of their actions or the task is not approved, or the helper cannot be used, the whole run on that Node is `refused` with the reason. No action runs, also none that needs no root. A preview is refused in the same way.
+3. The Hub sends the actions one by one, as for [every task](tasks.md#task-interface). A marked one goes to the root helper, and one without a mark runs under the recipe account.
+4. The helper makes the checks above for each action by itself, so a withdrawn approval stops the next one. It then lets the recipe carry out that one item as root. It does not compare the item with a plan. The recipe must decide again whether the item is allowed.
+
+If the helper refuses an action, nothing ran for it. Its step is `failed` with the reason, and the other items go on.
+
+A request and a [schedule](tasks.md#authority) use the same approval. A schedule also needs `--allow-scheduled`. A run owed to a Node that was away needs the approval that the Node has when the run continues.
 
 ## What an approval means
 
 - **Approved code has full root access while it applies.** The approved actions limit what the code can be asked to do. They do not limit what the code could do. Read the recipe and its dependencies before you approve them.
 - **An approval covers one exact bundle.** The bundle is the recipe and everything it imports. A changed dependency makes another bundle, even when the recipe has the same name.
-- **An approval does not cover inputs.** The groups in `fleet.json` are not part of the bundle. An edit there needs a new plan and review, not a new approval. The Node does not check who chose the inputs. The Hub sends them, so approve only code that is safe as root for every input it accepts. Keep declarations and public keys in the inputs, not in recipe code.
+- **An approval does not cover inputs.** The groups in `fleet.json` are not part of the bundle. An edit there needs a new plan and review, not a new approval. A task uses the edited groups at its next run, without a review. The Node does not check who chose the inputs. The Hub sends them, so approve only code that is safe as root for every input it accepts. Keep declarations and public keys in the inputs, not in recipe code.
+- **An approved task needs no review.** Naming a task lets the Hub ask for it at any time, with any input, item and managed record that the recipe accepts. The recipe alone limits what the task then does. Approve a task only when you want its actions to run without seeing them first.
 - **The Agent's account is trusted to pass on the review.** A process under that account can ask approved code for approved actions, with inputs of its choice, without a review. It cannot make the helper load code that is not approved. So give the Agent an account that runs nothing else.
 
-This code approval replaces no other permission. The Agent still needs `--allow-apply`, and each plan still needs its own review and approval.
+This code approval replaces no other permission. The Agent still needs `--allow-apply`, and each plan still needs its own review and approval. A scheduled task still needs `--allow-scheduled`.
 
 ## Prepare a Node
 
@@ -67,7 +82,15 @@ If the recipe account can already become root, for example through its own sudo 
 
    A recipe can have actions that need no root by themselves, such as `adopt` in the `apt` recipe. Approve those as well. They run as root when an apply also has a marked action.
 
-The name is a label for you, such as the recipe's name. Approving again under the same name replaces the earlier bundle and its actions, so the older code loses its approval. A bundle can be approved under one name only. `approve` refuses a digest that another name holds, and says which name. `approve` and `withdraw` fail while another one of them changes the list. Repeat the command then. `handspike-agent approvals` lists what is approved. The list is in `/etc/handspike/approvals.json`. Anyone on the Node can read it and only root can change it.
+   To let a task use these actions without a review, name it as well. Repeat `--task` for each one:
+
+   ```sh
+   sudo handspike-agent approve apt --bundle <sha256> --action upgrade --task update
+   ```
+
+   The approved actions are the same for reviewed changes and for the named tasks. You cannot approve an action for a task alone.
+
+The name is a label for you, such as the recipe's name. Approving again under the same name replaces the earlier bundle, its actions and its tasks, so the older code loses its approval. Leave out `--task` to end the approval of the tasks. A bundle can be approved under one name only. `approve` refuses a digest that another name holds, and says which name. `approve` and `withdraw` fail while another one of them changes the list. Repeat the command then. `handspike-agent approvals` lists what is approved. The list is in `/etc/handspike/approvals.json`. Anyone on the Node can read it and only root can change it.
 
 When a bundle or an action is not approved, a preview shows its steps and a reason with the digest of the code that the Node received, and gives no plan ID. Compare that digest with your own before you approve it. Never approve a digest only because a preview shows it.
 
@@ -77,7 +100,7 @@ When a bundle or an action is not approved, a preview shows its steps and a reas
 sudo handspike-agent withdraw apt
 ```
 
-The next privileged apply of that code is refused, including one reviewed earlier and one [owed](owed.md) to a Node that was away. The attempt ends as `refused` with a reason, and nothing runs. If an earlier result of it was lost, nothing more runs, and it ends with what can still be established about that result, usually `uncertain`. A change that is already running finishes.
+The next privileged apply of that code is refused, including one reviewed earlier and one [owed](owed.md) to a Node that was away. The attempt ends as `refused` with a reason, and nothing runs. The next run of a privileged task is refused too, and in a run that already started each marked action that is left is `failed`. If an earlier result of it was lost, nothing more runs, and it ends with what can still be established about that result, usually `uncertain`. A change that is already running finishes.
 
 To close the path for all recipes, run `systemctl disable --now handspike-privileged.socket` as root. Wait for a running change to end first. Without the socket, a restarted Agent cannot collect its result, and the attempt ends as `uncertain`.
 
@@ -89,12 +112,13 @@ Start the Agent again with the same options. An Agent without `--inventory-as` c
 
 ### When a change takes too long
 
-The [time limit](changes.md#time-limit) of an apply counts from the moment the Agent takes it on. The helper starts nothing after 30 minutes. What this means for a change that already runs depends on the [recipe](changes.md#recipe-interface):
+The [time limit](changes.md#time-limit) of an apply, or of one action of a task, counts from the moment the Agent takes it on. The helper starts nothing after 30 minutes. What this means for a change that already runs depends on the [recipe](changes.md#recipe-interface):
 
 - With `apply`, no further step starts after 30 minutes. The next step is `failed` with that reason, and the ones after it stay `unattempted`.
+- An action of a task has a limit of its own. The recipe learns how long it may still start its native change and must keep to that.
 - With `applyAll`, the recipe learns how long it may still start its native change and must keep to that. The helper cannot see whether it has started.
 
-A step or a native change that has started may go on until 45 minutes. Then the helper asks all programs of the change to stop, ends those that remain after one minute, and reports no result. The attempt is `uncertain`, and a package tool that was stopped can leave unfinished packages.
+A step or a native change that has started may go on until 45 minutes. Then the helper asks all programs of the change to stop, ends those that remain after one minute, and reports no result. The attempt or the action is `uncertain`, and a package tool that was stopped can leave unfinished packages.
 
 No other privileged change starts while a program of the last one still runs, however that one ended. It is refused as busy:
 
