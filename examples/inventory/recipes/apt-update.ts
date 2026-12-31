@@ -2,7 +2,7 @@ import { defineTasks } from '@handspike/api/recipe.js';
 import type { Item, ItemResult, Step, TaskContext } from '@handspike/api/recipe.js';
 import { z } from 'zod';
 
-import { assess, objection, selections, state } from './apt-changes.js';
+import { assess, objection, selections, state, managedPackages } from './apt-changes.js';
 import {
   compare,
   input,
@@ -14,6 +14,7 @@ import {
 } from './apt-native.js';
 import type { Package, Reader } from './apt-native.js';
 import { obstacle, readDeferred, readSiblings, simulateChanges } from './apt-simulation.js';
+import { sources as reviewSources } from './apt-sources.js';
 import { seen, target, transact } from './apt-transaction.js';
 import type { Patience, RunApt } from './apt-transaction.js';
 
@@ -34,7 +35,7 @@ type Facts = {
   chosen: string[];
   /** The upgrades that apt defers on this machine, read once and only when one is phased. */
   deferred: () => ReturnType<typeof readDeferred>;
-  managed: Context['managed'];
+  managed: ReturnType<typeof managedPackages>;
   native: string;
   packages: Package[];
   rows: Map<string, Package>;
@@ -48,7 +49,7 @@ const brief = (reason: string, note = '') => `${reason.slice(0, 512 - note.lengt
 /** Read the Node and what this run covers, or say why no package of it may change. */
 async function readNode(
   reader: Reader,
-  { groups, managed, otherGroups, schedule }: Context,
+  { groups, managed: all, otherGroups, schedule }: Context,
   { groups: named, packages: listed }: Selection,
 ): Promise<Facts | Blocked> {
   if (schedule) {
@@ -58,6 +59,13 @@ async function readNode(
   if (unknown?.length) {
     return { blocked: brief(`Unknown group: ${some(unknown)}.`) };
   }
+  const review = await reviewSources(reader, groups, all);
+  if (review) {
+    return 'blocked' in review
+      ? review
+      : { blocked: 'Review and refresh the apt source before requesting upgrades.' };
+  }
+  const managed = managedPackages(all);
   const listing = await readPackages(reader, [...(listed ?? []), ...Object.keys(managed)]);
   if (!listing) {
     return { blocked: 'Cannot read the dpkg package database.' };

@@ -86,8 +86,11 @@ export default defineConfig({
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {
-        // It answers apt through files, and runs in a worker that does nothing else meanwhile.
-        files: ['examples/inventory/recipes/apt-get.ts'],
+        // The apt worker exchanges files with apt and commits source records synchronously.
+        files: [
+          'examples/inventory/recipes/apt-get.ts',
+          'examples/inventory/recipes/apt-sources.ts',
+        ],
         rules: { 'import/no-nodejs-modules': 'off', 'node/no-sync': 'off' },
       },
       {

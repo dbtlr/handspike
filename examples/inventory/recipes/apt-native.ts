@@ -1,6 +1,9 @@
 import { z } from 'zod';
 
+import type { SourceHost } from './apt-sources.js';
+
 export type Reader = {
+  repositories?: SourceHost;
   modified: (file: string) => Promise<number | undefined>;
   read: (args: string[]) => Promise<string | undefined>;
   release: (path: string) => Promise<string | undefined>;
@@ -49,7 +52,60 @@ const state = z.enum([
   'triggers-awaited',
   'triggers-pending',
 ]);
-export const input = z.strictObject({ packages: z.array(selector) });
+const field = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$/u);
+const distinct = (items: string[]) => new Set(items).size === items.length;
+const sourceArchitecture = z
+  .string()
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u)
+  .refine((name) => !['all', 'native'].includes(name) && !name.split('-').includes('any'));
+
+function repositoryUrl(text: string) {
+  if (!/^https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?(?:\/[a-zA-Z0-9_./+~-]*)?$/u.test(text)) {
+    return false;
+  }
+  const url = URL.parse(text);
+  return (
+    url !== null &&
+    (url.protocol === 'https:' || url.hostname === '127.0.0.1') &&
+    !text.split('/').some((part) => part === '.' || part === '..')
+  );
+}
+
+// Check the envelope here. Only the selected Node's planner needs GnuPG.
+function armored(text: string) {
+  const lines = text.replaceAll('\r\n', '\n').replace(/\n$/u, '').split('\n');
+  if (
+    lines.shift() !== '-----BEGIN PGP PUBLIC KEY BLOCK-----' ||
+    lines.pop() !== '-----END PGP PUBLIC KEY BLOCK-----'
+  ) {
+    return false;
+  }
+  const start = lines.indexOf('');
+  if (start === -1 || !lines.slice(0, start).every((line) => /^[A-Za-z]+: [ -~]*$/u.test(line))) {
+    return false;
+  }
+  if (/^=[A-Za-z0-9+/]{4}$/u.test(lines.at(-1) ?? '')) {
+    lines.pop();
+  }
+  const data = lines.slice(start + 1);
+  return data.length > 0 && data.every((line) => /^[A-Za-z0-9+/]+={0,2}$/u.test(line));
+}
+
+export const repository = z.strictObject({
+  architectures: z.array(sourceArchitecture).min(1).refine(distinct),
+  components: z.array(field).min(1).refine(distinct),
+  keys: z.string().refine(armored),
+  name: z
+    .string()
+    .max(128)
+    .regex(/^[a-z][a-z0-9-]*$/u),
+  suite: field,
+  uri: z.string().refine(repositoryUrl),
+});
+export const input = z.strictObject({
+  packages: z.array(selector),
+  sources: z.array(repository).optional(),
+});
 export const pkg = z.strictObject({
   architecture: z.string(),
   candidate: z.string().optional(),
@@ -164,7 +220,27 @@ function skipped(
   return sizes.size > 0 && ![...sizes.keys()].some((key) => key.startsWith(`${meta}.`));
 }
 
-export async function readIndexes(reader: Reader): Promise<z.infer<typeof indexes>> {
+export async function readIndexes(reader: Reader) {
+  return indexEvidence(reader);
+}
+
+/** Only after apt authenticated one source. Inventory can skip unsupported targets, a refresh cannot. */
+export async function refreshedIndexes(
+  reader: Reader,
+  { components, architectures }: Pick<z.infer<typeof repository>, 'components' | 'architectures'>,
+) {
+  const requested = new Set(
+    components.flatMap((component) =>
+      architectures.map((arch) => `${component}/binary-${arch}/Packages`),
+    ),
+  );
+  return (await indexEvidence(reader, requested)).status === 'present';
+}
+
+async function indexEvidence(
+  reader: Reader,
+  requested?: Set<string>,
+): Promise<z.infer<typeof indexes>> {
   const base = {
     checkedAt: new Date().toISOString(),
     key: 'indexes' as const,
@@ -180,7 +256,12 @@ export async function readIndexes(reader: Reader): Promise<z.infer<typeof indexe
   ];
   const required = await reader.read([...configured, 'Optional: no']);
   const optional = await reader.read([...configured, 'Optional: yes', 'Architecture: all']);
-  const actual = await reader.read([...args, '--format', '$(FILENAME)']);
+  const actual = await reader.read([
+    ...args,
+    '--format',
+    '$(FILENAME)',
+    ...(requested ? ['Trusted: yes'] : []),
+  ]);
   if (required === undefined || optional === undefined || actual === undefined) {
     return { ...base, status: 'unknown' };
   }
@@ -192,13 +273,31 @@ export async function readIndexes(reader: Reader): Promise<z.infer<typeof indexe
   const paths = new Map(
     actual.split('\n').map((path) => [path.replace(/\.(?:lz4|zst|xz|gz|bz2|lzma)$/u, ''), path]),
   );
+  const accounted = new Set<string>();
+  let presentRequested = false;
   const readings = await Promise.all(
     [...targets, ...implicit].map(async (target) => {
       const [path, meta, arch] = target.split('\t');
       if (!path) {
         return undefined;
       }
-      const time = await reader.modified(paths.get(path) ?? path);
+      const file = paths.get(path);
+      // A leftover file that apt did not list as trusted cannot prove this refresh.
+      const time = requested && !file ? undefined : await reader.modified(file ?? path);
+      if (requested && meta && arch && requested.has(meta)) {
+        accounted.add(meta);
+        if (time !== undefined) {
+          presentRequested = true;
+          return time;
+        }
+        const info = await release(path, meta);
+        const component = meta.split('/')[0]!;
+        return info?.architectures.includes(arch) &&
+          info.components.includes(component) &&
+          info.sizes.get(meta) === 0
+          ? 'skipped'
+          : undefined;
+      }
       if (
         time === undefined &&
         meta &&
@@ -212,7 +311,8 @@ export async function readIndexes(reader: Reader): Promise<z.infer<typeof indexe
   );
   const dates = readings.filter((time) => typeof time === 'number');
   const expected = readings.filter((value) => value !== 'skipped').length;
-  const status = dates.length && dates.length === expected ? 'present' : 'missing';
+  const complete = !requested || (presentRequested && accounted.size === requested.size);
+  const status = complete && dates.length && dates.length === expected ? 'present' : 'missing';
   return {
     ...base,
     expected,

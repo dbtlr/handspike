@@ -20,15 +20,27 @@ import {
   simulateChanges,
 } from './apt-simulation.js';
 import type { Change } from './apt-simulation.js';
+import {
+  sources as reviewSources,
+  sourceState,
+  applySource,
+  confirmSource,
+} from './apt-sources.js';
 import { target, transact } from './apt-transaction.js';
 import type { Patience, RunApt } from './apt-transaction.js';
 
-export const state = z.strictObject({
+const packageState = z.strictObject({
   adopted: z.boolean(),
   sources: z.array(z.string()),
   version: z.string(),
 });
-type Managed = Record<string, z.infer<typeof state>>;
+export const state = z.union([packageState, sourceState]);
+type Managed = Record<string, z.infer<typeof packageState>>;
+export function managedPackages(all: Context['managed']): Managed {
+  return Object.fromEntries(
+    Object.entries(all).filter((pair): pair is [string, Managed[string]] => 'adopted' in pair[1]),
+  );
+}
 type Context = ChangeContext<z.infer<typeof input>, z.infer<typeof state>>;
 type Blocked = { blocked: string; steps?: Step[] };
 
@@ -293,7 +305,12 @@ function unlisted(key: string, architecture: string): Package {
   };
 }
 
-async function plan(reader: Reader, { groups, handBack, managed }: Context) {
+async function plan(reader: Reader, { groups, handBack, managed: all }: Context) {
+  const managed = managedPackages(all);
+  const review = handBack ? undefined : await reviewSources(reader, groups, all);
+  if (review) {
+    return 'blocked' in review ? review : [review.step];
+  }
   const names = Object.values(groups).flatMap((group) => group.packages);
   // A managed package that dpkg no longer lists needs a row too.
   const listing = await readPackages(reader, [...names, ...Object.keys(managed)]);
@@ -373,7 +390,11 @@ async function plan(reader: Reader, { groups, handBack, managed }: Context) {
  * The lost steps whose package is now as its step proposed. An adoption or a release proposes
  * nothing on the machine, so the planner decides those again.
  */
-async function confirm(reader: Reader, steps: Step[], { groups, managed }: Context) {
+async function confirm(reader: Reader, steps: Step[], { groups, managed: all }: Context) {
+  const managed = managedPackages(all);
+  if (steps[0]?.action === 'source') {
+    return confirmSource(reader, steps[0]);
+  }
   const keys = steps.map((step) => step.key);
   const listing = await readPackages(reader, keys);
   if (!listing) {
@@ -416,7 +437,11 @@ export function aptChanges(
   return defineChanges({
     async applyAll(steps, context, { startWithin }) {
       const startBefore = performance.now() + startWithin;
-      const { groups, managed } = context;
+      const { groups } = context;
+      if (steps[0]?.action === 'source') {
+        return applySource(reader, groups, context.managed, steps[0], startBefore);
+      }
+      const managed = managedPackages(context.managed);
       const { native } = (await readPackages(reader, [])) ?? {};
       if (!native) {
         return { kind: 'blocked', reason: 'Cannot read the dpkg package database.' };

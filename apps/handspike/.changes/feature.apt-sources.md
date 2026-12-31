@@ -1,0 +1,2 @@
+- Review an apt repository and its public signing keys on Debian 13 and Ubuntu 26.04 before installing its packages. The apt example shows fingerprint changes, limits each key to its source and requires a separate package plan after a successful refresh.
+- Retry a failed refresh through a reviewed plan. Correct the repository declaration until it first verifies, and rotate keys afterwards. A pending refresh stops package changes and on-demand upgrades while keeping package handback available.

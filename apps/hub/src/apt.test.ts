@@ -1,5 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 
+import { refreshedIndexes } from '../../../examples/inventory/recipes/apt-native.js';
 import type { Reader } from '../../../examples/inventory/recipes/apt-native.js';
 import { aptInventory } from '../../../examples/inventory/recipes/apt.js';
 
@@ -39,7 +40,7 @@ function fixture(records = listing) {
       return releases.get(file);
     },
   };
-  return { calls, files, inventory: aptInventory(reader), releases, replies };
+  return { calls, files, inventory: aptInventory(reader), reader, releases, replies };
 }
 
 test('native and all selections share stable keys while foreign and unfinished records stay visible', async () => {
@@ -494,4 +495,84 @@ test('mixed-case Release fields retain the exact binary-all architecture and opt
   expect(await read('all', 'packages')).toBe('missing');
   expect(await read('all', 'Packages')).toBe('present');
   expect(await read('ALL', 'packages')).toBe('present');
+});
+
+const keys = '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nYWJj\n-----END PGP PUBLIC KEY BLOCK-----\n';
+const sources = [
+  ['docker', 'https://docker.example.com/linux/debian', 'trixie', 'stable'],
+  ['tailscale', 'https://tailscale.example.com/stable/ubuntu', 'resolute', 'main'],
+  ['postgresql', 'https://postgresql.example.com/pub/repos/apt', 'trixie-pgdg', 'main'],
+  ['tools', 'https://example.com/apt', 'any-version', 'main'],
+].map(([name, uri, distribution, component]) => ({
+  architectures: ['amd64'],
+  components: [component],
+  keys,
+  name,
+  suite: distribution,
+  uri,
+}));
+
+test('repository declarations leave package inventory and its native reads unchanged', async () => {
+  const plain = fixture();
+  const declared = fixture();
+  const packages = ['tool'];
+  const reading = await declared.inventory({ base: { packages, sources } });
+  const baseline = await plain.inventory({ base: { packages } });
+  expect(reading.rows.filter((row) => row.key !== 'indexes')).toEqual(
+    baseline.rows.filter((row) => row.key !== 'indexes'),
+  );
+  expect(declared.calls).toEqual(plain.calls);
+  expect(JSON.stringify(reading)).not.toContain('example.com');
+});
+
+test.each([
+  { name: '../other' },
+  { name: 'A' },
+  { uri: 'https://user@example.com/' },
+  { uri: 'http://example.com' },
+  { uri: 'https://example.com?x' },
+  { uri: 'https://example.com#fragment' },
+  { uri: 'https://example.com/\nOther: field' },
+  { suite: 'stable main' },
+  { components: ['main\nOther: field'] },
+  { architectures: ['any'] },
+  { architectures: ['amd64', 'amd64'] },
+  { keys: 'https://example.com/key.asc' },
+  { keys: keys + keys },
+  { keys: keys.replace('PUBLIC', 'PRIVATE') },
+  { keys: keys.replace('YWJj', 'YWJj\n\nOther: field') },
+])('rejects malformed source declarations before reading inventory (%j)', async (fields) => {
+  const { calls, inventory } = fixture();
+  await expect(
+    inventory({ base: { packages: [], sources: [{ ...sources[0], ...fields }] } }),
+  ).rejects.toThrow();
+  expect(calls).toEqual([]);
+});
+
+test('source refresh requires one present trusted index and exact signed evidence for every omitted target', async () => {
+  const { reader, files, releases, replies, path, name, calls } = suite('main', 'armhf');
+  const actual = `${path}main_binary-arm64_Packages`;
+  const requested = { architectures: ['arm64', 'armhf'], components: ['main'] };
+  const release = `${path}InRelease`;
+  const header = 'Architectures: arm64 armhf\nComponents: main\nSHA256:\n';
+  const checksum = 'a'.repeat(64);
+  const check = async (text: string) => {
+    releases.set(release, text);
+    return refreshedIndexes(reader, requested);
+  };
+  const empty = ` ${checksum} 0 ${name}\n`;
+  const present = ` ${checksum} 230 main/binary-arm64/Packages\n`;
+  replies.set('apt-get', actual);
+  expect(await check(header + present + empty)).toBe(true);
+  expect(calls.some((args) => args.includes('Trusted: yes'))).toBe(true);
+  expect(await check(header + present)).toBe(false);
+  expect(await check(header + present + empty.replace(' 0 ', ' 1 '))).toBe(false);
+  expect(await check(header + present + empty.replace('main/', 'other/'))).toBe(false);
+  expect(await check(header.replace(' armhf', '') + present + empty)).toBe(false);
+  expect(await check(header.replace('main', 'other') + present + empty)).toBe(false);
+  expect(await check(header + present + empty.replace('Packages', 'Packages.xz'))).toBe(false);
+  replies.set('apt-get', '');
+  expect(await check(header + present + empty)).toBe(false);
+  files.delete(actual);
+  expect(await check(header + present.replace(' 230 ', ' 0 ') + empty)).toBe(false);
 });
