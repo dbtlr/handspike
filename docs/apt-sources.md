@@ -17,7 +17,9 @@ Keep the public keys with the declaration in the fleet workspace. In an apt grou
 
 For example, model Docker with suite `trixie` and component `stable`, Tailscale with `trixie` and `main`, PostgreSQL with `trixie-pgdg` and `main`, or a release-independent repository with `any-version` and `main`. Use the actual URI, suite, architecture and public keys for that Node. Verify the primary fingerprints independently with the publisher. No command downloads keys.
 
-Give each selected source one name and one definition. Reserve the recipe's `handspike-<name>.sources` files under `/etc/apt/sources.list.d` for it. Do not declare a repository that apt already reads through another entry. The recipe does not take over other files. It refuses conflicting declarations, unrecognized files at its destinations and unexpected changes to a source it manages. Do not edit these files by hand or run another writer during an apply. Keep the source selected. Removing it or replacing its location, suite, components or architectures is unsupported and stops the plan. A package handback never changes repository trust.
+Give each selected source one name and one definition. Reserve the recipe's `handspike-<name>.sources` files under `/etc/apt/sources.list.d` for it. The plan stops if apt already reads the same URI and suite through another entry. Conflicting signing keys for one repository can prevent apt from reading the entire source list. The recipe does not take over other files. It refuses conflicting declarations, unrecognized files at its destinations and unexpected changes to a source it manages. Leave these files to the recipe except for the recovery procedure below. Never run another writer during an apply. Keep the source selected. Dropping it stops a normal plan. After the first successful verification, changing the URI, suite, components or architectures also stops a normal plan. Key rotation remains available.
+
+A plan with `--hand-back` still releases deselected packages even if a source is pending or deselected. It shows no source step and changes neither source files nor source records.
 
 ## Read the plan and apply it
 
@@ -28,6 +30,13 @@ Give each selected source one name and one definition. Reserve the recipe's `han
 
 ## Recover from a failed or interrupted refresh
 
-An apply may leave a source active even when refresh fails. The Node records pending work before changing the file. Handspike blocks package changes while that work is unresolved, even with old indexes on disk. Other apt users can still see the source. Check the source, the publisher's signing key and connectivity. Fix the cause, then preview again and review the retry or corrected keys. An ordinary `apt-get update` alone cannot clear the pending work. If the file differs from both recorded states, restore the exact recorded file before retrying. Do not delete the recipe's records to bypass a failure.
+An apply may leave a source active even when refresh fails. The Node records pending work before changing the file. Handspike blocks package changes while that work is unresolved, even with old indexes on disk. Other apt users can still see the source. Check the source, the publisher's signing key and connectivity. Fix the cause, then preview again and review the retry or corrected keys. If the source has never verified, you can also correct its URI, suite, components or architectures under the same name. Each correction needs a fresh review. A failed key rotation on a previously verified source does not reopen those fields. An ordinary `apt-get update` alone cannot clear the pending work. Do not delete the recipe's records to bypass a failure.
+
+If a source file has drifted, stop other writers and investigate the change. Each root-owned record under `/var/lib/handspike-apt/<name>.json` holds the exact deb822 text of the most recent reviewed write in `file`, including on the first attempt. While a write is pending, the recipe also recognizes the state immediately before that write, which can be an absent file. If neither matches, have an administrator on the Node check the recorded source and keys against the review. To restore the reviewed file for `tools`, run the following as root in an empty private directory after checking those contents and the destination. Then preview again. Restoring the file does not mark a pending refresh successful.
+
+```sh
+python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["file"])' < /var/lib/handspike-apt/tools.json > tools.sources &&
+  install -o root -g root -m 0644 tools.sources /etc/apt/sources.list.d/handspike-tools.sources
+```
 
 After a disconnect, Handspike can confirm a completed step from the reviewed file and recorded successful refresh. It never treats the file alone as success. A changed declaration, key or unexpected local state invalidates outstanding authority. Review a fresh plan before continuing. As with package changes, a confirmed observation alone does not identify who made it.
