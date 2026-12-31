@@ -198,6 +198,56 @@ type Findings = {
 
 Findings of Nodes the recipe no longer targets are kept but not listed. When the workspace is invalid, every stored entry is listed with a warning. Reading findings runs no task.
 
+## Apt policy in the example
+
+`update` upgrades packages that the `apt` recipe manages on a Node, on [Debian and Ubuntu](changes.md#debian-and-ubuntu-policy-in-the-example). It needs root, so [approve the bundle, the action `upgrade` and the task](privileged.md#approve-a-bundle) on the Node first.
+
+```sh
+handspike run --state ./hub --recipe apt --task update --node node-a --preview
+handspike run --state ./hub --recipe apt --task update --node node-a
+handspike run --state ./hub --recipe apt --task update --input '{"packages":["curl"]}'
+handspike history --state ./hub --recipe apt --node node-a
+```
+
+`{}` means every package that this recipe manages on the Node. `packages` names some of them, in the form of a declaration. `groups` narrows them to the ones that those groups select. Give at most one of the two. An unknown group blocks the run on that Node. A schedule is refused, because no Node can opt in to scheduled apt upgrades yet.
+
+The task only upgrades. It never installs, removes, adopts or releases a package, changes no source or key, and never upgrades the whole system. The Node's automatic security updates go on beside it.
+
+### What runs and what is held
+
+Each package is an apt transaction of its own, so one that is held or fails does not stop the others. Its item shows the version now in `before` and the offered one in `proposed`. `proposed.also` lists every other package that apt would upgrade with it, by key:
+
+- packages that a group selects and this recipe manages. Their records follow the new version.
+- other installed packages [of the same source](changes.md#packages-from-the-same-source). They stay unmanaged.
+
+An item is held, and its reason says why, when:
+
+- the package is not managed, not installed, or no longer selected by a group. Review a plan for it.
+- the package is on hold in dpkg, or its upgrade is released in phases and not offered to this machine yet.
+- apt has no candidate from an index, or prefers an older version.
+- the upgrade needs new packages. The reason lists all of them. [Review a plan](changes.md#debian-and-ubuntu-policy-in-the-example), which can install them together with the upgrade.
+- the upgrade would remove, downgrade or reinstall a package, or would upgrade one that is on hold, phased for this machine, or neither managed nor of the same source.
+- apt cannot satisfy its dependencies.
+
+The whole run is refused when dpkg has unfinished work or a required index is missing, as for [a plan](changes.md#why-a-plan-is-stopped).
+
+The task never refreshes the package lists, also not in a run. It offers what the Node's own `apt-get update` last found. Debian and Ubuntu do that daily by default. The [age of the indexes](inventory.md#check-the-indexes) tells whether a Node does.
+
+### How an upgrade runs
+
+As root, the recipe trusts no part of the item. It reads the Node again and works out the transaction itself. It goes on only if this run covers the package, the package is still as it was planned, the offered version is the same, and apt would upgrade no package that the item does not list. Then it carries out the transaction with the [same check under the lock of dpkg](changes.md#how-a-change-runs) as a reviewed change.
+
+| What happened | Result of the item |
+| --- | --- |
+| dpkg shows the package installed with the offered version. | `verified`, with `upgradeCommandRan: true` in `after` |
+| The package was already at the version that apt offers, for example after an automatic update or an earlier item. | `verified`, with `upgradeCommandRan: false`. Handspike does not claim that upgrade. |
+| The package, its offer or its transaction changed since the plan, or it is held now. | `failed`, and no package changed. Run the task again. |
+| Another package tool kept its lock for a minute, a download failed, or [dpkg could remove a package by itself](changes.md#a-package-that-dpkg-could-remove). | `failed`, and no package changed |
+| dpkg left this or another package unfinished. | `failed`. The reason names it. Repair it before the next run. |
+| The dpkg database cannot be read afterwards, or it is unknown whether dpkg has ended. | `uncertain` |
+
+`also` in the result lists every other package whose version or status changed during the action, before and after. Another package tool can have caused such a change.
+
 ## Homebrew policy in the example
 
 `update` accepts `formulae`, `casks`, `groups` or `all`, alone or `formulae` with `casks`. `{}` means every formula this recipe manages on the Node. `groups` narrows that to the formulae those groups select. A named item that is not managed is held with the reason. An unknown group blocks the run on that Node.

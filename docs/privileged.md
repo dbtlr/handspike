@@ -88,7 +88,7 @@ If the recipe account can already become root, for example through its own sudo 
    sudo handspike-agent approve apt --bundle <sha256> --action install --action upgrade --action uninstall --action adopt --action release --task update
    ```
 
-   Here `update` stands for a task that the approved bundle exports. The `apt` recipe has no tasks yet.
+   `update` is the task of the `apt` recipe that [upgrades managed packages](tasks.md#apt-policy-in-the-example). Install the new `handspike-agent` and restart the Agent before you approve a task. An older Agent ignores the mark of an item and runs its action under the recipe account, and it calls the new approval list unreadable.
 
    The approved actions are the same for reviewed changes and for the named tasks. You cannot approve an action for a task alone.
 

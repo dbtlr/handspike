@@ -1,0 +1,2 @@
+- Upgrade managed packages with the apt example on request with `handspike run --recipe apt --task update`, once root on the Node approved that task. Each package is a transaction of its own. An upgrade that needs a new package, or would touch a package it may not, is held with the reason and waits for a reviewed plan.
+- Let a reviewed apt plan also upgrade installed packages that no group selects when they come from the same source package as a selected package that it upgrades. They stay unmanaged.

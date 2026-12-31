@@ -167,7 +167,7 @@ The last lost selection proposes uninstall even for an adopted item. If already 
 
 ## Debian and Ubuntu policy in the example
 
-The `apt` recipe previews and applies changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It can adopt, install, upgrade, uninstall, release and hand back packages. The recipe requires [exact review](#exact-review), so a Node that is away gets no ID once the Hub knows that.
+The `apt` recipe previews and applies changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It can adopt, install, upgrade, uninstall, release and hand back packages. The recipe requires [exact review](#exact-review), so a Node that is away gets no ID once the Hub knows that. Its task [`update`](tasks.md#apt-policy-in-the-example) upgrades managed packages without a review, on a Node whose root approved that task.
 
 Installing, upgrading and uninstalling need root. Every such step is a [privileged step](privileged.md), so the Node must approve this exact bundle first. `adopt`, `release` and `hand-back` change only what Handspike manages. An apply with nothing else runs under the recipe account and needs no approval. Beside a privileged step the whole apply runs as root, so approve the actions `install`, `upgrade`, `uninstall`, `adopt` and `release`. A plan with `--hand-back` never needs root.
 
@@ -291,6 +291,12 @@ If no group selects the other package, this recipe does not manage it and no ins
 - **Services can restart.** A package’s own scripts can restart its services. `needrestart`, if installed, looks for services that still use a replaced library after every apt command. On Ubuntu 26.04 it restarts them by default, and on Debian 13 it only lists them when nobody is there to answer. The recipe leaves this setting of the Node as it is. To only list them on Ubuntu too, set `$nrconf{restart} = 'l';` in a `.conf` file in `/etc/needrestart/conf.d/`.
 - **Nobody answers questions.** The recipe runs apt with the `noninteractive` debconf frontend. When a package ships a new version of a configuration file that was edited on the Node, the edited file stays and dpkg writes the new one beside it as `.dpkg-dist`.
 
+### Packages from the same source
+
+One source package often builds several packages that move together, such as `curl` and `libcurl4t64`. When a plan upgrades a selected package, apt can also upgrade installed packages of the same source that no group selects. The plan allows that and shows each one as an `upgrade` step. They stay unmanaged.
+
+The source is the one that dpkg records for the installed package. A package on hold still stops the plan, and so does an unselected package of another source. An install or an uninstall of a selected package allows no such upgrade. To allow an upgrade that this rule stops, select the other package too.
+
 ### Holds
 
 A hold in dpkg prevents `install`, `upgrade` and `uninstall`. Where one of them would be due, the step has no action and the reason says that the package is on hold. A selected package that is held and not installed needs no candidate. `adopt`, `release` and `hand-back` change nothing on the machine, so a hold does not prevent them.
@@ -309,7 +315,8 @@ After a lost result, a step that installs or upgrades is done when dpkg lists th
 
 The preview shows the transaction and a reason when apt would:
 
-- upgrade, downgrade, reinstall or remove an installed package that no group selects, except the `uninstall` of a managed package
+- downgrade, reinstall or remove an installed package that no group selects, except the `uninstall` of a managed package
+- upgrade an installed package that no group selects, unless it is [built from the same source](#packages-from-the-same-source) as a selected package that this plan upgrades
 - remove, downgrade or reinstall a selected package
 - change a package on hold in dpkg
 - remove a package that apt protects. These are the packages that dpkg marks as essential or protected, and others such as `apt` itself. This also holds on a Node whose apt configuration allows such a removal. To stop managing one, [hand it back](#release-without-an-uninstall).
