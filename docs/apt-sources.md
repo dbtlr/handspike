@@ -57,7 +57,7 @@ The check needs this evidence:
 
 Every dropped source is read through the lists that apt trusts from it, which can be none. For a dropped source that never verified, incomplete lists do not stop the plan. A dropped source without a file on the Node needs no evidence, and no package needs it.
 
-The check reads the package lists that are on the Node and refreshes none. The lists of the other sources are as old as the last `apt-get update` of the Node. For each set, the recipe makes a private folder of links to the source files in the temporary folder of its account, and removes it afterwards. It changes nothing else on the Node.
+The check reads the package lists that are on the Node and refreshes none. The lists of the other sources are as old as the last `apt-get update` of the Node. For each set, the recipe makes a private folder of links to the source files in the temporary folder of its account, and removes it afterwards. A check that is killed part way leaves that folder, named `handspike-sources-` and a random suffix, for the Node to clean up. The check changes nothing else on the Node.
 
 ### What the plan shows
 
@@ -70,7 +70,7 @@ A declared source that needs a review or a refresh comes first, as before. Then 
 | No package needs a dropped source. | The privileged step `retire` for `source/<name>`, alone. |
 | Each dropped source that is left is needed only by managed packages that no group selects. | A package plan that only uninstalls. Those sources stay. |
 
-When several dropped sources fit the second or the third row, each plan takes one: first the sources that the Hub has no record of, then in the order of their names. When only dropped sources without a file on the Node are left, the plan reads no report of apt or dpkg.
+When several dropped sources fit the second or the third row, each plan takes one: first the sources that the Hub has no record of, then in the order of their names. When only dropped sources without a file on the Node are left, the check of the dropped sources reads no report of apt or dpkg.
 
 A stopped plan changes nothing. The source, its keys and its record stay as they are. When packages stop the plan, it has one step without an action for each of them and for no other package. The reason of that step names the source and says why the package stops the plan: a group selects it, it is on hold, or the lists of the source are missing. The reason of the plan names the first source and the first packages with the number of the others, and gives the ways out in short:
 
