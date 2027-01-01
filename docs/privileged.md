@@ -37,7 +37,7 @@ A task acts without a review, so it needs more than an approved action: root on 
 
 If the helper refuses an action, nothing ran for it. Its step is `failed` with the reason, and the other items go on.
 
-A request and a [schedule](tasks.md#authority) use the same approval. A schedule also needs `--allow-scheduled`. A run owed to a Node that was away needs the approval that the Node has when the run continues.
+A request and a [schedule](tasks.md#authority) use the same approval. A schedule also needs `--allow-scheduled`, and for some tasks a schedule that [names the Node](tasks.md#name-the-nodes-of-a-schedule). The recipe code checks that as root too, from what the Hub sent. A run owed to a Node that was away needs the approval that the Node has when the run continues.
 
 ## What an approval means
 
@@ -47,7 +47,7 @@ A request and a [schedule](tasks.md#authority) use the same approval. A schedule
 - **An approved task needs no review.** Naming a task lets the Hub ask for it at any time, with any input and managed record. The items come from the task's planner under the recipe account, so whoever controls that account can choose them too, with any approved action. Only the checks that the recipe makes as root limit what the task then does. Before you approve a task, read those checks, and approve it only when you want its actions to run without seeing them first.
 - **The Agent's account is trusted to pass on the review and the request of a task.** A process under that account can ask approved code for approved actions and tasks, with inputs and items of its choice, without a review or a request. It cannot make the helper load code that is not approved. So give the Agent an account that runs nothing else.
 
-This code approval replaces no other permission. The Agent still needs `--allow-apply`, and each plan still needs its own review and approval. A scheduled task still needs `--allow-scheduled`.
+This code approval replaces no other permission. The Agent still needs `--allow-apply`, and each plan still needs its own review and approval. A scheduled task still needs `--allow-scheduled`. Root’s approval does not tell a request from a schedule. The fleet workspace decides which Nodes a schedule covers.
 
 ## Prepare a Node
 

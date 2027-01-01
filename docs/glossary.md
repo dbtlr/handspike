@@ -10,7 +10,7 @@
 - **Recipe** — a fleet-authored module that exposes a capability.
 - **Inventory task** — a named read that turns selected group inputs into typed public observations.
 - **Task** — a named recipe operation that changes or inspects items already on a Node, without changing which are managed.
-- **Schedule** — a fleet-configured set of due times that runs one task or an ordered list.
+- **Schedule** — a fleet-configured set of due times that runs one task or an ordered list. It covers every Node that its recipe targets, or only those of them that it names.
 - **Run** — one operator request or due time carried out on its Nodes under a single ID.
 - **Owed** — said of an apply or run on one Node that was asked for and has not ended. It continues when it can, until it ends or is withdrawn.
 - **Finding** — a dated problem that a task's check reported about one subject.

@@ -21,7 +21,7 @@ The order of the steps enforces the rule. An Agent without `--allow-apply` [refu
 2. Make sure that no other tool restores the old job, for example at its next deployment.
 3. Check that the old job is not running and that the scheduler holds the new version of it.
 4. Restart the Agent with the same options, and add `--allow-apply --allow-scheduled`.
-5. In `fleet.json`, select the recipe for the Node, for example with a tag. List the packages that you want Handspike to manage. If the recipe already has a schedule, it covers this Node from now on.
+5. In `fleet.json`, select the recipe for the Node, for example with a tag. List the packages that you want Handspike to manage. If the recipe already has a schedule, it covers this Node from now on, unless the schedule [names its Nodes](tasks.md#name-the-nodes-of-a-schedule). Then add this Node to that list after step 7.
 6. Run `handspike plan --state ./hub --recipe homebrew --node node-a`. A package that is already installed shows `adopt`, which changes nothing on the Node. An `install` means that a listed package is missing. Read every step.
 7. Apply the plan by its ID, and plan again. The new plan has no actions.
 8. If the recipe has no schedule yet, add one and set `timeZone`. To cover every installed formula, also those that Handspike does not manage, use the `all` input of the `update` task:
@@ -47,6 +47,7 @@ Do this while the Node is connected, and finish every step before the next one. 
 1. Run `handspike history --state ./hub --recipe homebrew --node node-a --owed`. Wait for that work to end, or [cancel](owed.md#cancel) it. Until step 4 is `verified`, nobody may request another normal apply of this recipe for the Node. **Do not skip this step.** Owed work follows `fleet.json` as it stands when the work runs, so an owed apply uninstalls the packages that you deselect in the next step.
 2. In `fleet.json`, change the selection so that this recipe no longer selects the Node. Keep the recipe and the Node's definition.
    - If only this recipe selects by a tag, remove that tag from the Node.
+   - If a schedule of this recipe [names its Nodes](tasks.md#name-the-nodes-of-a-schedule), remove this Node from that list too. If it is the last name, remove the schedule.
    - If another recipe selects by the same tag, keep the tag and change this recipe's own `on`. Removing a shared tag also withdraws the Node from the other recipe. An apply that the other recipe still owes then uninstalls its packages.
    - Scheduled runs of this recipe stop on the Node when the recipe's own `on` no longer matches it. A recipe without `on` selects every Node, so removing a tag that only its groups use does not stop them.
 3. Run `handspike plan --state ./hub --recipe homebrew --node node-a --hand-back`. Every step shows `hand-back`. **Do not apply a plan without `--hand-back` here.** It would uninstall the packages that lost their selection.
