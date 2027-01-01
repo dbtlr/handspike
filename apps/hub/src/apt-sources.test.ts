@@ -1048,8 +1048,9 @@ test('a retirement that stopped after the file was deleted needs no evidence to 
 
 test('a lost retirement is confirmed only when both the file and the record are gone', async () => {
   const { file, lost, retire, saved } = await interrupted();
-  rmSync(file);
   rmSync(saved);
+  expect(await retire({ lost })).toMatchObject({ confirmed: [], kind: 'blocked' });
+  rmSync(file);
   expect(await retire({ lost })).toMatchObject({
     confirmed: [{ after: nowhere, key: 'source/tools', state: null }],
     steps: [],
