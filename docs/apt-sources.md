@@ -30,68 +30,85 @@ A plan with `--hand-back` still releases deselected packages even if a source is
 
 ## Replace or retire a source
 
-To stop using a source, drop its declaration from every group. The recipe then removes the source in a reviewed step of its own, `retire`. Before it proposes that step, it checks that no package loses its only supply.
+To stop using a source, drop its declaration from every group. The recipe then removes the source in a reviewed step of its own, `retire`. Before it proposes that step, it checks which packages the source still supplies. A source cannot be handed back: a plan with `--hand-back` leaves every source in place.
 
 ### Which packages need a source
 
-The check covers every installed package that this recipe manages or that a group selects. Such a package needs the source when both of these hold:
+The check covers every package that this recipe manages or that a group selects, and that dpkg lists in any state other than removed. A package with unfinished work counts. A selected package that is not installed does not count and does not keep a source.
 
-- With the source, apt offers the installed version or a newer one from an index.
-- Without the source, apt does not.
+For a set of sources, the recipe asks apt which version it would install for the exact package and architecture. It reads apt's candidate with an empty package status, so that dpkg's record of the installed package cannot stand in for a package list. Apt applies the pins of the Node. The set **supplies** the package when both of these hold:
 
-The recipe asks apt itself, for the exact package and architecture. It reads apt's candidate in a view of the Node's sources that leaves the dropped source out, and again in a view that adds it. Apt applies the pins and priorities of the Node in each view. A version that another source lists, but that apt would not choose, does not count.
+- The candidate is the installed version or a newer one.
+- The candidate has a priority of 100 or more. Below that, apt installs the version only on request and never upgrades an installed package to it. A source that is pinned down or whose Release says `NotAutomatic` alone is such a case.
 
-Any other source that is active on the Node can supply the package. That includes a source that this recipe does not manage, such as the distribution's own archive. These never prove another supply:
+A version that is released in phases counts, because apt installs it on request and the phase ends.
 
-- A source of this recipe whose refresh is unfinished.
-- Another source that is dropped at the same time.
-- A candidate that comes only from dpkg's record of the installed package.
-- A report of apt or dpkg that cannot be read, or two versions that dpkg cannot compare.
+The recipe reads two kinds of set:
 
-The check reads the package lists that are on the Node and refreshes none. The lists of the other sources are as old as the last `apt-get update` of the Node.
+- **The remaining sources.** These are all sources of the Node except every dropped source, every source of this recipe whose refresh is unfinished, and every source file with a package list that apt does not trust. A trusted entry in such a file is left out with it. The remaining sources include those that this recipe does not manage, such as the distribution's own archive.
+- **Each dropped source alone.**
+
+A package needs a dropped source when the remaining sources do not supply it and the dropped source alone does. Because each dropped source is read alone, an unusual pin can make a package need a source that apt would not use beside the others. That keeps the source.
+
+The check needs this evidence, and stops the plan without it:
+
+- The reports of apt and dpkg. If one cannot be read, or dpkg cannot compare two versions, the reason says what could not be read. It says nothing about any package.
+- The package lists of a dropped source that verified before, when a covered package has no supply from the remaining sources. Every list of the reviewed declaration must be present and trusted, as for a [verified refresh](#read-the-plan-and-apply-it). Otherwise nothing shows what the source supplies, and the reason names the source and its missing lists. Run `apt-get update` on the Node, or restore the declaration.
+
+A dropped source that never verified is read with the lists that apt trusts from it, which can be none. Once the file of a dropped source is gone, no package needs that source.
+
+The check reads the package lists that are on the Node and refreshes none. The lists of the other sources are as old as the last `apt-get update` of the Node. For each set, the recipe makes a private folder of links to the source files in the temporary folder of its account, and removes it afterwards. It changes nothing else on the Node.
 
 ### What the plan shows
 
-A source that needs a review or a refresh comes first, as before. After that, a dropped source gives one of three plans.
+A declared source that needs a review or a refresh comes first, as before. Then the recipe judges all dropped sources together and takes the first row that applies.
 
 | Situation | Plan |
 | --- | --- |
-| A package that a group selects needs the source. | Stopped, without steps. The reason names the source and the packages. |
-| Only managed packages that no group selects need the source. | A package plan that proposes their `uninstall`. The source stays. |
-| No package needs the source. | One privileged step, `retire`, with the key `source/<name>`. |
+| Evidence is missing. Or a package that needs a dropped source is selected by a group or is on hold in dpkg. | Stopped. |
+| The Hub has a record of a dropped source that has neither file nor record on the Node. | The step `release` for `source/<name>`, alone. |
+| No package needs a dropped source. | The privileged step `retire` for `source/<name>`, alone. |
+| Each dropped source that is left is needed only by managed packages that no group selects. | A package plan that only uninstalls. Those sources stay. |
 
-A stopped plan changes nothing. The source, its keys and its record stay as they are. While a dropped source is not retired, the Node also refuses the task [`update`](tasks.md#apt-policy-in-the-example). To continue, do one of these:
+When several dropped sources fit the second or the third row, each plan takes one, in the order of their names.
+
+A stopped plan changes nothing. The source, its keys and its record stay as they are. The plan has one step without an action for each package that needs a dropped source, and the reason of that step names the source and a hold. The reason of the plan names the sources, the first packages with the number of the others, and the ways out:
 
 - Restore the declaration of the source.
-- [Declare a replacement](#replace-a-source) that offers the packages.
-- Drop each named package from every group. The next plan uninstalls them.
-- Drop each named package and [hand it back](changes.md#release-without-an-uninstall). The package stays installed, and nothing keeps its source in place any more.
+- [Declare a replacement](#replace-a-source) that supplies the packages.
+- Drop a managed package from every group. The next plan uninstalls it. To keep it installed, [hand it back](changes.md#release-without-an-uninstall) instead. Then nothing keeps its source in place any more.
+- Release the hold of a managed package that no group selects, with `apt-mark unhold`, or hand the package back.
+- Drop a selected package that is not managed yet. It stays installed, and it no longer keeps the source. No later step lists it.
 
-In a `retire` step, `before` holds the state of the source as in a `source` step. Under `packages` it also lists each covered package that the source offers, by key, with the installed version and the `origins` that apt names for its candidate without the source. From the retirement on, that package gets its versions from those origins. An empty list of origins means that the source offers only older versions of the package, and no other source offers the installed version or a newer one. `proposed` is null.
+While a dropped source has a file on the Node or a record on the Hub, the Node also refuses the task [`update`](tasks.md#apt-policy-in-the-example), with the reason that a plan gives.
+
+The package plan of the last row requests the `uninstall` of each managed package that no group selects, and no install or upgrade. A selected package with a newer version has no action, and its reason says that the upgrade waits for the retirement of the source. Apt can still add or change other packages for the uninstall, under the [usual rules](changes.md#why-a-plan-is-stopped). An unfinished refresh of a dropped source does not hold this plan back.
+
+In a `retire` step, `before` holds the state of the source as in a `source` step. Under `packages` it also lists each covered package that the dropped source alone supplies, by key, with the installed version and the `origins` that apt names for its candidate from the remaining sources. An origin carries no user name or password. From the retirement on, that package gets its versions from those origins, and each listed package has at least one. The list leaves out a package that is neither managed nor selected, and a selected package that is not installed. If only the retired source offers such a selected package, the plan after the retirement stops because apt has no candidate for it. `proposed` is null.
 
 ### Retire a source with its packages
 
 This takes two reviews, the reverse of adding a source.
 
 1. Drop the source and its packages from every group.
-2. Preview and apply. The plan is a package plan that uninstalls the packages.
+2. Preview and apply. The plan uninstalls the packages and changes no other package.
 3. Preview again. When the packages are gone, the plan is the `retire` step. Review and apply it.
 
-A failed or uncertain uninstall keeps the record of its package. That package still needs the source, so the plan in step 3 proposes the uninstall again and no retirement.
+A package that is still on the Node after a failed or uncertain uninstall keeps its record and still needs the source. The plan in step 3 then proposes the uninstall again and no retirement.
 
 ### Replace a source
 
 1. Declare the replacement under a new name, beside the old source. It must use another Release file, so another URI or suite.
 2. Review and apply its `source` step, until the refresh is verified.
-3. Drop the old declaration and preview. When apt offers each package from the replacement, the plan is the `retire` step, and its `origins` name the replacement. Otherwise the plan stops and names the packages that the replacement does not offer.
+3. Drop the old declaration and preview. When the replacement supplies each package, the plan is the `retire` step, and its `origins` name the replacement. Otherwise the plan stops and names the packages that the replacement does not supply.
 
-You cannot change the URI, suite, components or architectures of a verified source under its name. To change only its components or architectures, drop the source and its packages, hand the packages back and apply the retirement. Then declare both again. The next plans add the source and adopt the packages as they are.
+You cannot change the URI, suite, components or architectures of a verified source under its name. To change only its components or architectures, drop the source and its packages, hand the packages back and apply the retirement. Then declare both again. The next plans add the source, and adopt each package or upgrade it when a newer version waits.
 
 ### What a retirement changes
 
 Approve the action `retire` on the Node first, as for [`source`](#read-the-plan-and-apply-it). The apply runs as root.
 
-1. The recipe plans again. Any difference from the reviewed step ends the apply with `needsReview`. A package that has come to need the source is such a difference.
+1. The recipe plans again. A difference from the reviewed step ends the apply before anything is deleted. When the new plan has other steps, the apply ends with `needsReview`. When the new plan is stopped, for example because a selected package has come to need the source, the apply ends as `refused` with the reason of the stop.
 2. It marks the retirement as pending in `/var/lib/handspike-apt/<name>.json`.
 3. It deletes `/etc/apt/sources.list.d/handspike-<name>.sources`, then the record.
 
@@ -101,17 +118,21 @@ A retirement changes no other file. It leaves the other sources, their keys, eve
 
 Retiring a source affects every user of apt on the Node: its packages are no longer candidates for other tools either.
 
+The retirement takes no package lock. Do not apply it while another package tool works on the Node. A tool that is installing from the source at that moment can still finish, and the check does not see its package.
+
+A source that never verified has no record on the Hub. If its Node has no other managed item and no group selects that Node any more, no plan reaches the Node, and the source file stays there. Retire such a source before you withdraw the Node.
+
 ### Recover from an interrupted retirement
 
 After an interruption, preview again. The plan shows the `retire` step with the state that it found: the file is either still in place or already gone. Review and apply it. After a lost result, Handspike confirms the step only when both the file and the record are gone.
 
-To keep the source after all, restore its declaration. The next plan proposes a `source` step, which writes the reviewed file again and refreshes it.
+To keep the source after all, restore its declaration. The next plan proposes a `source` step, which writes the reviewed file again and refreshes it. That also holds when the retirement had finished and only the Hub still has a record of the source.
 
-If the Hub still has a record of a source that no group declares and that has neither file nor record on the Node, the plan proposes `release` for `source/<name>`. That step only retires the record on the Hub and needs no root.
+If the Hub still has a record of a source that no group declares and that has neither file nor record on the Node, the plan is the step `release` for `source/<name>`. That step only retires the record on the Hub. It is a plan of its own, needs no root and skips the package checks.
 
 ## Recover from a failed or interrupted refresh
 
-An apply may leave a source active even when refresh fails. The Node records pending work before changing the file. Handspike blocks package changes while that work is unresolved, even with old indexes on disk. Other apt users can still see the source. Check the source, the publisher's signing key and connectivity. Fix the cause, then preview again and review the retry or corrected keys. If the source has never verified, you can also correct its URI, suite, components or architectures under the same name. Each correction needs a fresh review. A failed key rotation on a previously verified source does not reopen those fields. An ordinary `apt-get update` alone cannot clear the pending work. Do not delete the recipe's records to bypass a failure.
+An apply may leave a source active even when refresh fails. The Node records pending work before changing the file. Handspike blocks package changes while that work is unresolved, even with old indexes on disk. A [dropped source](#what-the-plan-shows) is the exception: the plan that uninstalls its packages still runs. Other apt users can still see the source. Check the source, the publisher's signing key and connectivity. Fix the cause, then preview again and review the retry or corrected keys. If the source has never verified, you can also correct its URI, suite, components or architectures under the same name. Each correction needs a fresh review. A failed key rotation on a previously verified source does not reopen those fields. An ordinary `apt-get update` alone cannot clear the pending work. Do not delete the recipe's records to bypass a failure.
 
 If a source file has drifted, stop other writers and investigate the change. Each root-owned record under `/var/lib/handspike-apt/<name>.json` holds the exact deb822 text of the most recent reviewed write in `file`, including on the first attempt. While a write is pending, the recipe also recognizes the state immediately before that write, which can be an absent file. If neither matches, have an administrator on the Node check the recorded source and keys against the review. To restore the reviewed file for `tools`, run the following as root in an empty private directory after checking those contents and the destination. Then preview again. Restoring the file does not mark a pending refresh successful.
 
