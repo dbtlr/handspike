@@ -254,8 +254,8 @@ function nameOf(key: string) {
 
 /**
  * The sources that the Node or the Hub has a record of and that no group declares, in the order of
- * their plans. Those without a record on the Hub come first: once their Node has nothing else that is
- * managed, no later plan may reach it.
+ * their retirements. Those without a record on the Hub come first: once their Node has nothing else
+ * that is managed, no later plan may reach it. Any `release` still comes before them.
  */
 function findDropped(selected: Map<string, Source>, saved: string[], known: string[]) {
   return [...new Set([...saved, ...known])]
@@ -320,9 +320,13 @@ async function reviewDeclared(
 type Blocked = { blocked: string; steps?: Step[] };
 /**
  * The one step that is due for a source. A null step means that the dropped sources wait for
- * packages, so a plan may only uninstall. `dropped` names them in the order of their plans.
+ * packages, so a plan may only uninstall. `dropped` names them in the order of their retirements:
+ * those without a record on the Hub first. Any `release` comes before every retirement.
  */
 type Due = { dropped: string[]; review?: Review; step: Step | null };
+
+const unexpected =
+  'Conflicting apt sources or unexpected file or record. Check ownership and restore the reviewed file before retrying.';
 
 /** What to do about the sources before any package may change, or undefined when nothing is due. */
 export async function sources(
@@ -368,10 +372,7 @@ export async function sources(
       managed,
     });
   } catch {
-    return {
-      blocked:
-        'Conflicting apt sources or unexpected file or record. Check ownership and restore the reviewed file before retrying.',
-    };
+    return { blocked: unexpected };
   }
 }
 
@@ -510,6 +511,11 @@ function remove(path: string) {
   sync(dirname(path));
 }
 
+const moved = {
+  kind: 'stale',
+  reason: 'The dropped source or what needs it changed.',
+} as const;
+
 /** Plan again, and say why the reviewed step no longer holds, or undefined when it does. */
 async function differs(
   reader: Reader,
@@ -521,9 +527,7 @@ async function differs(
   if (next && 'blocked' in next) {
     return { kind: 'blocked', reason: next.blocked };
   }
-  return isDeepStrictEqual(next?.step, step)
-    ? undefined
-    : { kind: 'stale', reason: 'The dropped source or what needs it changed.' };
+  return isDeepStrictEqual(next?.step, step) ? undefined : moved;
 }
 
 /** Remove a source that no package needs, as root. Its mark lets a later plan finish the work. */
@@ -544,6 +548,16 @@ export async function retireSource(
   const saved = record(host, name);
   if (performance.now() >= startBefore) {
     return { kind: 'blocked', reason: 'The time to start the source change was over.' };
+  }
+  // The plan above looked at the file before it read the packages, which takes seconds. Nothing may
+  // wait between this look and the mark.
+  try {
+    const before = z.record(z.string(), z.json()).parse(step.before);
+    if (!isDeepStrictEqual({ ...before, ...observe(host, name) }, before)) {
+      return moved;
+    }
+  } catch {
+    return { kind: 'blocked', reason: unexpected };
   }
   try {
     const data = journal.parse(JSON.parse(readFileSync(saved, 'utf8')));

@@ -143,25 +143,26 @@ async function untrusted() {
   if (!result) {
     return undefined;
   }
+  // One file can hold several entries, so look for them by `file:line`.
   const found = new Set<string>();
   for (const line of result.output.split('\n').filter(Boolean)) {
-    const [, trust, file] = /^(yes|no)\t(\/.+):\d+$/u.exec(line) ?? [];
-    if (!trust || !file) {
+    const [, trust, entry] = /^(yes|no)\t(\/.+:\d+)$/u.exec(line) ?? [];
+    if (!trust || !entry) {
       return undefined;
     }
     if (trust === 'no') {
-      found.add(file);
+      found.add(entry);
     }
   }
-  // Apt shows a list that two files configure for one of them only, and warns about the other.
-  for (const [, ...files] of result.errors.matchAll(
-    / is configured multiple times in (\/.+):\d+ and (\/.+):\d+$/gmu,
+  // Apt shows a list that two entries configure for one of them only, and warns about the other.
+  for (const [, ...entries] of result.errors.matchAll(
+    / is configured multiple times in (\/.+:\d+) and (\/.+:\d+)$/gmu,
   )) {
-    if (files.some((file) => found.has(file))) {
-      files.forEach((file) => found.add(file));
+    if (entries.some((entry) => found.has(entry))) {
+      entries.forEach((entry) => found.add(entry));
     }
   }
-  return [...found];
+  return [...new Set([...found].map((entry) => entry.replace(/:\d+$/u, '')))];
 }
 
 async function view(files: string[], keys: string[], native: string) {

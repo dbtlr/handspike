@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -982,6 +983,39 @@ test('a retirement deletes nothing when its plan changed, stopped or came too la
   expect(statSync(file).isFile()).toBe(true);
 });
 
+test.each([
+  ['changed', 'blocked', ({ file }: { file: string }) => writeFileSync(file, 'other')],
+  [
+    'is gone with its record',
+    'stale',
+    ({ file, saved }: { file: string; saved: string }) =>
+      [file, saved].forEach((path) => rmSync(path)),
+  ],
+] as const)(
+  'a source that %s while the apply gathers its evidence is left as it is: %s',
+  async (_case, kind, change) => {
+    const { file, host, planned, retire, saved } = await retirable();
+    const reviewed = await planned();
+    const { view } = host;
+    const left = () =>
+      [file, saved].map((path) => (existsSync(path) ? readFileSync(path, 'utf8') : null));
+    let views = 0;
+    let changed: ReturnType<typeof left> = [];
+    host.view = async (...args) => {
+      views += 1;
+      // Each plan reads two sets, and the second plan of an apply looked at the file before this one.
+      if (views === 3) {
+        change({ file, saved });
+        changed = left();
+      }
+      return view(...args);
+    };
+    expect(await retire({ reviewed })).toMatchObject({ kind });
+    expect(changed).toHaveLength(2);
+    expect(left()).toEqual(changed);
+  },
+);
+
 test('a retirement that cannot be marked fails, and nothing is deleted', async () => {
   const { file, host, planned, retire, saved } = await retirable();
   const before = readFileSync(saved, 'utf8');
@@ -1319,6 +1353,16 @@ test('apt names the source files with a list that it does not trust', async () =
   expect(await repositories.untrusted()).toBeUndefined();
   report = undefined;
   expect(await repositories.untrusted()).toBeUndefined();
+});
+
+test('a trusted entry that a second file repeats does not put that file under suspicion', async () => {
+  const [mixed, twin] = ['/etc/apt/sources.list.d/mixed.list', '/etc/apt/sources.list.d/twin.list'];
+  programs(
+    () => `no\t${mixed}:1\nyes\t${mixed}:2`,
+    () =>
+      `W: Target Packages (main/binary-arm64/Packages) is configured multiple times in ${mixed}:2 and ${twin}:1\n`,
+  );
+  expect(await repositories.untrusted()).toEqual([mixed]);
 });
 
 test('the lists of one source are incomplete when one is missing, and unknown when apt cannot say', async () => {
