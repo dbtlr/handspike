@@ -6,39 +6,10 @@ import type { Machine, Rig } from '@handspike/test-rig';
 import { expect, test } from 'vite-plus/test';
 import { z } from 'zod';
 
-import { aptNode, fields } from './apt.rig.fixture.js';
+import { aptNode, fields, signedArchive, signingKeys } from './apt.rig.fixture.js';
 import { guest, onGuests } from './rig.fixture.js';
 
 const enabled = process.env.HANDSPIKE_RIG === '1';
-const prepare = String.raw`
-systemctl disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades 2>/dev/null || true
-if ! command -v gpg >/dev/null || ! command -v gpg-agent >/dev/null; then
-  apt-get -qq update
-  DEBIAN_FRONTEND=noninteractive apt-get -qq --no-install-recommends install -y gpg gpg-agent
-fi
-mkdir -m700 /srv/keys
-for key in old new; do
-  gpg --homedir /srv/keys --batch --pinentry-mode loopback --passphrase '' --quick-gen-key "$key@example.com" ed25519 sign 0
-done`;
-const publish = String.raw`
-deb signed-tool 1.0 arm64
-mkdir -p /srv/signed/pool
-mv /srv/repo/pool/signed-tool_1.0_arm64.deb /srv/signed/pool/
-sed -e 's|/srv/repo|/srv/signed|g' -e 's/lab/any-version/g' -e '/^apt-get update/d' /usr/local/sbin/index > /srv/index
-bash /srv/index
-cat > /srv/sign <<'SH'
-set -e
-cd /srv/signed/dists/any-version
-gpg --homedir /srv/keys --batch --yes --local-user "$1@example.com" --clearsign --output InRelease Release
-SH
-bash /srv/sign old
-cat > /etc/systemd/system/publisher.service <<'UNIT'
-[Service]
-WorkingDirectory=/srv/signed
-ExecStart=/usr/bin/python3 -m http.server 8042 --bind 127.0.0.1
-UNIT
-systemctl daemon-reload
-systemctl start publisher`;
 
 type Node = Awaited<ReturnType<typeof aptNode>>;
 const journal = z.object({
@@ -384,10 +355,10 @@ systemctl kill --kill-whom=all --signal=KILL 'handspike-privileged@*'; fsfreeze 
 }
 
 async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
-  await guest(rig, machine).must(prepare);
+  await guest(rig, machine).must(signingKeys);
   const node = await aptNode(rig, machine, binary);
   const { must, w, apply, plan, bundle, status, ended, note, states } = node;
-  await must(publish);
+  await must(signedArchive);
   const exportKey = async (name: string) =>
     must(`gpg --homedir /srv/keys --armor --export ${name}`);
   const old = await exportKey('old@example.com');

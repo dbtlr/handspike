@@ -46,7 +46,10 @@ export function guest(rig: Rig, machine: Machine) {
   const as = async (account: string, script: string) =>
     sudo(`cd /; exec runuser -u ${account} -- bash -c '${script}'`);
   /** Install the Agent as a service of an account of its own, for recipes that run as `builder`. */
-  const install = async ({ hub, pair }: { hub: string; pair: string }, binary: Uint8Array) => {
+  const install = async (
+    { flags = '--allow-apply', hub, pair }: { flags?: string; hub: string; pair: string },
+    binary: Uint8Array,
+  ) => {
     const { port } = new URL(hub);
     const login = ssh.at(-1)!;
     const forward = ['-N', '-R', `${port}:127.0.0.1:${port}`, '-o', 'ExitOnForwardFailure=yes'];
@@ -63,8 +66,7 @@ export function guest(rig: Rig, machine: Machine) {
       // eslint-disable-next-line no-await-in-loop
       await send(`cat > ${unit}`, readFileSync(join(units, unit)));
     }
-    const serve =
-      '/usr/local/bin/handspike-agent serve --pairing /home/handspike/pair.json --inventory-as builder --inventory-sudo --allow-apply';
+    const serve = `/usr/local/bin/handspike-agent serve --pairing /home/handspike/pair.json --inventory-as builder --inventory-sudo ${flags}`;
     await must(`
 useradd --system --create-home handspike; useradd --create-home builder; useradd --create-home other
 chmod 700 /home/handspike
@@ -79,10 +81,8 @@ systemctl daemon-reload; systemctl enable --now handspike-privileged.socket; sys
   return { as, install, must, send };
 }
 
-/** Build the Agent, start both Linux test machines, and prove something on them side by side. */
-export async function onGuests(
-  prove: (rig: Rig, machine: Machine, binary: Uint8Array) => Promise<void>,
-) {
+/** Build the Agent, start both Linux test machines, and prove something with the two together. */
+export async function withGuests(use: (rig: Rig, binary: Uint8Array) => Promise<void>) {
   const stateDir = makeScratchDirectory('agent-rig');
   const binary = join(makeScratchDirectory('agent-binary'), 'handspike-agent');
   const [rig, built] = await Promise.all([
@@ -91,13 +91,21 @@ export async function onGuests(
   ]);
   try {
     expect(built.code, built.text).toBe(0);
-    const bytes = readFileSync(binary);
-    const proofs = rig.machines.map(async (machine) => prove(rig, machine, bytes));
+    await use(rig, readFileSync(binary));
+  } finally {
+    await down({ stateDir });
+  }
+}
+
+/** Prove something on each of the two machines, side by side. */
+export async function onGuests(
+  prove: (rig: Rig, machine: Machine, binary: Uint8Array) => Promise<void>,
+) {
+  await withGuests(async (rig, binary) => {
+    const proofs = rig.machines.map(async (machine) => prove(rig, machine, binary));
     const ended = await Promise.allSettled(proofs);
     expect(ended.flatMap((r) => (r.status === 'rejected' ? [Bun.inspect(r.reason)] : []))).toEqual(
       [],
     );
-  } finally {
-    await down({ stateDir });
-  }
+  });
 }
