@@ -126,9 +126,34 @@ export function snapshot({ architecture, held, status, version }: Package) {
   return { architecture, held, status, ...(version ? { version } : {}) };
 }
 /** Name a few items. A public reason has a limited length, and the steps show the rest. */
-export function some(items: string[], separator = ', ') {
-  const rest = items.length - 3;
-  return items.slice(0, 3).join(separator) + (rest > 0 ? ` and ${rest} more` : '');
+export function some(items: string[], separator = ', ', shown = 3) {
+  const rest = items.length - shown;
+  return items.slice(0, shown).join(separator) + (rest > 0 ? ` and ${rest} more` : '');
+}
+/** Name as many items in a public reason as it has room for, or else only say what they are. */
+export function naming(
+  items: string[],
+  otherwise: string,
+  reason: (named: string) => string,
+  separator?: string,
+) {
+  const texts = [3, 2, 1].map((shown) => reason(some(items, separator, shown)));
+  return texts.find((text) => text.length <= 512) ?? reason(otherwise).slice(0, 512);
+}
+/** The groups that select each `name:architecture`. A bare name means the native architecture. */
+export function selectedBy(groups: Record<string, { packages: string[] }>, native: string) {
+  const wanted = new Map<string, string[]>();
+  for (const [group, { packages }] of Object.entries(groups)) {
+    for (const name of packages) {
+      const key = name.includes(':') ? name : `${name}:${native}`;
+      const sources = wanted.get(key) ?? [];
+      if (!sources.includes(group)) {
+        sources.push(group);
+      }
+      wanted.set(key, sources);
+    }
+  }
+  return wanted;
 }
 export const indexes = z.strictObject({
   checkedAt: z.iso.datetime(),
@@ -224,7 +249,10 @@ export async function readIndexes(reader: Reader) {
   return indexEvidence(reader);
 }
 
-/** Only after apt authenticated one source. Inventory can skip unsupported targets, a refresh cannot. */
+/**
+ * Whether the lists of one source are all present and trusted, or undefined when apt cannot say.
+ * Inventory can skip unsupported targets, a refresh cannot.
+ */
 export async function refreshedIndexes(
   reader: Reader,
   { components, architectures }: Pick<z.infer<typeof repository>, 'components' | 'architectures'>,
@@ -234,7 +262,8 @@ export async function refreshedIndexes(
       architectures.map((arch) => `${component}/binary-${arch}/Packages`),
     ),
   );
-  return (await indexEvidence(reader, requested)).status === 'present';
+  const { status } = await indexEvidence(reader, requested);
+  return status === 'unknown' ? undefined : status === 'present';
 }
 
 async function indexEvidence(
@@ -412,6 +441,83 @@ function candidates(text: string, native: string) {
     offers.set(key, { indexed, phased, version });
   }
   return offers;
+}
+
+/** What apt would take of one package from a set of sources. */
+export type Policy = {
+  /** With the package as it is installed now. Apt can have none. */
+  candidate?: string;
+  /** What the package lists of the set offer, by version. */
+  offers: Map<string, { origins: string[]; priority: number }>;
+};
+
+/**
+ * Every version in each table of `apt-cache policy`, or undefined when a line is unknown. The
+ * priority of a version is the one on its own line: a pin for a package does not show on the lines
+ * of the package lists below it. Apt repeats a version that two lists describe differently.
+ */
+function policies(text: string, native: string) {
+  const found = new Map<string, Policy>();
+  for (const block of text ? text.split(/\n(?=\S)/u) : []) {
+    const [head, table, ...rest] = block.split(/\n {2}Version table:(?:\n|$)/u);
+    const [, name, architecture = native] =
+      /^([a-z0-9][a-z0-9+.-]+)(?::([a-z0-9-]+))?:\n/u.exec(head!) ?? [];
+    const candidate = /^ {2}Candidate: (\(none\)|[0-9][a-zA-Z0-9.+:~-]*)$/mu.exec(head!)?.[1];
+    if (!name || !candidate || table === undefined || rest.length) {
+      return undefined;
+    }
+    const offers: Policy['offers'] = new Map();
+    let offer: { origins: string[]; priority: number } | undefined;
+    for (const line of table.split('\n').filter(Boolean)) {
+      const [, version, priority] =
+        /^(?: \*\*\*| {4}) ([0-9]\S*) (-?\d+)(?: \(phased \d+%\))?$/u.exec(line) ?? [];
+      const origin = /^ {6,}-?\d+ (\S.*)$/u.exec(line)?.[1];
+      if (version) {
+        const known = offers.get(version);
+        offer = {
+          origins: known?.origins ?? [],
+          priority: Math.max(Number(priority), known?.priority ?? -Infinity),
+        };
+        offers.set(version, offer);
+      } else if (origin && offer) {
+        if (origin.endsWith(' Packages')) {
+          // Apt leaves out the user and password of a source. They must not get out even if it does not.
+          offer.origins.push(origin.replace(/:\/\/[^/\s]*@/u, '://'));
+        }
+      } else {
+        return undefined;
+      }
+    }
+    found.set(`${name}:${architecture}`, {
+      offers,
+      ...(candidate === '(none)' ? {} : { candidate }),
+    });
+  }
+  return found;
+}
+
+/**
+ * What apt would take of each package, from its report with the real status of dpkg and one with an
+ * empty status. Only the second shows the priorities that the package lists give, because dpkg's own
+ * record of an installed version has the priority 100. A package without a report has no policy.
+ */
+export function readPolicies(
+  installed: string,
+  listed: string,
+  native: string,
+): Map<string, Policy> | undefined {
+  const now = policies(installed, native);
+  const lists = policies(listed, native);
+  if (!now || !lists) {
+    return undefined;
+  }
+  return new Map(
+    [...now.keys(), ...lists.keys()].map((key) => {
+      const candidate = now.get(key)?.candidate;
+      const offers: Policy['offers'] = lists.get(key)?.offers ?? new Map();
+      return [key, { offers, ...(candidate ? { candidate } : {}) }];
+    }),
+  );
 }
 
 /** How a version compares with another in Debian order, or undefined when dpkg cannot say. */
