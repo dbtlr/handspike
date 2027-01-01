@@ -2,7 +2,7 @@ import type { z } from 'zod';
 
 import { compare, isAbsent, memoryOnly, readIndexes, readSources, some } from './apt-native.js';
 import type { Package, Reader } from './apt-native.js';
-import { keepConfiguration, keepLists } from './apt-transaction.js';
+import { keepConfiguration, keepLists, plainOutput } from './apt-transaction.js';
 import type { target } from './apt-transaction.js';
 
 // What apt would do, read without a lock and without a change. A plan and a task both start here.
@@ -26,21 +26,25 @@ export async function obstacle(reader: Reader, packages: Package[]) {
 }
 
 /**
- * Settings of the Node that make a simulation say less, or say it in other words. Apt leaves out
- * its warning about protected packages when it only downloads or is very quiet, and with an assumed
- * yes it ends before it simulates their removal. The real run keeps these settings of the Node.
+ * Settings of the Node that make a simulation say less. Apt leaves out its warning about protected
+ * packages when it only downloads or is very quiet, and with an assumed yes it ends before it
+ * simulates their removal. The real run keeps these settings of the Node.
  */
 const sayEverything = [
   'APT::Get::Download-Only=false',
   'APT::Get::Assume-Yes=false',
   // What apt uses by itself when its output is not a terminal.
   'quiet=1',
-  // From 30 on, apt words its report and the totals in another way.
-  'APT::Output-Version=0',
 ].flatMap((setting) => ['-o', setting]);
 
 function simulate(reader: Reader, ...args: string[]) {
-  const options = [...memoryOnly, ...keepConfiguration, ...keepLists, ...sayEverything];
+  const options = [
+    ...memoryOnly,
+    ...keepConfiguration,
+    ...keepLists,
+    ...plainOutput,
+    ...sayEverything,
+  ];
   return reader.read(['apt-get', ...options, '--simulate', ...args]);
 }
 

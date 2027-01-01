@@ -15,6 +15,8 @@ export const keepConfiguration = ['-o', 'APT::Get::Purge=false'];
  * which fails for the recipe account and changes the lists as root.
  */
 export const keepLists = ['-o', 'APT::Update=false'];
+/** From 30 on, apt words its reports, its totals and its errors in another way. */
+export const plainOutput = ['-o', 'APT::Output-Version=0'];
 
 export type AptRun = {
   /** Apt asked for the check, so it had its lock and knew what to do. */
