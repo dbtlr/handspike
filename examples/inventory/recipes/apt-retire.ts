@@ -142,8 +142,13 @@ async function gather(
       // eslint-disable-next-line no-await-in-loop
       const lists = await host.lists(file, before.active);
       const readable = untrusted.includes(file) ? [] : keys;
-      // eslint-disable-next-line no-await-in-loop
-      const view = await host.view([file], readable, native);
+      // Apt refuses to work with a default release that no source in view has, and then the setting
+      // changes no priority. Where the source has it, clearing it could hide what the source supplies.
+      const view =
+        // eslint-disable-next-line no-await-in-loop
+        (await host.view([file], readable, native)) ??
+        // eslint-disable-next-line no-await-in-loop
+        (await host.view([file], readable, native, ['-o', 'APT::Default-Release=']));
       if (!lists || !view) {
         return { blocked: `Cannot read the package lists of the source ${name}.` };
       }

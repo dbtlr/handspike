@@ -165,13 +165,13 @@ async function untrusted() {
   return [...new Set([...found].map((entry) => entry.replace(/:\d+$/u, '')))];
 }
 
-async function view(files: string[], keys: string[], native: string) {
+async function view(files: string[], keys: string[], native: string, options: string[] = []) {
   const parts = files.filter((file) => file !== repositories.main);
   const main = parts.length < files.length ? [] : ['-o', 'Dir::Etc::sourcelist=/dev/null'];
   const found = new Map<string, Policy>();
   try {
     return await linked(parts, async (folder) => {
-      const scope = [...memoryOnly, '-o', `Dir::Etc::sourceparts=${folder}`, ...main];
+      const scope = [...memoryOnly, '-o', `Dir::Etc::sourceparts=${folder}`, ...main, ...options];
       // Bound argv and the size of each report, and keep only one apt process resident.
       for (let offset = 0; offset < keys.length; offset += 256) {
         const ask = ['policy', ...keys.slice(offset, offset + 256)];

@@ -86,6 +86,9 @@ ${signed ? 'gpg --homedir /srv/keys --batch --yes --local-user new@example.com -
       `printf 'Package: ${name}\nPin: ${pinned}\nPin-Priority: ${priority}\n' > /etc/apt/preferences.d/lab`,
     );
   const unpin = async () => must('rm /etc/apt/preferences.d/lab');
+  const prefer = async (release: string) =>
+    must(`echo 'APT::Default-Release "${release}";' > /etc/apt/apt.conf.d/99release`);
+  const preferNone = async () => must('rm /etc/apt/apt.conf.d/99release');
   /** A line with the hash of each apt source, keyring, setting, package list and source record. */
   const trust = async () =>
     (
@@ -143,6 +146,17 @@ ${signed ? 'gpg --homedir /srv/keys --batch --yes --local-user new@example.com -
   expect(refused).toMatchObject({ outcome: 'refused', reason });
   note(`a retained package blocks the withdrawal: ${reason}`);
 
+  // Apt reads no source alone that lacks the default release of the Node.
+  await prefer('lab');
+  expect(
+    await must(
+      `! apt-cache -o Dir::Etc::sourcelist=${file} -o Dir::Etc::sourceparts=- policy signed-tool 2>&1`,
+    ),
+  ).toContain("'lab' is invalid for APT::Default-Release");
+  expect(await stays('signed-tool:arm64')).toBe(reason);
+  await preferNone();
+  note('a default release that the source lacks does not hide that the package needs it');
+
   // The source alone would give apt an older version, and still supplies the installed one.
   await must(
     'deb signed-tool 0.9 arm64; mv /srv/repo/pool/signed-tool_0.9_arm64.deb /srv/signed/pool/; bash /srv/index; bash /srv/sign new',
@@ -161,6 +175,11 @@ echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable m
   await archive('rare', { field: String.raw`NotAutomatic: yes\n` });
   await refresh();
   await stays('signed-tool:arm64');
+  await prefer('stable');
+  await leaves(supplied('rare'));
+  await preferNone();
+  await stays('signed-tool:arm64');
+  note('a default release makes the NotAutomatic archive that has it supply the package');
   await pin('signed-tool', 'release o=rare', 500);
   await leaves(supplied('rare'));
   await unpin();
@@ -204,6 +223,7 @@ echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable m
   await forget();
   await leaves({ lists: 'incomplete', packages: {} });
   await refresh();
+  await prefer('lab');
   const unapproved = await leaves(supplied('spare'));
   expect(unapproved).toMatchObject({
     planId: null,
@@ -230,7 +250,10 @@ echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable m
   expect(policy).toContain(origin('spare'));
   expect(policy).not.toContain('any-version');
   expect(await plan()).toMatchObject({ planId: null, steps: [{ action: null }] });
-  note('the approved retirement deleted the source and its record, and nothing else');
+  await preferNone();
+  note(
+    'the approved retirement deleted the source and its record, and nothing else, under a default release that the source lacks',
+  );
 
   // The name is free for another archive, which offers a package for every architecture in an
   // index for a foreign one.

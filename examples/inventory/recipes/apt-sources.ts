@@ -39,11 +39,15 @@ export type SourceHost = {
   lists: (path: string, source: Scope) => Promise<'complete' | 'incomplete' | undefined>;
   /** The source files with a package list that apt does not trust. */
   untrusted: () => Promise<string[] | undefined>;
-  /** What apt would take of these packages if the Node had only these source files. */
+  /**
+   * What apt would take of these packages if the Node had only these source files. `options` are for
+   * apt, beside its configuration on the Node.
+   */
   view: (
     files: string[],
     keys: string[],
     native: string,
+    options?: string[],
   ) => Promise<Map<string, Policy> | undefined>;
 };
 type Scope = Pick<Source, 'architectures' | 'components'>;

@@ -1423,6 +1423,36 @@ test('a set of sources is read through a private folder of links that is removed
   expect(readdirSync(temporary)).toEqual([]);
 });
 
+test.each([
+  ['only the other sources have', ['sources.list'], 'planned', [alone]],
+  ['every source has', ['sources.list', alone], 'planned', []],
+  ['only the dropped source has', [alone], 'blocked', []],
+])(
+  'a default release that %s is cleared at most to read a dropped source alone',
+  async (_case, matching, kind, expected) => {
+    const { drop, host, verify } = fixture();
+    const managed = await verify(tools);
+    const cleared: string[] = [];
+    // Apt refuses a default release that none of the sources in view has.
+    programs((args) => {
+      const folder = args.find((arg) => arg.startsWith('Dir::Etc::sourceparts='))!.split('=')[1]!;
+      const set = readdirSync(folder).join(' ') || 'sources.list';
+      if (args.includes('APT::Default-Release=')) {
+        cleared.push(set);
+      } else if (!matching.includes(set)) {
+        return undefined;
+      }
+      return offer('1.0', set === alone ? signed : archive).listed;
+    });
+    host.view = repositories.view;
+    expect(await drop(['tool'], managed)).toMatchObject({
+      kind,
+      ...(kind === 'planned' ? { steps: [{ action: 'retire', key: 'source/tools' }] } : {}),
+    });
+    expect([...new Set(cleared)]).toEqual(expected);
+  },
+);
+
 test('apt names the source files with a list that it does not trust', async () => {
   let warnings = '';
   let report: string | undefined = [
