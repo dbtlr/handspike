@@ -328,6 +328,44 @@ systemd-run -q --collect --unit=maintenance unattended-upgrade`);
   });
   note('an automatic upgrade of the system goes on, and is shown as a local change');
 
+  // Settings of the Node that refresh the lists before an upgrade, or change what apt reports. Only
+  // Ubuntu's apt acts on the last one. Each time the repository has news that no list shows yet.
+  const site = '/etc/apt/apt.conf.d/97site';
+  const lists = async () =>
+    must(
+      String.raw`find /var/lib/apt/lists ! -type d ! -name lock -printf '%p %s %T@\n' | sort | sha256sum`,
+    );
+  const withSetting = async (setting: string, version: string) => {
+    await must(`for p in a b; do deb share-$p ${version} arm64; done; index
+deb unseen ${version} arm64; sed '/^apt-get update/d' /usr/local/sbin/index | bash; echo '${setting}' > ${site}`);
+    const before = await lists();
+    const phased = { action: null, held: true, reason: expect.stringContaining(held.phase) };
+    const shown = await update({ packages: ['phase', 'share-a'] }, true);
+    expect(stepOf(shown, 'share-a'), setting).toMatchObject({ action: 'upgrade' });
+    expect(stepOf(shown, 'phase'), setting).toMatchObject(phased);
+    const ran = await update({ packages: ['phase', 'share-a'] });
+    expect(outcomes(ran), setting).toEqual({ phase: 'held', 'share-a': 'verified' });
+    expect(
+      (await plan()).steps.find((s) => s.key === 'phase:arm64'),
+      setting,
+    ).toMatchObject({
+      action: null,
+      reason: expect.stringContaining('phased and not offered'),
+    });
+    expect(await apply(), setting).toMatchObject({
+      outcome: 'verified',
+      steps: [{ action: 'upgrade', after: { version }, key: 'share-b:arm64' }],
+    });
+    expect((await native()).log, setting).toHaveLength(2);
+    expect(await lists(), setting).toBe(before);
+    await must(`rm ${site}; apt-get update -q`);
+    expect(await lists(), 'the news would have shown a refresh').not.toBe(before);
+  };
+  await withSetting('APT::Update "true";', '3.0');
+  await withSetting('APT::Output-Version "30";', '4.0');
+  await withSetting('APT::Version "3.0";', '5.0');
+  note('settings of the Node neither stop a plan or an upgrade nor make them refresh the lists');
+
   // Without the task in its approval the same code upgrades nothing again.
   await must('deb ord 9.0 arm64; index');
   await approve();

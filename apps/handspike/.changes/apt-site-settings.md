@@ -1,0 +1,1 @@
+- Fix the apt example on a Node whose apt configuration sets `APT::Update "true"` or `APT::Output-Version "30"`, or `APT::Version "3.0"` on Ubuntu 26.04. Every plan and every upgrade stopped there with a reason that named another cause. The recipe now overrides these settings for its own commands, so a package plan, its apply and the task `update` never refresh the package lists.

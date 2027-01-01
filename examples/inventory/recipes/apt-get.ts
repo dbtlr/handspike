@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { keepConfiguration } from './apt-transaction.js';
+import { keepConfiguration, keepLists } from './apt-transaction.js';
 import type { RunApt } from './apt-transaction.js';
 
 const env = {
@@ -109,6 +109,7 @@ DPkg::Tools::Options::${file('check')}::Version "3";
         '-q',
         ...options,
         ...keepConfiguration,
+        ...keepLists,
         // Only an uninstall has no version.
         ...(operands.every((operand) => operand.includes('=')) ? [] : keepProtected),
         '-c',

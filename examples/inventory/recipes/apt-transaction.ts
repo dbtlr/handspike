@@ -10,6 +10,11 @@ export const target = z.strictObject({ architecture: z.string(), version: z.stri
  * to the check does not tell a purge from a removal, so nothing later could notice.
  */
 export const keepConfiguration = ['-o', 'APT::Get::Purge=false'];
+/**
+ * A Node can make apt refresh the package lists before it installs. A simulation then does so too,
+ * which fails for the recipe account and changes the lists as root.
+ */
+export const keepLists = ['-o', 'APT::Update=false'];
 
 export type AptRun = {
   /** Apt asked for the check, so it had its lock and knew what to do. */
