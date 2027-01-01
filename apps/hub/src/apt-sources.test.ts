@@ -708,6 +708,26 @@ test('incomplete lists of a verified source stop the plan only while a package h
   });
 });
 
+test.each([
+  ['an unselected package on hold', held, [], 'complete', true],
+  ['a selected package on hold', held, ['tool'], 'complete', false],
+  ['an unselected package on hold, without the lists', held, [], 'incomplete', false],
+  ['a selected package on hold, without the lists', held, ['tool'], 'incomplete', false],
+] as const)(
+  'a stop for %s offers to release the hold only when that lets the plan go on',
+  async (_case, status, selected, lists, offers) => {
+    const { drop, host, reports, verify } = fixture({
+      packages: [['tool', 'arm64', status, '1.0']],
+    });
+    const managed = { ...(await verify(tools)), 'tool:arm64': record };
+    host.lists = async () => lists;
+    reports[alone] = offer('1.0', signed);
+    const reply = await drop([...selected], managed);
+    expect(reply).toMatchObject({ kind: 'blocked', steps: [{ key: 'tool:arm64' }] });
+    expect('reason' in reply && reply.reason!.includes('apt-mark unhold')).toBe(offers);
+  },
+);
+
 test('incomplete lists of a source that never verified do not stop its retirement', async () => {
   const { change, drop, host, preview } = fixture();
   host.refresh = async () => false;

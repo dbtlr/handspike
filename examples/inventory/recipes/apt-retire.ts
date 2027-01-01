@@ -187,7 +187,8 @@ function stopped(stops: Stop[], wanted: Map<string, string[]>): Blocked {
     ...([...rows.keys()].some((key) => wanted.has(key))
       ? ['drop the packages from every group']
       : []),
-    ...([...rows.values()].some(({ held }) => held)
+    // Without a hold, missing lists or a selection would still stop the plan.
+    ...(stops.some((stop) => !stop.lacking && stop.row.held && !wanted.has(stop.row.key))
       ? ['release a hold with "apt-mark unhold"']
       : []),
     'hand managed packages back',
