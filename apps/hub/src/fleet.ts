@@ -33,6 +33,8 @@ const schedule = z
       .regex(/^\d{1,2}[hm]$/u)
       .refine(divides)
       .optional(),
+    /** Only names. A tag must not be able to bring a Node under a schedule. */
+    on: z.strictObject({ nodes: z.array(nodeName).min(1) }).optional(),
     run: z.union([taskCall.transform((call) => [call]), z.array(taskCall).min(1)]),
   })
   .refine((s) => (s.daily === undefined) !== (s.every === undefined));
@@ -66,7 +68,8 @@ const workspace = z
 export type Workspace = { fleet: string; host: Pick<Host, 'program' | 'spawn'> };
 
 function namesMissingNode(selected: z.infer<typeof recipe>, nodes: object) {
-  return [selected, ...Object.values(selected.groups)].some((rule) =>
+  const { groups, schedules } = selected;
+  return [selected, ...Object.values(groups), ...Object.values(schedules)].some((rule) =>
     rule.on?.nodes?.some((id) => !Object.hasOwn(nodes, id)),
   );
 }
@@ -115,13 +118,15 @@ export function select(raw: unknown, name: string, previous: ReadonlySet<string>
  * Every configured schedule, without building a recipe. A recipe in `invalid` has a selector that
  * names a missing Node, so its entry says nothing about its schedules until it is repaired.
  */
-export async function readSchedules({ fleet }: Workspace) {
+export async function readSchedules({ fleet }: Pick<Workspace, 'fleet'>) {
   const raw = await readFile(join(fleet, 'fleet.json'), 'utf8');
   const { nodes, recipes, timeZone } = workspace.parse(JSON.parse(raw));
   const schedules = Object.entries(recipes).flatMap(([name, entry]) =>
-    Object.entries(entry.schedules).map(([key, { daily, every, run }]) => ({
+    Object.entries(entry.schedules).map(([key, { daily, every, on, run }]) => ({
       calls: run,
       name: key,
+      /** The only Nodes that it may cover. Without a list it covers every target of the recipe. */
+      nodes: on?.nodes,
       recipe: name,
       timing: { daily, every, timeZone: timeZone! },
     })),
@@ -131,14 +136,23 @@ export async function readSchedules({ fleet }: Workspace) {
 }
 export type Schedules = Awaited<ReturnType<typeof readSchedules>>;
 export type ConfiguredSchedule = Schedules['schedules'][number];
-/** What gives a schedule its authority. Any change to it starts the schedule afresh. */
+/** What a schedule does and when. Any change to it starts the schedule afresh. Its Nodes do not. */
 export const definitionOf = ({ calls, timing }: ConfiguredSchedule) =>
   JSON.stringify([timing, calls]);
 
-/** The Nodes a recipe targets now, without building it. */
-export async function listTargets({ fleet }: Workspace, name: string) {
-  const raw = await readFile(join(fleet, 'fleet.json'), 'utf8');
-  return select(JSON.parse(raw), name);
+/** Whether the schedule may run on this Node, if its recipe targets it. */
+export const allowsNode = ({ nodes }: Pick<ConfiguredSchedule, 'nodes'>, node: string) =>
+  !nodes || nodes.includes(node);
+
+/** The Nodes that a recipe targets now, or that one of its schedules covers, without building it. */
+export async function listTargets({ fleet }: Workspace, name: string, scheduleName?: string) {
+  const raw: unknown = JSON.parse(await readFile(join(fleet, 'fleet.json'), 'utf8'));
+  const targets = select(raw, name);
+  if (scheduleName === undefined) {
+    return targets;
+  }
+  const nodes = workspace.parse(raw).recipes[name]?.schedules[scheduleName]?.on?.nodes;
+  return targets.filter(({ node }) => allowsNode({ nodes }, node));
 }
 
 // The compiler sees source, never operator credentials or the Hub's environment.

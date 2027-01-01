@@ -50,11 +50,14 @@ const brief = (reason: string, note = '') => `${reason.slice(0, 512 - note.lengt
 /** Read the Node and what this run covers, or say why no package of it may change. */
 async function readNode(
   reader: Reader,
-  { groups, managed: all, otherGroups, schedule }: Context,
+  { groups, managed: all, otherGroups, schedule, scheduleNamesNode }: Context,
   { groups: named, packages: listed }: Selection,
 ): Promise<Facts | Blocked> {
-  if (schedule) {
-    return { blocked: 'A schedule cannot upgrade packages with apt. Request the task.' };
+  // An older SDK does not tell whether the schedule names this Node. That refuses too.
+  if (schedule && !scheduleNamesNode) {
+    return {
+      blocked: `The schedule ${schedule} does not name this Node. Name it in "on" to upgrade packages with apt.`,
+    };
   }
   const unknown = named?.filter((n) => !Object.hasOwn(groups, n) && !otherGroups.includes(n));
   if (unknown?.length) {
@@ -393,7 +396,7 @@ async function upgrade(
   };
 }
 
-/** Upgrade managed packages on request, each in a transaction of its own. */
+/** Upgrade managed packages on request or for a schedule, each in a transaction of its own. */
 export function aptTasks(
   reader: Reader,
   runApt: RunApt,

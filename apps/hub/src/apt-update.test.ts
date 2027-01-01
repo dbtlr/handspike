@@ -84,7 +84,28 @@ test('each managed package gets an item of its own, which lists what else apt wo
   }
 });
 
-test('packages and groups narrow the run, and an unknown group or a schedule stops it', async () => {
+test('a schedule plans and upgrades like a request, but only where it names the Node', async () => {
+  const w = world();
+  // An older SDK or Hub says nothing about names, which must not count as one.
+  expect(await w.update({ ...base, schedule: 'nightly' })).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('does not name this Node'),
+  });
+  expect(w.calls).toEqual([]);
+  const named = { schedule: 'nightly', scheduleNamesNode: true } as const;
+  expect(await w.update({ ...base, ...named })).toStrictEqual(await w.update(base));
+  w.apt.run = async (_operands, { check }) => {
+    expect(await check(listed(...both('tool', '1.0', '2.0')))).toBe(true);
+    w.dpkg('tool', ok, '2.0');
+    return ran();
+  };
+  expect(await act(w, 'tool:arm64', (item) => item, named)).toMatchObject({
+    after: { upgradeCommandRan: true, version: '2.0' },
+    outcome: 'verified',
+  });
+});
+
+test('packages and groups narrow the run, and an unknown group stops it', async () => {
   const w = world();
   const groups = { base: ['app'], more: ['tool'] };
   const keys = async (input: { groups?: string[]; packages?: string[] }) =>
@@ -99,10 +120,6 @@ test('packages and groups narrow the run, and an unknown group or a schedule sto
   expect(await w.update({ ...base, input: { groups: ['bsae'] } })).toMatchObject({
     kind: 'blocked',
     reason: 'Unknown group: bsae.',
-  });
-  expect(await w.update({ ...base, schedule: 'nightly' })).toMatchObject({
-    kind: 'blocked',
-    reason: expect.stringContaining('schedule'),
   });
   for (const input of [
     { groups: ['base'], packages: ['app'] },
@@ -338,7 +355,12 @@ test('the record of another managed package follows, and a broken one is named',
 const proposalOf = ({ proposed }: Item) => z.record(z.string(), z.json()).parse(proposed);
 test.each<[string, (item: Item) => Item, Partial<Asked>, string]>([
   ['another action', (item) => ({ ...item, action: 'uninstall' }), {}, 'can only upgrade'],
-  ['a scheduled run', (item) => item, { schedule: 'nightly' }, 'schedule'],
+  [
+    'a schedule that does not name the Node',
+    (item) => item,
+    { schedule: 'nightly' },
+    'does not name this Node',
+  ],
   [
     'a package outside the run',
     (item) => item,
