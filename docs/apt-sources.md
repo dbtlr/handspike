@@ -36,26 +36,26 @@ To stop using a source, drop its declaration from every group. The recipe then r
 
 The check covers every package that this recipe manages or that a group selects, and that dpkg lists in any state other than removed. A package with unfinished work counts. A selected package that is not installed does not count and does not keep a source.
 
-For a set of sources, the recipe asks apt which version it would install for the exact package and architecture. It reads apt's candidate with an empty package status, so that dpkg's record of the installed package cannot stand in for a package list. Apt applies the pins of the Node. The set **supplies** the package when both of these hold:
+For a set of sources, the recipe reads two things from apt for the exact package and architecture. Apt applies the pins of the Node to both.
 
-- The candidate is the installed version or a newer one.
-- The candidate has a priority of 100 or more. Below that, apt installs the version only on request and never upgrades an installed package to it. A source that is pinned down or whose Release says `NotAutomatic` alone is such a case.
+- **The candidate** is the version that apt would keep the package on or move it to, as the package is installed now. Apt moves to an older version only when a pin of 1000 or more forces it.
+- **The list priority** of a version is the priority that apt gives it from the package lists of the set alone. The recipe reads it with an empty package status. Otherwise dpkg's record of the installed package, which has the priority 100 by itself, could stand in for a package list.
 
-A version that is released in phases counts, because apt installs it on request and the phase ends.
+A version is **usable** when its list priority is 100 or more. Below that, apt installs a version only on request and never upgrades an installed package to it. A source that is pinned down, or whose Release says `NotAutomatic` alone, is such a case. A version that is released in phases is usable, because apt installs it on request and the phase ends.
 
 The recipe reads two kinds of set:
 
-- **The remaining sources.** These are all sources of the Node except every dropped source, every source of this recipe whose refresh is unfinished, and every source file with a package list that apt does not trust. A trusted entry in such a file is left out with it. The remaining sources include those that this recipe does not manage, such as the distribution's own archive.
-- **Each dropped source alone.**
+- **The remaining sources.** These are all sources of the Node except every dropped source, every source of this recipe whose refresh is unfinished, and every source file with a package list that apt does not trust. A trusted entry in such a file is left out with it. A source that the Node forces to trusted with `trusted=yes` counts as trusted, because apt treats it so. The remaining sources include those that this recipe does not manage, such as the distribution's own archive. They supply a package when the candidate is the installed version or a newer one, and that version is usable.
+- **Each dropped source alone.** It supplies a package when its lists offer the installed version or a newer one as a usable version. The candidate does not decide here, so a pin that prefers an older version cannot hide what the source offers.
 
-A package needs a dropped source when the remaining sources do not supply it and the dropped source alone does. Because each dropped source is read alone, an unusual pin can make a package need a source that apt would not use beside the others. That keeps the source.
+A package needs a dropped source when the remaining sources do not supply it and the dropped source alone does. Because each dropped source is read alone, a package can need a source that apt would not use beside the others. That keeps the source.
 
-The check needs this evidence, and stops the plan without it:
+The check needs this evidence:
 
-- The reports of apt and dpkg. If one cannot be read, or dpkg cannot compare two versions, the reason says what could not be read. It says nothing about any package.
-- The package lists of a dropped source that verified before, when a covered package has no supply from the remaining sources. Every list of the reviewed declaration must be present and trusted, as for a [verified refresh](#read-the-plan-and-apply-it). Otherwise nothing shows what the source supplies, and the reason names the source and its missing lists. Run `apt-get update` on the Node, or restore the declaration.
+- **The reports of apt and dpkg.** If one cannot be read, or dpkg cannot compare two versions, the plan stops. The reason says what could not be read, and says nothing about any package.
+- **The package lists of a dropped source** whose file is on the Node and that verified before. Every list of the reviewed declaration must be present and trusted, as for a [verified refresh](#read-the-plan-and-apply-it). Otherwise nothing shows what the source supplies. The plan then stops if a covered package has no supply from the remaining sources, and names the source and those packages. Run `apt-get update` on the Node or restore the declaration. If the repository is gone for good, [hand the packages back](changes.md#release-without-an-uninstall). If the remaining sources supply every covered package, the missing lists cannot change the answer, and the plan goes on.
 
-A dropped source that never verified is read with the lists that apt trusts from it, which can be none. Once the file of a dropped source is gone, no package needs that source.
+A dropped source that never verified is read with the lists that apt trusts from it, which can be none. A dropped source without a file on the Node needs no evidence, and no package needs it.
 
 The check reads the package lists that are on the Node and refreshes none. The lists of the other sources are as old as the last `apt-get update` of the Node. For each set, the recipe makes a private folder of links to the source files in the temporary folder of its account, and removes it afterwards. It changes nothing else on the Node.
 
@@ -65,14 +65,14 @@ A declared source that needs a review or a refresh comes first, as before. Then 
 
 | Situation | Plan |
 | --- | --- |
-| Evidence is missing. Or a package that needs a dropped source is selected by a group or is on hold in dpkg. | Stopped. |
+| Evidence is missing, as above. Or a package that needs a dropped source is selected by a group or is on hold in dpkg. | Stopped. |
 | The Hub has a record of a dropped source that has neither file nor record on the Node. | The step `release` for `source/<name>`, alone. |
 | No package needs a dropped source. | The privileged step `retire` for `source/<name>`, alone. |
 | Each dropped source that is left is needed only by managed packages that no group selects. | A package plan that only uninstalls. Those sources stay. |
 
-When several dropped sources fit the second or the third row, each plan takes one, in the order of their names.
+When several dropped sources fit the second or the third row, each plan takes one: first the sources that the Hub has no record of, then in the order of their names. When only dropped sources without a file on the Node are left, the plan reads no report of apt or dpkg.
 
-A stopped plan changes nothing. The source, its keys and its record stay as they are. The plan has one step without an action for each package that needs a dropped source, and the reason of that step names the source and a hold. The reason of the plan names the sources, the first packages with the number of the others, and the ways out:
+A stopped plan changes nothing. The source, its keys and its record stay as they are. When packages stop the plan, it has one step without an action for each of them and for no other package. The reason of that step names the source and says why the package stops the plan: a group selects it, it is on hold, or the lists of the source are missing. The reason of the plan names the first source and the first packages with the number of the others, and gives the ways out in short:
 
 - Restore the declaration of the source.
 - [Declare a replacement](#replace-a-source) that supplies the packages.
@@ -80,21 +80,21 @@ A stopped plan changes nothing. The source, its keys and its record stay as they
 - Release the hold of a managed package that no group selects, with `apt-mark unhold`, or hand the package back.
 - Drop a selected package that is not managed yet. It stays installed, and it no longer keeps the source. No later step lists it.
 
-While a dropped source has a file on the Node or a record on the Hub, the Node also refuses the task [`update`](tasks.md#apt-policy-in-the-example), with the reason that a plan gives.
+While a dropped source has a file or a record on the Node, or a record on the Hub, the Node also refuses the task [`update`](tasks.md#apt-policy-in-the-example). The reason is the one of a stopped plan. For any other plan, the reason names the first dropped source and says to preview and apply the plan first.
 
-The package plan of the last row requests the `uninstall` of each managed package that no group selects, and no install or upgrade. A selected package with a newer version has no action, and its reason says that the upgrade waits for the retirement of the source. Apt can still add or change other packages for the uninstall, under the [usual rules](changes.md#why-a-plan-is-stopped). An unfinished refresh of a dropped source does not hold this plan back.
+The package plan of the last row requests the `uninstall` of each managed package that no group selects, and nothing else. A selected package that is not installed, or that has a newer version, has no action, and its reason says that it waits for the retirement of the source. The steps `adopt` and `release` stay, because they change nothing on the Node. If apt would install or upgrade any package for the uninstall, the plan stops, because that package could come from a dropped source. Then hand the package back. Or restore the source, apply the uninstall as an ordinary plan and drop the source afterwards. This plan needs no package list, so a missing list does not stop it, and neither does an unfinished refresh of a dropped source. Every other [check of a package plan](changes.md#why-a-plan-is-stopped) applies.
 
-In a `retire` step, `before` holds the state of the source as in a `source` step. Under `packages` it also lists each covered package that the dropped source alone supplies, by key, with the installed version and the `origins` that apt names for its candidate from the remaining sources. An origin carries no user name or password. From the retirement on, that package gets its versions from those origins, and each listed package has at least one. The list leaves out a package that is neither managed nor selected, and a selected package that is not installed. If only the retired source offers such a selected package, the plan after the retirement stops because apt has no candidate for it. `proposed` is null.
+In a `retire` step, `before` holds the state of the source as in a `source` step. Under `packages` it also lists each covered package that the dropped source alone supplies, by key, with the installed version and its `origins`: the package lists of the remaining sources that offer apt's candidate. Apt names an origin without user name or password. Once every dropped source is retired, apt takes the package from among those origins, and each listed package has at least one. When the lists of the source are missing, `lists` is `missing` and `packages` is empty, because nothing shows what the source supplied. The list leaves out a package that is neither managed nor selected, and a selected package that is not installed. If only the retired source offers such a selected package, the plan after the retirement stops because apt has no candidate for it. `proposed` is null.
 
 ### Retire a source with its packages
 
 This takes two reviews, the reverse of adding a source.
 
 1. Drop the source and its packages from every group.
-2. Preview and apply. The plan uninstalls the packages and changes no other package.
+2. Preview and apply. The plan uninstalls the packages. It installs and upgrades nothing.
 3. Preview again. When the packages are gone, the plan is the `retire` step. Review and apply it.
 
-A package that is still on the Node after a failed or uncertain uninstall keeps its record and still needs the source. The plan in step 3 then proposes the uninstall again and no retirement.
+A package that is still on the Node after a failed or uncertain uninstall keeps its record and still needs the source, so no plan proposes the retirement. The next plan proposes the uninstall again. If the uninstall left the package unfinished, that plan stops until dpkg is repaired.
 
 ### Replace a source
 
@@ -120,7 +120,7 @@ Retiring a source affects every user of apt on the Node: its packages are no lon
 
 The retirement takes no package lock. Do not apply it while another package tool works on the Node. A tool that is installing from the source at that moment can still finish, and the check does not see its package.
 
-A source that never verified has no record on the Hub. If its Node has no other managed item and no group selects that Node any more, no plan reaches the Node, and the source file stays there. Retire such a source before you withdraw the Node.
+A source that never verified has no record on the Hub. If its Node has no other managed item and the recipe no longer targets that Node, no plan reaches the Node, and the source file stays there. Retire such a source before you withdraw the Node.
 
 ### Recover from an interrupted retirement
 
