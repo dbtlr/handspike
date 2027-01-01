@@ -5,22 +5,29 @@ import {
   fsyncSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { Step, TransactionResult } from '@handspike/api/recipe.js';
 import { z } from 'zod';
 
-import type { Reader, input, repository } from './apt-native.js';
+import type { Policy, Reader, input, repository } from './apt-native.js';
+import { judge } from './apt-retire.js';
 
 export type Source = z.infer<typeof repository>;
 export type SourceHost = {
+  /** The main source list, beside the files in `parts`. */
+  main: string;
   parts: string;
   records: string;
   owner: number;
@@ -28,7 +35,22 @@ export type SourceHost = {
   architectures: () => Promise<string[] | undefined>;
   configured: (selectedFiles: string[]) => Promise<string | undefined>;
   refresh: (path: string, source: Source) => Promise<boolean>;
+  /** Whether apt has and trusts every list of the one source in this file. */
+  lists: (path: string, source: Scope) => Promise<'complete' | 'incomplete' | undefined>;
+  /** The source files with a package list that apt does not trust. */
+  untrusted: () => Promise<string[] | undefined>;
+  /**
+   * What apt would take of these packages if the Node had only these source files. `options` are for
+   * apt, beside its configuration on the Node.
+   */
+  view: (
+    files: string[],
+    keys: string[],
+    native: string,
+    options?: string[],
+  ) => Promise<Map<string, Policy> | undefined>;
 };
+type Scope = Pick<Source, 'architectures' | 'components'>;
 
 const digest = (file: string) => createHash('sha256').update(file).digest('hex');
 function render({ uri, suite, components, architectures, keys }: Source) {
@@ -49,7 +71,7 @@ function render({ uri, suite, components, architectures, keys }: Source) {
   ].join('\n');
 }
 
-type Groups = Record<string, z.infer<typeof input>>;
+export type Groups = Record<string, z.infer<typeof input>>;
 
 const summary = z.strictObject({
   architectures: z.array(z.string()),
@@ -68,9 +90,17 @@ const journal = z.strictObject({
   pending: z.string().nullable(),
   previous: summary.nullable(),
   proposed: summary,
+  /** A retirement began. The source file can be gone. */
+  retiring: z.string().optional(),
   verified: summary.nullable(),
 });
 type Journal = z.infer<typeof journal>;
+/** The public state of a source. Without an active file apt does not read it. */
+export type Observed = {
+  active: Summary | null;
+  pending: string | null;
+  verified: Summary | null;
+};
 type Review = {
   pending: string | null;
   step: Step;
@@ -99,7 +129,7 @@ function trusted(host: SourceHost, path: string, directory = false) {
   return true;
 }
 
-function observe(host: SourceHost, name: string) {
+function observe(host: SourceHost, name: string): Observed {
   const path = destination(host, name);
   const exists = trusted(host, path);
   const saved = record(host, name);
@@ -116,6 +146,10 @@ function observe(host: SourceHost, name: string) {
   ) {
     throw new Error('Inconsistent record');
   }
+  const pending = data.retiring ?? data.pending;
+  if (data.retiring && !exists) {
+    return { active: null, pending, verified: data.verified };
+  }
   const actual = exists ? digest(readFileSync(path, 'utf8')) : null;
   const active = actual === data.proposed.digest ? data.proposed : data.previous;
   if (
@@ -124,7 +158,7 @@ function observe(host: SourceHost, name: string) {
   ) {
     throw new Error('Unexpected source material');
   }
-  return { active, pending: data.pending, verified: data.verified };
+  return { active, pending, verified: data.verified };
 }
 
 async function review(host: SourceHost, source: Source): Promise<Review | { blocked: string }> {
@@ -154,15 +188,17 @@ async function review(host: SourceHost, source: Source): Promise<Review | { bloc
       key: `source/${name}`,
       privileged: true,
       proposed: { ...proposed, added, removed },
-      reason: before.pending
-        ? 'Review the active source and retry its pending refresh before changing packages.'
-        : 'Review the repository and signing keys before refreshing its indexes.',
+      // Apt reads no source whose file an interrupted retirement already deleted.
+      reason:
+        before.pending && before.active
+          ? 'Review the active source and retry its pending refresh before changing packages.'
+          : 'Review the repository and signing keys before refreshing its indexes.',
     },
     verified: before.verified,
   };
 }
 
-type Prior = Record<string, SourceState | { adopted: boolean }>;
+export type Prior = Record<string, SourceState | { adopted: boolean }>;
 function location({ uri, suite, components, architectures }: Source | Summary) {
   return { architectures, components, suite, uri };
 }
@@ -178,7 +214,7 @@ function identity({ uri, suite }: Source) {
   return releaseDirectory(`${uri.replace(/\/+$/u, '')}/dists/${suite}/`);
 }
 
-function selections(groups: Groups) {
+function declarations(groups: Groups) {
   const byName = new Map<string, Source>();
   const locations = new Map<string, string>();
   for (const source of Object.values(groups).flatMap((group) => group.sources ?? [])) {
@@ -211,80 +247,154 @@ function recorded(host: SourceHost) {
     });
 }
 
+/** The name in `source/<name>`, which becomes part of a path. */
+function nameOf(key: string) {
+  const name = /^source\/([a-z][a-z0-9-]*)$/u.exec(key)?.[1];
+  if (!name) {
+    throw new Error('Invalid source name');
+  }
+  return name;
+}
+
+/**
+ * The sources that the Node or the Hub has a record of and that no group declares, in the order of
+ * their retirements. Those without a record on the Hub come first: once their Node has nothing else
+ * that is managed, no later plan may reach it. Any `release` still comes before them.
+ */
+function findDropped(selected: Map<string, Source>, saved: string[], known: string[]) {
+  return [...new Set([...saved, ...known])]
+    .filter((name) => !selected.has(name))
+    .toSorted(
+      (one, other) =>
+        Number(known.includes(one)) - Number(known.includes(other)) || (one < other ? -1 : 1),
+    );
+}
+
+/** The first declared source that needs a review, or undefined when all of them are in order. */
+async function reviewDeclared(
+  host: SourceHost,
+  selected: Map<string, Source>,
+  managed: Prior,
+): Promise<Review | { blocked: string } | undefined> {
+  const enabled = await host.architectures();
+  const entries = await host.configured(
+    [...selected.keys()].map((name) => destination(host, name)),
+  );
+  if (!enabled || entries === undefined) {
+    return {
+      blocked: 'Cannot read active apt sources and architectures. Check for conflicting entries.',
+    };
+  }
+  let first: Review | undefined;
+  for (const [name, source] of selected) {
+    if (source.architectures.some((arch) => !enabled.includes(arch))) {
+      return { blocked: 'The source requests an architecture not enabled on this Node.' };
+    }
+    for (const line of entries.split('\n').filter(Boolean)) {
+      const [base, entry] = line.split('\t');
+      if (!base || !entry) {
+        throw new Error('Unknown source');
+      }
+      if (releaseDirectory(base) === identity(source) && entry !== `${destination(host, name)}:1`) {
+        return { blocked: 'Another apt entry already uses this Release file.' };
+      }
+    }
+    // Keep native key readers serial on small Nodes.
+    // eslint-disable-next-line no-await-in-loop
+    const next = await review(host, source);
+    if ('blocked' in next) {
+      return next;
+    }
+    const known = managed[next.step.key];
+    if (
+      !next.verified ||
+      next.verified.digest !== next.proposed.digest ||
+      !known ||
+      !('repository' in known) ||
+      known.repository !== next.proposed.digest ||
+      next.pending
+    ) {
+      first ??= next;
+    }
+  }
+  return first;
+}
+
+/** Why the plan stops, with the packages that stop it. */
+type Blocked = { blocked: string; steps?: Step[] };
+/**
+ * The one step that is due for a source. A null step means that the dropped sources wait for
+ * packages, so a plan may only uninstall. `dropped` names them in the order of their retirements:
+ * those without a record on the Hub first. Any `release` comes before every retirement.
+ */
+type Due = { dropped: string[]; review?: Review; step: Step | null };
+
+const unexpected =
+  'Conflicting apt sources or unexpected file or record. Check ownership and restore the reviewed file before retrying.';
+
+/** What to do about the sources before any package may change, or undefined when nothing is due. */
 export async function sources(
   reader: Reader,
   groups: Groups,
   managed: Prior,
-): Promise<Review | { blocked: string } | undefined> {
+): Promise<Blocked | Due | undefined> {
   const host = reader.repositories;
   try {
-    const selected = selections(groups);
+    const selected = declarations(groups);
     const saved = host ? recorded(host) : [];
-    const prior = Object.keys(managed).filter((key) => key.startsWith('source/'));
-    if (
-      saved.some((name) => !selected.has(name)) ||
-      prior.some((key) => !saved.includes(key.slice(7)))
-    ) {
-      return {
-        blocked: 'A managed or pending source is missing. Restore its declaration and record.',
-      };
-    }
-    if (!selected.size) {
+    const known = Object.keys(managed)
+      .filter((key) => key.startsWith('source/'))
+      .map((key) => nameOf(key));
+    const dropped = findDropped(selected, saved, known);
+    if (!selected.size && !dropped.length) {
       return undefined;
     }
     if (!host || !trusted(host, host.parts, true)) {
       return { blocked: 'Cannot inspect apt source files.' };
     }
-    const enabled = await host.architectures();
-    const entries = await host.configured(
-      [...selected.keys()].map((name) => destination(host, name)),
-    );
-    if (!enabled || entries === undefined) {
-      return {
-        blocked: 'Cannot read active apt sources and architectures. Check for conflicting entries.',
-      };
+    const due = selected.size ? await reviewDeclared(host, selected, managed) : undefined;
+    if (due) {
+      return 'blocked' in due ? due : { dropped, review: due, step: due.step };
     }
-    let first: Review | undefined;
-    for (const [name, source] of selected) {
-      if (source.architectures.some((arch) => !enabled.includes(arch))) {
-        return { blocked: 'The source requests an architecture not enabled on this Node.' };
-      }
-      for (const line of entries.split('\n').filter(Boolean)) {
-        const [base, entry] = line.split('\t');
-        if (!base || !entry) {
-          throw new Error('Unknown source');
-        }
-        if (
-          releaseDirectory(base) === identity(source) &&
-          entry !== `${destination(host, name)}:1`
-        ) {
-          return { blocked: 'Another apt entry already uses this Release file.' };
-        }
-      }
-      // Keep native key readers serial on small Nodes.
-      // eslint-disable-next-line no-await-in-loop
-      const next = await review(host, source);
-      if ('blocked' in next) {
-        return next;
-      }
-      const known = managed[next.step.key];
-      if (
-        !next.verified ||
-        next.verified.digest !== next.proposed.digest ||
-        !known ||
-        !('repository' in known) ||
-        known.repository !== next.proposed.digest ||
-        next.pending
-      ) {
-        first ??= next;
-      }
+    if (!dropped.length) {
+      return undefined;
     }
-    return first;
+    const files = readdirSync(host.parts)
+      .filter((name) => /\.(?:list|sources)$/u.test(name))
+      .toSorted()
+      .map((name) => join(host.parts, name));
+    // Every refresh of a declared source is finished here, so all of their files can count.
+    return await judge(reader, host, {
+      dropped: dropped.map((name) => ({
+        before: observe(host, name),
+        file: destination(host, name),
+        name,
+        recorded: saved.includes(name),
+      })),
+      files: [host.main, ...files],
+      groups,
+      managed,
+    });
   } catch {
-    return {
-      blocked:
-        'Conflicting apt sources or unexpected file or record. Check ownership and restore the reviewed file before retrying.',
-    };
+    return { blocked: unexpected };
+  }
+}
+
+/** Show apt these source files alone, through a private folder of links that is removed again. */
+export async function linked<T>(files: string[], use: (folder: string) => Promise<T>) {
+  const temporary = resolve(tmpdir());
+  const folder = mkdtempSync(join(temporary, 'handspike-sources-'));
+  try {
+    const { mode, uid } = lstatSync(folder);
+    if (uid !== process.geteuid?.() || (mode & 0o777) !== 0o700) {
+      throw new Error('Unexpected owner or permissions');
+    }
+    for (const file of files) {
+      symlinkSync(file, join(folder, basename(file)));
+    }
+    return await use(folder);
+  } finally {
+    rmSync(folder, { force: true, recursive: true });
   }
 }
 
@@ -320,10 +430,11 @@ export async function applySource(
 ): Promise<TransactionResult<SourceState>> {
   const host = reader.repositories;
   const next = await sources(reader, groups, managed);
-  if (!host || !next || 'blocked' in next || !isDeepStrictEqual(next.step, step)) {
+  const due = next && 'review' in next ? next.review : undefined;
+  if (!host || !due || !isDeepStrictEqual(due.step, step)) {
     return { kind: 'stale', reason: 'The reviewed source changed.' };
   }
-  const { file, source, active, verified, proposed } = next;
+  const { file, source, active, verified, proposed } = due;
   const path = destination(host, source.name);
   const saved = record(host, source.name);
   const pending: Journal = {
@@ -384,6 +495,120 @@ export async function applySource(
         },
       ],
     };
+  }
+}
+
+/** Whether a source has left the Node. A place that cannot be inspected throws. */
+function isGone(host: SourceHost, name: string) {
+  if (!trusted(host, host.parts, true)) {
+    throw new Error('Cannot inspect the source files');
+  }
+  trusted(host, host.records, true);
+  return !trusted(host, destination(host, name)) && !trusted(host, record(host, name));
+}
+
+const nowhere: Observed = { active: null, pending: null, verified: null };
+
+/** Delete a file, also when an earlier retirement already did, and keep that through a stop. */
+function remove(path: string) {
+  rmSync(path, { force: true });
+  sync(dirname(path));
+}
+
+const moved = {
+  kind: 'stale',
+  reason: 'The dropped source or what needs it changed.',
+} as const;
+
+/** Plan again, and say why the reviewed step no longer holds, or undefined when it does. */
+async function differs(
+  reader: Reader,
+  groups: Groups,
+  managed: Prior,
+  step: Step,
+): Promise<{ kind: 'stale' | 'blocked'; reason: string } | undefined> {
+  const next = await sources(reader, groups, managed);
+  if (next && 'blocked' in next) {
+    return { kind: 'blocked', reason: next.blocked };
+  }
+  return isDeepStrictEqual(next?.step, step) ? undefined : moved;
+}
+
+/** Remove a source that no package needs, as root. Its mark lets a later plan finish the work. */
+export async function retireSource(
+  reader: Reader,
+  groups: Groups,
+  managed: Prior,
+  step: Step,
+  startBefore: number,
+): Promise<TransactionResult<SourceState>> {
+  const difference = await differs(reader, groups, managed, step);
+  if (difference) {
+    return difference;
+  }
+  const host = reader.repositories!;
+  const { key } = step;
+  const name = nameOf(key);
+  const saved = record(host, name);
+  if (performance.now() >= startBefore) {
+    return { kind: 'blocked', reason: 'The time to start the source change was over.' };
+  }
+  // The plan above looked at the file before it read the packages, which takes seconds. Nothing may
+  // wait between this look and the mark.
+  try {
+    const before = z.record(z.string(), z.json()).parse(step.before);
+    if (!isDeepStrictEqual({ ...before, ...observe(host, name) }, before)) {
+      return moved;
+    }
+  } catch {
+    return { kind: 'blocked', reason: unexpected };
+  }
+  try {
+    const data = journal.parse(JSON.parse(readFileSync(saved, 'utf8')));
+    replace(saved, JSON.stringify({ ...data, retiring: crypto.randomUUID() }));
+  } catch {
+    const reason = 'Cannot mark the retirement in the record of the source. Nothing was deleted.';
+    return { kind: 'applied', results: [{ key, outcome: 'failed', reason }] };
+  }
+  try {
+    remove(destination(host, name));
+    remove(saved);
+    if (!isGone(host, name)) {
+      throw new Error('Source still present');
+    }
+    return {
+      kind: 'applied',
+      results: [{ after: nowhere, key, outcome: 'verified', state: null }],
+    };
+  } catch {
+    const reason =
+      'Cannot verify that the source is gone. Its file or its record can remain. Review a new plan to finish.';
+    return { kind: 'applied', results: [{ key, outcome: 'uncertain', reason }] };
+  }
+}
+
+/** Retire the record on the Hub of a source that is already gone from the Node. */
+export async function releaseSource(
+  reader: Reader,
+  groups: Groups,
+  managed: Prior,
+  step: Step,
+): Promise<TransactionResult<SourceState>> {
+  return (
+    (await differs(reader, groups, managed, step)) ?? {
+      kind: 'applied',
+      results: [{ after: step.before, key: step.key, outcome: 'verified', state: null }],
+    }
+  );
+}
+
+/** A lost retirement is done only when the Node shows neither the file nor the record. */
+export function confirmRetirement(reader: Reader, { key }: Step) {
+  const host = reader.repositories;
+  try {
+    return host && isGone(host, nameOf(key)) ? [{ after: nowhere, key, state: null }] : [];
+  } catch {
+    return [];
   }
 }
 

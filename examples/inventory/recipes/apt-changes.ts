@@ -6,8 +6,10 @@ import {
   compare,
   input,
   isAbsent,
+  naming,
   readCandidates,
   readPackages,
+  selectedBy,
   snapshot,
   some,
 } from './apt-native.js';
@@ -18,13 +20,17 @@ import {
   readEssential,
   readSiblings,
   simulateChanges,
+  unfinishedWork,
 } from './apt-simulation.js';
 import type { Change } from './apt-simulation.js';
 import {
   sources as reviewSources,
   sourceState,
   applySource,
+  confirmRetirement,
   confirmSource,
+  releaseSource,
+  retireSource,
 } from './apt-sources.js';
 import { target, transact } from './apt-transaction.js';
 import type { Patience, RunApt } from './apt-transaction.js';
@@ -46,22 +52,6 @@ type Blocked = { blocked: string; steps?: Step[] };
 
 /** What the recipe lets apt do, as root. Any other change stops the plan. */
 const carried = new Set(['install', 'uninstall', 'upgrade']);
-
-/** The groups that select each `name:architecture`. A bare name means the native architecture. */
-export function selections(groups: Context['groups'], native: string) {
-  const wanted = new Map<string, string[]>();
-  for (const [group, { packages }] of Object.entries(groups)) {
-    for (const name of packages) {
-      const key = name.includes(':') ? name : `${name}:${native}`;
-      const sources = wanted.get(key) ?? [];
-      if (!sources.includes(group)) {
-        sources.push(group);
-      }
-      wanted.set(key, sources);
-    }
-  }
-  return wanted;
-}
 
 type Facts = {
   /** Why a selected package keeps its version, or is not installed. */
@@ -92,6 +82,45 @@ export async function assess(
       : { newer: candidate.version };
   }
   return relation && {};
+}
+
+/** Ask apt to remove what lost its last selection, unless it is on hold. */
+function decideRemovals(
+  rows: Map<string, Package>,
+  wanted: Map<string, string[]>,
+  managed: Managed,
+): Facts {
+  const notes = new Map<string, string>();
+  const request: string[] = [];
+  for (const key of Object.keys(managed).toSorted()) {
+    const row = rows.get(key)!;
+    if (wanted.has(key) || isAbsent(row)) {
+      continue;
+    }
+    if (row.held) {
+      notes.set(key, 'On hold in dpkg, so it stays installed and managed.');
+    } else {
+      request.push(`${key}-`);
+    }
+  }
+  return { notes, request };
+}
+
+/** Only uninstall, because a version that apt offers now could come from a source that must go. */
+function decideForSources(
+  rows: Map<string, Package>,
+  wanted: Map<string, string[]>,
+  managed: Managed,
+  dropped: string[],
+): Facts {
+  const { notes, request } = decideRemovals(rows, wanted, managed);
+  const sources = `${dropped.length > 1 ? 'sources' : 'source'} ${some(dropped)}`;
+  for (const key of wanted.keys()) {
+    if (quietAction(rows.get(key)!, true, managed[key] !== undefined) === null) {
+      notes.set(key, `Any change to it waits for the retirement of the ${sources}.`);
+    }
+  }
+  return { notes, request };
 }
 
 /** Decide what to ask apt for. Naming a package overrides its hold and its phasing. */
@@ -153,18 +182,11 @@ async function decide(
       notes.set(key, `The upgrade to ${version} is phased and not offered to this machine yet.`);
     }
   }
-  for (const key of Object.keys(managed).toSorted()) {
-    const row = rows.get(key)!;
-    if (wanted.has(key) || isAbsent(row)) {
-      continue;
-    }
-    if (row.held) {
-      notes.set(key, 'On hold in dpkg, so it stays installed and managed.');
-    } else {
-      request.push(`${key}-`);
-    }
-  }
-  return { notes, request };
+  const removals = decideRemovals(rows, wanted, managed);
+  return {
+    notes: new Map([...notes, ...removals.notes]),
+    request: [...request, ...removals.request],
+  };
 }
 
 const lost = ({ adopted, sources }: Managed[string]) =>
@@ -305,11 +327,14 @@ function unlisted(key: string, architecture: string): Package {
   };
 }
 
-async function plan(reader: Reader, { groups, handBack, managed: all }: Context) {
+export async function plan(reader: Reader, { groups, handBack, managed: all }: Context) {
   const managed = managedPackages(all);
   const review = handBack ? undefined : await reviewSources(reader, groups, all);
-  if (review) {
-    return 'blocked' in review ? review : [review.step];
+  if (review && 'blocked' in review) {
+    return review;
+  }
+  if (review?.step) {
+    return [review.step];
   }
   const names = Object.values(groups).flatMap((group) => group.packages);
   // A managed package that dpkg no longer lists needs a row too.
@@ -319,16 +344,18 @@ async function plan(reader: Reader, { groups, handBack, managed: all }: Context)
   }
   const { native, packages } = listing;
   const rows = new Map(packages.map((row) => [row.key, row]));
-  const wanted = selections(groups, native);
+  const wanted = selectedBy(groups, native);
   if (handBack) {
     return handBackSteps(rows, wanted, managed);
   }
 
-  const problem = await obstacle(reader, packages);
+  const problem = review ? unfinishedWork(packages) : await obstacle(reader, packages);
   if (problem) {
     return { blocked: problem };
   }
-  const facts = await decide(reader, native, rows, wanted, managed);
+  const facts = review
+    ? decideForSources(rows, wanted, managed, review.dropped)
+    : await decide(reader, native, rows, wanted, managed);
   if ('blocked' in facts) {
     return facts;
   }
@@ -341,7 +368,10 @@ async function plan(reader: Reader, { groups, handBack, managed: all }: Context)
     return { blocked: 'Cannot read which packages are essential.' };
   }
 
-  const siblings = await readSiblings(reader, native, changes, (key) => wanted.has(key));
+  // A plan for dropped sources upgrades nothing, so nothing can move with an upgrade.
+  const siblings = review
+    ? new Set<string>()
+    : await readSiblings(reader, native, changes, (key) => wanted.has(key));
   const own = [
     ...[...wanted.keys()].toSorted(),
     ...Object.keys(managed)
@@ -367,6 +397,8 @@ async function plan(reader: Reader, { groups, handBack, managed: all }: Context)
       });
     if (objected) {
       objections.push(objected);
+    } else if (review && change && change.action !== 'uninstall') {
+      objections.push(`${change.action} ${key}`);
     }
     const note = change ? undefined : facts.notes.get(key);
     const step: Step = {
@@ -383,7 +415,23 @@ async function plan(reader: Reader, { groups, handBack, managed: all }: Context)
     }
     steps.push(step);
   }
-  return objections.length ? { blocked: `Apt would ${some(objections, '; ')}.`, steps } : steps;
+  if (!objections.length) {
+    return steps;
+  }
+  if (!review) {
+    return { blocked: `Apt would ${some(objections, '; ')}.`, steps };
+  }
+  const waiting = `This plan may only uninstall, because the source ${some(review.dropped, '', 1)} waits to be retired.`;
+  const wayOut = 'Hand back the package whose uninstall causes it.';
+  return {
+    blocked: naming(
+      objections,
+      `change ${objections.length} packages in a way that it must not`,
+      (list) => `Apt would ${list}. ${waiting} ${wayOut}`,
+      '; ',
+    ),
+    steps,
+  };
 }
 
 /**
@@ -392,8 +440,13 @@ async function plan(reader: Reader, { groups, handBack, managed: all }: Context)
  */
 async function confirm(reader: Reader, steps: Step[], { groups, managed: all }: Context) {
   const managed = managedPackages(all);
-  if (steps[0]?.action === 'source') {
-    return confirmSource(reader, steps[0]);
+  const [first] = steps;
+  if (first?.key.startsWith('source/')) {
+    if (first.action === 'retire') {
+      return confirmRetirement(reader, first);
+    }
+    // The release of a source changes nothing on the Node, so nothing there can confirm it.
+    return first.action === 'source' ? confirmSource(reader, first) : [];
   }
   const keys = steps.map((step) => step.key);
   const listing = await readPackages(reader, keys);
@@ -401,7 +454,7 @@ async function confirm(reader: Reader, steps: Step[], { groups, managed: all }: 
     return [];
   }
   const rows = new Map(listing.packages.map((row) => [row.key, row]));
-  const wanted = selections(groups, listing.native);
+  const wanted = selectedBy(groups, listing.native);
   return steps.flatMap(({ key, proposed }): Confirmation<z.infer<typeof state>>[] => {
     const row = rows.get(key);
     if (proposed === undefined || !row) {
@@ -438,15 +491,23 @@ export function aptChanges(
     async applyAll(steps, context, { startWithin }) {
       const startBefore = performance.now() + startWithin;
       const { groups } = context;
-      if (steps[0]?.action === 'source') {
-        return applySource(reader, groups, context.managed, steps[0], startBefore);
+      const [first] = steps;
+      if (first?.key.startsWith('source/')) {
+        // A plan for a source has this one step.
+        const { managed } = context;
+        if (first.action === 'release') {
+          return releaseSource(reader, groups, managed, first);
+        }
+        return first.action === 'retire'
+          ? retireSource(reader, groups, managed, first, startBefore)
+          : applySource(reader, groups, managed, first, startBefore);
       }
       const managed = managedPackages(context.managed);
       const { native } = (await readPackages(reader, [])) ?? {};
       if (!native) {
         return { kind: 'blocked', reason: 'Cannot read the dpkg package database.' };
       }
-      const wanted = selections(groups, native);
+      const wanted = selectedBy(groups, native);
       return transact<Managed[string]>(reader, runApt, {
         native,
         patience,

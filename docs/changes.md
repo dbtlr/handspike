@@ -12,7 +12,7 @@ Use the same commands and structured results over operator MCP. A plan ID identi
 
 ## Permission and scope
 
-Start the Agent with `--inventory-as user --allow-apply` to opt in to changes as the selected local account. The existing explicit account switch works the same way. Without the additional flag no apply is sent or accepted. Planning requires the ordinary inventory opt-in. These are permissions for trusted tasks. A change that needs root also needs an [approval on the Node](privileged.md), which trusts the Hub and the workspace authors with what the approved actions are applied to. The runtime cannot keep arbitrary TypeScript from writing during a read. Trust the Hub and workspace authors with the account's privileges. The example keeps inventory and planning read-only.
+Start the Agent with `--inventory-as user --allow-apply` to opt in to changes as the selected local account. The existing explicit account switch works the same way. Without the additional flag no apply is sent or accepted. Planning requires the ordinary inventory opt-in. These are permissions for trusted tasks. A change that needs root also needs an [approval on the Node](privileged.md), which trusts the Hub and the workspace authors with what the approved actions are applied to. The runtime cannot keep arbitrary TypeScript from writing during a read. Trust the Hub and workspace authors with the account's privileges. The example keeps inventory and planning read-only. The one exception is the private temporary folder that the apt recipe makes and removes for the [check of a dropped source](apt-sources.md#which-packages-need-a-source).
 
 Plan and history accept an optional `--node` filter. A fleet preview covers configured targets plus previously managed installations of this recipe whose Nodes still exist but no longer match. For withdrawn installations the callbacks receive an empty `groups` map and the preview identifies withdrawal. The Hub stores the verified account and platform while any managed item remains. Block all planning and application for that installation if the Node definition disappears or either value changes, even if the Node still matches. Preserve the records until the original configuration and authority are restored. Missing or invalid workspace, recipe or inputs cannot authorize removal. Keep prior state. Missing permission, an incomplete installation listing or a failed read yields no applicable plan for that Node. An inventory-only Node can show preview steps and a reason why apply is disabled, without a plan ID. A failed or refused apply is not retried.
 
@@ -169,11 +169,11 @@ The last lost selection proposes uninstall even for an adopted item. If already 
 
 The `apt` recipe previews and applies changes on the [releases that its inventory supports](inventory.md#debian-and-ubuntu-packages). It can adopt, install, upgrade, uninstall, release and hand back packages. The recipe requires [exact review](#exact-review), so a Node that is away gets no ID once the Hub knows that. Its task [`update`](tasks.md#apt-policy-in-the-example) upgrades managed packages without a review, on a Node whose root approved that task.
 
-Adding a source, rotating keys, installing, upgrading and uninstalling need root. Every such step is a [privileged step](privileged.md), so the Node must approve this exact bundle first. `adopt`, `release` and `hand-back` change only what Handspike manages. An apply with nothing else runs under the recipe account and needs no approval. Beside a privileged step the whole apply runs as root, so approve the actions `install`, `upgrade`, `uninstall`, `adopt` and `release`. A plan with `--hand-back` never needs root.
+Adding a source, rotating keys, retiring a source, installing, upgrading and uninstalling need root. Every such step is a [privileged step](privileged.md), so the Node must approve this exact bundle first. `adopt`, `release` and `hand-back` change only what Handspike manages. An apply with nothing else runs under the recipe account and needs no approval. Beside a privileged step the whole apply runs as root, so approve the actions `install`, `upgrade`, `uninstall`, `adopt` and `release`. A plan with `--hand-back` never needs root.
 
-To add a repository or rotate its signing keys, [review the source first](apt-sources.md). Approve the additional action `source` on Nodes where the recipe may manage repositories. The source plan contains no package steps.
+To add a repository or rotate its signing keys, [review the source first](apt-sources.md). Approve the additional action `source` on Nodes where the recipe may manage repositories. To stop using a repository, [retire its source](apt-sources.md#replace-or-retire-a-source), which needs the action `retire`. A plan with a `source` step, a `retire` step or the `release` of a source contains no other step.
 
-A package preview reads the local dpkg database and package lists as the opted-in account and asks apt to simulate one transaction for the whole declared list. It never refreshes the lists, takes no lock and writes nothing. The [age of the indexes](inventory.md#check-the-indexes) bounds what it can know.
+A package preview reads the local dpkg database and package lists as the opted-in account and asks apt to simulate one transaction for the whole declared list. It never refreshes the lists, takes no lock and writes nothing. The one exception is the [check of a dropped source](apt-sources.md#which-packages-need-a-source), which makes a private folder of links in the temporary folder of the account and removes it. The [age of the indexes](inventory.md#check-the-indexes) bounds what it can know.
 
 ### From the first plan to a handback
 
@@ -211,11 +211,12 @@ A package plan has one step per package that a group selects, that this recipe m
 | Action | Meaning |
 | --- | --- |
 | `source` | [Add a source, correct it before its first successful verification, change its keys or retry its refresh](apt-sources.md) in a separate plan. |
+| `retire` | [Remove a source](apt-sources.md#replace-or-retire-a-source) that no group declares and no package needs, in a separate plan. |
 | `adopt` | A selected package is already installed. Manage it as it is. |
 | `install` | Install a missing selected package, or a new package that apt adds to the transaction. An added package stays unmanaged, and an old record of it is retired. |
 | `upgrade` | Move an installed package to a newer version. A selected package that is not managed yet is adopted with it. |
 | `uninstall` | [Remove](#what-an-uninstall-leaves) a managed package that no group selects any more, including an adopted one. |
-| `release` | Such a package is already absent. Retire its record. |
+| `release` | Such a package is already absent. Retire its record. A source that no group declares and that is [gone from the Node](apt-sources.md#recover-from-an-interrupted-retirement) gets the same step, in a plan of its own. |
 | `hand-back` | Release such a package and leave it installed. Only with `--hand-back`. |
 | `remove`, `downgrade`, `reinstall` | What apt would do beyond the request, to any package. These always stop the plan. |
 | none | Nothing to do, or a hold prevents it. The reason says which, and names a newer version that waits. |
@@ -276,7 +277,7 @@ handspike plan --state ./hub --recipe apt --node node-a --hand-back
 handspike apply --state ./hub --recipe apt --plan <id>
 ```
 
-This releases every managed package of that Node that no group selects. It leaves source files and their management records alone, even when a source is awaiting refresh or no longer selected. It reads only the dpkg database, so it also works while an index is missing or a package has unfinished work.
+This releases every managed package of that Node that no group selects. It leaves source files and their management records alone, even when a source is awaiting refresh or no longer selected. A package that is handed back no longer keeps a [dropped source](apt-sources.md#what-the-plan-shows) in place. It reads only the dpkg database, so it also works while an index is missing or a package has unfinished work.
 
 ### A package that dpkg could remove
 
@@ -312,13 +313,13 @@ Naming a package to `apt-get install` overrides both, so the recipe leaves held 
 
 ### What counts as done
 
-A [source step](apt-sources.md#recover-from-a-failed-or-interrupted-refresh) needs both the reviewed file and a record of the successful refresh.
+A [source step](apt-sources.md#recover-from-a-failed-or-interrupted-refresh) needs both the reviewed file and a record of the successful refresh. A [`retire` step](apt-sources.md#recover-from-an-interrupted-retirement) is done when the source file and its record are both gone.
 
 After a lost result, a step that installs or upgrades is done when dpkg lists the package as `installed` with exactly the proposed architecture and version. A removal is done when dpkg no longer lists the package or lists only its configuration files. An unpacked or half-configured package is not done, and unfinished work blocks the plan. `adopt`, `release` and `hand-back` change nothing on the machine, so they are never confirmed and are proposed again. The comparison with the other packages needs the result of the recipe itself. After a lost result only the approved steps are checked, so the attempt can end as `verified`. An unfinished package then shows in the next plan.
 
 ### Why a plan is stopped
 
-First resolve any [source conflicts or unfinished refreshes](apt-sources.md). A package preview shows the transaction and a reason when apt would:
+First resolve any [source conflicts or unfinished refreshes](apt-sources.md), and any [dropped source that a selected or held package still needs](apt-sources.md#what-the-plan-shows). While a dropped source waits for its packages to go, a package plan [only uninstalls](apt-sources.md#what-the-plan-shows), and stops when apt would install or upgrade a package for that. A package preview shows the transaction and a reason when apt would:
 
 - downgrade, reinstall or remove an installed package that no group selects, except the `uninstall` of a managed package
 - upgrade an installed package that no group selects, unless it is [built from the same source](#packages-from-the-same-source) as a selected package that this plan upgrades
@@ -329,10 +330,10 @@ First resolve any [source conflicts or unfinished refreshes](apt-sources.md). A 
 The preview gives a reason without steps when it lacks the evidence to compute them:
 
 - dpkg reports a package with unfinished work or one that it requires to be reinstalled. Any apt command would act on that package too.
-- a required index is missing or cannot be read.
-- a selected package that is neither installed nor held has no candidate in the indexes. The recipe checks for the exact name, because apt would take an unknown name as a pattern or a virtual package and choose another one.
+- a required index is missing or cannot be read. A plan that [only uninstalls](apt-sources.md#what-the-plan-shows) for a dropped source reads no index and does not stop for this.
+- a selected package that is neither installed nor held has no candidate in the indexes. The recipe checks for the exact name, because apt would take an unknown name as a pattern or a virtual package and choose another one. A plan that only uninstalls for a dropped source installs nothing and does not stop for this.
 - apt cannot satisfy the dependencies, or its report cannot be read in full or disagrees with the dpkg listing.
 
-Every normal package plan makes these checks, even one that turns out to need no transaction. A source plan checks the repository declaration and local trust files first and skips the package checks, so it can retry a refresh even when the index is missing. A handback reads only the dpkg database, so its steps can be shown when nothing else can.
+Every normal package plan makes these checks, even one that turns out to need no transaction, apart from the two exceptions above. A source plan checks the repository declaration and local trust files first and skips the package checks, so it can retry a refresh even when the index is missing. The check of a dropped source reads the dpkg database, apt's candidates and the package lists of that source, and stops the plan when it [lacks one that it needs](apt-sources.md#which-packages-need-a-source). A handback reads only the dpkg database, so its steps can be shown when nothing else can.
 
 A simulation covers packages and versions. It does not show [what else happens](#what-else-happens-on-the-node), or a package that [dpkg could remove by itself](#a-package-that-dpkg-could-remove). It also cannot promise that apt decides the same way later, so every change is [checked again](#how-a-change-runs) while apt holds its lock.

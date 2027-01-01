@@ -1,18 +1,38 @@
 import type { z } from 'zod';
 
-import { compare, isAbsent, memoryOnly, readIndexes, readSources, some } from './apt-native.js';
+import {
+  compare,
+  isAbsent,
+  memoryOnly,
+  naming,
+  readIndexes,
+  readSources,
+  some,
+} from './apt-native.js';
 import type { Package, Reader } from './apt-native.js';
 import { keepConfiguration, keepLists, plainOutput } from './apt-transaction.js';
 import type { target } from './apt-transaction.js';
 
 // What apt would do, read without a lock and without a change. A plan and a task both start here.
 
+/** Why no apt command may run, or undefined when dpkg has finished its work. */
+export function unfinishedWork(packages: Package[]) {
+  const unfinished = packages.filter((row) => !row.installed && !isAbsent(row));
+  return unfinished.length
+    ? naming(
+        unfinished.map((row) => `${row.key} (${row.status})`),
+        `${unfinished.length} of the packages`,
+        (list) =>
+          `dpkg has unfinished work: ${list}. Any apt command would act on it. Repair it first.`,
+      )
+    : undefined;
+}
+
 /** Why no transaction can be worked out, or undefined when dpkg and the indexes are in order. */
 export async function obstacle(reader: Reader, packages: Package[]) {
-  const unfinished = packages.filter((row) => !row.installed && !isAbsent(row));
-  if (unfinished.length) {
-    const list = some(unfinished.map((row) => `${row.key} (${row.status})`));
-    return `dpkg has unfinished work: ${list}. Any apt command would act on it. Repair it first.`;
+  const unfinished = unfinishedWork(packages);
+  if (unfinished) {
+    return unfinished;
   }
   const evidence = await readIndexes(reader);
   if (evidence.status === 'present') {

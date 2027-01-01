@@ -2,13 +2,14 @@ import { defineTasks } from '@handspike/api/recipe.js';
 import type { Item, ItemResult, Step, TaskContext } from '@handspike/api/recipe.js';
 import { z } from 'zod';
 
-import { assess, objection, selections, state, managedPackages } from './apt-changes.js';
+import { assess, objection, plan, state, managedPackages } from './apt-changes.js';
 import {
   compare,
   input,
   isAbsent,
   readCandidates,
   readPackages,
+  selectedBy,
   snapshot,
   some,
 } from './apt-native.js';
@@ -61,9 +62,22 @@ async function readNode(
   }
   const review = await reviewSources(reader, groups, all);
   if (review) {
-    return 'blocked' in review
-      ? review
-      : { blocked: 'Review and refresh the apt source before requesting upgrades.' };
+    if ('blocked' in review) {
+      return { blocked: review.blocked };
+    }
+    if (!review.step) {
+      // Only packages keep the dropped sources, and the plan that uninstalls them can stop too.
+      const uninstall = await plan(reader, { groups, handBack: false, managed: all });
+      if ('blocked' in uninstall) {
+        return { blocked: brief(uninstall.blocked) };
+      }
+    }
+    const [dropped] = review.dropped;
+    return {
+      blocked: dropped
+        ? `No group declares the source ${dropped} any more. Preview a plan for this Node and apply it first.`
+        : 'Review and refresh the apt source before requesting upgrades.',
+    };
   }
   const managed = managedPackages(all);
   const listing = await readPackages(reader, [...(listed ?? []), ...Object.keys(managed)]);
@@ -75,7 +89,7 @@ async function readNode(
   if (problem) {
     return { blocked: brief(problem) };
   }
-  const wanted = selections(groups, native);
+  const wanted = selectedBy(groups, native);
   const chosen = listed
     ? listed.map((name) => (name.includes(':') ? name : `${name}:${native}`))
     : Object.keys(managed).filter(
