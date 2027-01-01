@@ -219,4 +219,10 @@ The apt update test starts the same rig and lets the task `update` of the shippe
 HANDSPIKE_RIG=1 bun --bun vp test --run src/apt-update.rig.test.ts
 ```
 
+The apt schedule test starts the same rig and pairs both guests with one Hub, whose clock it moves. The schedule of the shipped recipe names one of them, and then the other. It checks which Node upgrades, missed and owed runs, restarts, a Node that the schedule stops naming while it is away, a managed repository and the automatic updates of the system. It takes about three minutes, and needs network access to install GnuPG in a guest that lacks it. Run it from `apps/agent`, also on an idle rig host:
+
+```sh
+HANDSPIKE_RIG=1 bun --bun vp test --run src/apt-schedule.rig.test.ts
+```
+
 CI leaves `HANDSPIKE_RIG` unset because it runs on Linux without Tart.
