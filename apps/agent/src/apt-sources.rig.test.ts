@@ -1,11 +1,12 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { applyPlan, runTask } from '@handspike/service/operator.js';
 import type { Machine, Rig } from '@handspike/test-rig';
 import { expect, test } from 'vite-plus/test';
+import { z } from 'zod';
 
-import { aptNode } from './apt.rig.fixture.js';
+import { aptNode, fields } from './apt.rig.fixture.js';
 import { guest, onGuests } from './rig.fixture.js';
 
 const enabled = process.env.HANDSPIKE_RIG === '1';
@@ -39,13 +40,330 @@ UNIT
 systemctl daemon-reload
 systemctl start publisher`;
 
+type Node = Awaited<ReturnType<typeof aptNode>>;
+const journal = z.object({
+  owners: z.object({ 'node-a': z.object({ items: z.record(z.string(), z.unknown()) }) }),
+});
+
+/** The lines of a list of hashes that are about other files than these. */
+const without = (lines: string[], ...paths: string[]) =>
+  lines.filter((line) => !paths.some((path) => line.endsWith(` ${path}`)));
+
+/** Drop the verified source `tools`, whose archive is signed with `keys`, in every way that the guide names. */
+async function retires(node: Node, keys: string) {
+  const { apply, bundle, database, ended, last, must, native, note, plan, states, status, w } =
+    node;
+  const uri = 'http://127.0.0.1:8042';
+  const file = '/etc/apt/sources.list.d/handspike-tools.sources';
+  const record = '/var/lib/handspike-apt/tools.json';
+  const source = (name: string, path: string, suite: string, architectures: string[]) => ({
+    architectures,
+    components: ['main'],
+    keys,
+    name,
+    suite,
+    uri: `${uri}${path}`,
+  });
+  const tools = source('tools', '', 'any-version', ['arm64', 'armhf']);
+  const spare = source('spare', '/spare', 'stable', ['arm64', 'armhf']);
+  const select = (packages: string[], ...sources: (typeof tools)[]) => {
+    const nodes = { 'node-a': { account: 'builder', os: 'linux', tags: [] } };
+    const groups = { base: { input: { packages, sources } } };
+    writeFileSync(
+      join(w.fleet, 'fleet.json'),
+      JSON.stringify({ nodes, recipes: { apt: { groups } } }),
+    );
+  };
+  /** Publish the packages in the pool of an archive of its own, beside the one of `tools`. */
+  const archive = async (name: string, { archs = 'arm64 armhf', field = '', signed = true } = {}) =>
+    must(`sed -e 's|/srv/repo|/srv/signed/${name}|g' -e 's/lab/stable/g' -e '/^apt-get update/d' \
+  -e 's/Origin: Lab/${field}Origin: ${name}/' -e 's/arm64 armhf/${archs}/g' /usr/local/sbin/index > /srv/index-${name}
+bash /srv/index-${name}; cd /srv/signed/${name}/dists/stable
+${signed ? 'gpg --homedir /srv/keys --batch --yes --local-user new@example.com --clearsign --output InRelease Release' : ''}`);
+  const refresh = async () => must('apt-get -qq update');
+  const pin = async (name: string, pinned: string, priority: number) =>
+    must(
+      `printf 'Package: ${name}\nPin: ${pinned}\nPin-Priority: ${priority}\n' > /etc/apt/preferences.d/lab`,
+    );
+  const unpin = async () => must('rm /etc/apt/preferences.d/lab');
+  /** A line with the hash of each apt source, keyring, setting, package list and source record. */
+  const trust = async () =>
+    (
+      await must(
+        'find /etc/apt /usr/share/keyrings /var/lib/apt/lists /var/lib/handspike-apt -type f ! -name lock -exec sha256sum {} + | sort -k2',
+      )
+    ).split('\n');
+  /** What the Hub has a record of for this Node. */
+  const recorded = () =>
+    Object.keys(
+      journal.parse(JSON.parse(readFileSync(join(w.state, 'changes-apt.json'), 'utf8'))).owners[
+        'node-a'
+      ].items,
+    ).toSorted();
+  const version = async (name: string) => must(`dpkg-query -W ${fields('<Version>')} ${name}`);
+  const origin = (name: string) => `${uri}/${name} stable/main arm64 Packages`;
+  /** The plan stops for this one package, names the source, and nothing on the Node changes. */
+  const stays = async (key: string, why = 'It needs the dropped source tools.') => {
+    const before = await trust();
+    const stopped = await plan();
+    expect(stopped, stopped.reason).toMatchObject({
+      planId: null,
+      reason: expect.stringContaining(
+        `No other source supplies ${key}, so the dropped source tools must stay.`,
+      ),
+      steps: [{ action: null, key, reason: expect.stringContaining(why) }],
+    });
+    expect(await trust()).toEqual(before);
+    return stopped.reason!;
+  };
+  /** The plan is the retirement alone. */
+  const leaves = async ({ packages, ...before }: Record<string, unknown>) => {
+    const due = await plan();
+    expect(due, due.reason).toMatchObject({
+      steps: [{ action: 'retire', before, key: 'source/tools', privileged: true, proposed: null }],
+    });
+    expect(due.steps[0]).toHaveProperty('before.packages', packages);
+    return due;
+  };
+  const supplied = (name: string) => ({
+    lists: 'complete',
+    packages: { 'signed-tool:arm64': { origins: [origin(name)], version: '1.0' } },
+  });
+  const added = async () =>
+    expect(await apply()).toMatchObject({
+      outcome: 'verified',
+      steps: [{ action: 'source', outcome: 'verified' }],
+    });
+
+  // A selected package keeps its source, and the task is refused for the same reason.
+  select(['signed-tool']);
+  const reason = await stays('signed-tool:arm64');
+  const refused = (await runTask(w.state, 'apt', { input: {}, preview: false, task: 'update' }))
+    .entries[0]!;
+  expect(refused).toMatchObject({ outcome: 'refused', reason });
+  note(`a retained package blocks the withdrawal: ${reason}`);
+
+  // The source alone would give apt an older version, and still supplies the installed one.
+  await must(
+    'deb signed-tool 0.9 arm64; mv /srv/repo/pool/signed-tool_0.9_arm64.deb /srv/signed/pool/; bash /srv/index; bash /srv/sign new',
+  );
+  await refresh();
+  await pin('signed-tool', 'version 0.9', 1001);
+  expect(await must('apt-cache policy signed-tool')).toContain('Candidate: 0.9');
+  await stays('signed-tool:arm64');
+  await unpin();
+
+  // An archive that apt uses only on request supplies nothing, until a pin raises it.
+  await must(`mkdir -p /etc/apt/keyrings /srv/signed/{rare,open,spare}/pool
+for name in rare open spare; do cp /srv/signed/pool/signed-tool_1.0_arm64.deb /srv/signed/$name/pool/; done
+gpg --homedir /srv/keys --armor --export new@example.com > /etc/apt/keyrings/rare.asc
+echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable main' > /etc/apt/sources.list.d/rare.list`);
+  await archive('rare', { field: String.raw`NotAutomatic: yes\n` });
+  await refresh();
+  await stays('signed-tool:arm64');
+  await pin('signed-tool', 'release o=rare', 500);
+  await leaves(supplied('rare'));
+  await unpin();
+  await must('mv /etc/apt/sources.list.d/rare.list /srv/off/');
+
+  // Apt names only one of two files with the same untrusted list, and the other in a warning.
+  const open = (option: string) => `deb [arch=arm64 ${option}=yes] ${uri}/open stable main`;
+  await archive('open', { signed: false });
+  await must(
+    `for name in open zz-open; do echo '${open('allow-insecure')}' > /etc/apt/sources.list.d/$name.list; done`,
+  );
+  await refresh();
+  await stays('signed-tool:arm64');
+  await must(
+    `mv /etc/apt/sources.list.d/zz-open.list /srv/off/; echo '${open('trusted')}' > /etc/apt/sources.list.d/open.list`,
+  );
+  await refresh();
+  await leaves(supplied('open'));
+  await must('mv /etc/apt/sources.list.d/open.list /srv/off/');
+  await refresh();
+  note('an older pin, NotAutomatic and untrusted lists keep the source that the package needs');
+
+  // Without its lists nothing shows what the source supplies.
+  const forget = async () =>
+    must('rm /var/lib/apt/lists/127.0.0.1*_any-version_main_binary-arm64_Packages*');
+  await forget();
+  const lacking = await stays('signed-tool:arm64', 'are missing or untrusted');
+  expect(lacking).toContain('run "apt-get update" on the Node');
+  await refresh();
+  await stays('signed-tool:arm64');
+  note(`missing lists stop the plan: ${lacking}`);
+
+  // A replacement permits the retirement, unless apt uses it only on request.
+  await archive('spare');
+  select(['signed-tool'], tools, spare);
+  await added();
+  select(['signed-tool'], spare);
+  await pin('*', 'release o=spare', 50);
+  await stays('signed-tool:arm64');
+  await unpin();
+  await forget();
+  await leaves({ lists: 'incomplete', packages: {} });
+  await refresh();
+  const unapproved = await leaves(supplied('spare'));
+  expect(unapproved).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('not for: retire'),
+  });
+  await must(
+    `handspike-agent approve apt --bundle ${bundle} --action source --action install --action upgrade --action uninstall --action retire --task update`,
+  );
+  expect((await leaves(supplied('spare'))).planId).not.toBeNull();
+  const beside = await trust();
+  const packages = await database();
+  expect(recorded()).toEqual(['signed-tool:arm64', 'source/spare', 'source/tools']);
+  expect(await apply()).toMatchObject({
+    outcome: 'verified',
+    steps: [{ action: 'retire', key: 'source/tools', outcome: 'verified' }],
+  });
+  expect(await last()).toMatchObject({ outcome: 'verified', steps: [{ action: 'retire' }] });
+  expect(without(beside, file, record)).toHaveLength(beside.length - 2);
+  expect(await trust()).toEqual(without(beside, file, record));
+  expect(await database()).toBe(packages);
+  expect(recorded()).toEqual(['signed-tool:arm64', 'source/spare']);
+  expect(await must("apt-get indextargets --format '$(SOURCESENTRY)'")).not.toContain(file);
+  const policy = await must('apt-cache policy signed-tool');
+  expect(policy).toContain(origin('spare'));
+  expect(policy).not.toContain('any-version');
+  expect(await plan()).toMatchObject({ planId: null, steps: [{ action: null }] });
+  note('the approved retirement deleted the source and its record, and nothing else');
+
+  // The name is free for another archive, which offers a package for every architecture in an
+  // index for a foreign one.
+  const foreign = source('tools', '/foreign', 'stable', ['armhf']);
+  await must(
+    'deb neutral 1.0 all; mkdir -p /srv/signed/foreign/pool; mv /srv/repo/pool/neutral_1.0_all.deb /srv/signed/foreign/pool/',
+  );
+  await archive('foreign', { archs: 'armhf' });
+  select(['signed-tool', 'neutral'], spare, foreign);
+  await added();
+  expect(await apply()).toMatchObject({
+    outcome: 'verified',
+    steps: [{ action: 'install', key: 'neutral:arm64' }],
+  });
+  select(['signed-tool', 'neutral'], spare);
+  await stays('neutral:arm64');
+  note('a retired source is declared again, and supplies a package for all from a foreign index');
+
+  // While the package of the source goes, a newer version of another one waits.
+  await must(
+    'deb signed-tool 2.0 arm64; mv /srv/repo/pool/signed-tool_2.0_arm64.deb /srv/signed/spare/pool/',
+  );
+  await archive('spare');
+  await refresh();
+  select(['signed-tool', 'neutral'], spare, foreign);
+  expect((await plan()).steps).toMatchObject([
+    { action: null, key: 'neutral:arm64' },
+    { action: 'upgrade', key: 'signed-tool:arm64' },
+  ]);
+  select(['signed-tool'], spare);
+  expect((await plan()).steps).toMatchObject([
+    {
+      action: null,
+      key: 'signed-tool:arm64',
+      reason: expect.stringContaining('waits for the retirement of the source tools'),
+    },
+    { action: 'uninstall', key: 'neutral:arm64', privileged: true },
+  ]);
+  await native();
+  const kept = await trust();
+  expect(await apply()).toMatchObject({
+    outcome: 'verified',
+    steps: [{ action: 'uninstall', key: 'neutral:arm64', outcome: 'verified' }],
+  });
+  expect(await native()).toEqual({ log: ['remove neutral:all 1.0 <none>'], unfinished: [] });
+  expect(await trust()).toEqual(kept);
+  expect(await version('signed-tool')).toBe('1.0');
+  await leaves({ lists: 'complete', packages: {} });
+  expect((await apply()).outcome).toBe('verified');
+  expect(await trust()).toEqual(without(kept, file, record));
+  expect((await plan()).steps).toMatchObject([{ action: 'upgrade', key: 'signed-tool:arm64' }]);
+  note('a dropped package is uninstalled first, and a newer version waits for the retirement');
+
+  // A package that is handed back stays, and no longer keeps the source.
+  select(['signed-tool', 'neutral'], spare, foreign);
+  await added();
+  expect((await apply()).steps).toMatchObject([
+    { action: 'install', key: 'neutral:arm64', outcome: 'verified' },
+    { action: 'upgrade', key: 'signed-tool:arm64', outcome: 'verified' },
+  ]);
+  select(['signed-tool'], spare);
+  const settled = await trust();
+  const owned = await database();
+  expect(await apply(true)).toMatchObject({
+    outcome: 'verified',
+    steps: [{ action: 'hand-back', key: 'neutral:arm64', outcome: 'verified' }],
+  });
+  expect(await trust()).toEqual(settled);
+  expect(recorded()).toEqual(['signed-tool:arm64', 'source/spare', 'source/tools']);
+  await leaves({ lists: 'complete', packages: {}, pending: null });
+  note('a package that was handed back stays installed, and its source can go');
+
+  // The source file cannot be deleted, so the retirement stops after its mark.
+  await must(`chattr +i ${file}`);
+  expect(await apply()).toMatchObject({
+    outcome: 'uncertain',
+    steps: [{ action: 'retire', outcome: 'uncertain' }],
+  });
+  await must(`chattr -i ${file}`);
+  expect(without(await trust(), record)).toEqual(without(settled, record));
+  expect(await must(`cat ${record}`)).toContain('"retiring"');
+  const halfway = await leaves({
+    active: { uri: foreign.uri },
+    lists: 'complete',
+    packages: {},
+    pending: expect.any(String),
+  });
+
+  // A frozen file system holds the deletion. Its process is killed there, and the file goes at the
+  // thaw, so nobody is left to delete the record.
+  const mark = async () => must(`sha256sum ${record}`);
+  const marked = await mark();
+  await must(`truncate -s 16M /srv/parts.img; mkfs.ext4 -q /srv/parts.img; mount -o loop /srv/parts.img /mnt
+rmdir /mnt/lost+found; cp -a /etc/apt/sources.list.d/. /mnt/; umount /mnt
+mount -o loop /srv/parts.img /etc/apt/sources.list.d; fsfreeze -f /etc/apt/sources.list.d`);
+  const held = applyPlan(w.state, 'apt', halfway.planId!);
+  await expect.poll(mark, { timeout: 20_000 }).not.toBe(marked);
+  await must(`test -e ${file}; systemctl stop handspike-agent
+systemctl kill --kill-whom=all --signal=KILL 'handspike-privileged@*'; fsfreeze -u /etc/apt/sources.list.d`);
+  expect((await held).outcome).toBe('owed');
+  await status('disconnected');
+  await must('systemctl start handspike-agent');
+  expect(await ended()).toMatchObject({
+    needsReview: true,
+    outcome: 'uncertain',
+    steps: [{ action: 'retire', key: 'source/tools', outcome: 'uncertain' }],
+  });
+  expect(without(await trust(), record)).toEqual(without(settled, file, record));
+  expect(await must(`cat ${record}`)).toContain('"retiring"');
+  expect(await database()).toBe(owned);
+  expect(recorded()).toContain('source/tools');
+  await leaves({ active: null, lists: 'none', packages: {}, pending: expect.any(String) });
+  expect(await apply()).toMatchObject({
+    outcome: 'verified',
+    steps: [{ action: 'retire', outcome: 'verified' }],
+  });
+  expect(await trust()).toEqual(without(settled, file, record));
+  expect(await database()).toBe(owned);
+  expect(await states('neutral', 'signed-tool')).toEqual([
+    'neutral installed',
+    'signed-tool installed',
+  ]);
+  expect(recorded()).toEqual(['signed-tool:arm64', 'source/spare']);
+  expect(await plan()).toMatchObject({ planId: null, steps: [{ action: null }] });
+  // Each check of a dropped source removes its private folder of links.
+  expect(await must('ls -d /tmp/handspike-sources-* 2>/dev/null || true')).toBe('');
+  note('an interrupted retirement shows what it left, and a new review finishes it');
+}
+
 async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
   await guest(rig, machine).must(prepare);
-  const { must, w, apply, plan, bundle, status, ended, note, states } = await aptNode(
-    rig,
-    machine,
-    binary,
-  );
+  const node = await aptNode(rig, machine, binary);
+  const { must, w, apply, plan, bundle, status, ended, note, states } = node;
   await must(publish);
   const exportKey = async (name: string) =>
     must(`gpg --homedir /srv/keys --armor --export ${name}`);
@@ -205,10 +523,11 @@ test -z "$(find /var/lib/apt/lists -name '127.0.0.1*binary-armhf_Packages*' -pri
   note(
     'overlap, failed key retirement against cached indexes and recovery left unrelated lists and keys intact',
   );
+  await retires(node, next);
 }
 
 test.runIf(enabled)(
-  'apt verifies a signed source before reviewing its packages',
+  'apt verifies a signed source before reviewing its packages, and retires it when nothing needs it',
   async () => onGuests(prove),
   420_000,
 );
