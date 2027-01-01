@@ -336,7 +336,8 @@ systemd-run -q --collect --unit=maintenance unattended-upgrade`);
       String.raw`find /var/lib/apt/lists ! -type d ! -name lock -printf '%p %s %T@\n' | sort | sha256sum`,
     );
   const withSetting = async (setting: string, version: string) => {
-    await must(`for p in a b; do deb share-$p ${version} arm64; done; index
+    await must(String.raw`for p in a b; do deb share-$p ${version} arm64; done
+deb phase ${version} arm64 'Phased-Update-Percentage: 0\n'; index
 deb unseen ${version} arm64; sed '/^apt-get update/d' /usr/local/sbin/index | bash; echo '${setting}' > ${site}`);
     const before = await lists();
     const phased = { action: null, held: true, reason: expect.stringContaining(held.phase) };
