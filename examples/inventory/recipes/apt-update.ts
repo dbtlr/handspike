@@ -2,7 +2,7 @@ import { defineTasks } from '@handspike/api/recipe.js';
 import type { Item, ItemResult, Step, TaskContext } from '@handspike/api/recipe.js';
 import { z } from 'zod';
 
-import { assess, objection, state, managedPackages } from './apt-changes.js';
+import { assess, objection, plan, state, managedPackages } from './apt-changes.js';
 import {
   compare,
   input,
@@ -64,6 +64,13 @@ async function readNode(
   if (review) {
     if ('blocked' in review) {
       return { blocked: review.blocked };
+    }
+    if (!review.step) {
+      // Only packages keep the dropped sources, and the plan that uninstalls them can stop too.
+      const uninstall = await plan(reader, { groups, handBack: false, managed: all });
+      if ('blocked' in uninstall) {
+        return { blocked: brief(uninstall.blocked) };
+      }
     }
     const [dropped] = review.dropped;
     return {

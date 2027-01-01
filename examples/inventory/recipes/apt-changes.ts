@@ -327,7 +327,7 @@ function unlisted(key: string, architecture: string): Package {
   };
 }
 
-async function plan(reader: Reader, { groups, handBack, managed: all }: Context) {
+export async function plan(reader: Reader, { groups, handBack, managed: all }: Context) {
   const managed = managedPackages(all);
   const review = handBack ? undefined : await reviewSources(reader, groups, all);
   if (review && 'blocked' in review) {

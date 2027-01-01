@@ -940,7 +940,7 @@ test('an unfinished refresh of a dropped source does not hold back the uninstall
 
 /** A verified source that nothing needs, and the reviewed step that retires it. */
 async function retirable(...others: (typeof tools)[]) {
-  const node = fixture();
+  const node = fixture({ simulations: { 'install tool:arm64-': gone('tool') } });
   const managed = await node.verify(tools, ...others);
   const retire = async (extra = {}) => node.drop([], managed, extra);
   const planned = async () => {
@@ -1196,6 +1196,52 @@ test('the task is refused until every dropped source is retired', async () => {
   expect(await update()).toEqual(first);
   expect(await retire()).toMatchObject({ steps: [{ action: 'release' }] });
 });
+
+test.each([
+  [
+    'dpkg has unfinished work',
+    'install ok half-configured',
+    gone('tool'),
+    /^dpkg has unfinished work: .* Repair it first\.$/u,
+  ],
+  [
+    'apt would do more than uninstall',
+    ok,
+    gone('tool', 'kept'),
+    /^Apt would remove kept:arm64, .* Hand back the package whose uninstall causes it\.$/u,
+  ],
+])(
+  'the task gives the reason of a plan for dropped sources that stops because %s',
+  async (_case, status, simulation, reason) => {
+    const { drop, reports, task, verify } = fixture({
+      packages: [
+        ['kept', 'arm64', ok, '1.0'],
+        ['tool', 'arm64', status, '1.0'],
+      ],
+      simulations: { 'install tool:arm64-': simulation },
+    });
+    const managed = { ...(await verify(tools)), 'tool:arm64': record };
+    reports[alone] = offer('1.0', signed);
+    const stopped = await drop([], managed);
+    expect(stopped).toMatchObject({ kind: 'blocked', reason: expect.stringMatching(reason) });
+    expect(
+      await task(
+        { base: { packages: [] } },
+        {
+          allowApply: true,
+          input: {},
+          known: {},
+          managed,
+          name: 'update',
+          otherGroups: {},
+          preview: true,
+          schedule: null,
+          settings: {},
+        },
+      ),
+    ).toEqual({ kind: 'blocked', reason: 'reason' in stopped ? stopped.reason : undefined });
+  },
+);
 
 test('a handback leaves every source and its record alone', async () => {
   const { calls, drop, file, managed, saved, views } = await retirable();
