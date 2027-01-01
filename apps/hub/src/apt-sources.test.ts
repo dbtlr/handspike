@@ -897,6 +897,35 @@ test('unfinished work of dpkg still stops a plan that only uninstalls', async ()
   });
 });
 
+test('the reason for unfinished work of dpkg names the repair for the longest names', async () => {
+  const half = 'install ok half-configured';
+  for (const [length, named] of [
+    [200, /: c+:arm64 \(half-configured\) and 2 more\./u],
+    [500, /: 3 of the packages\./u],
+  ] as const) {
+    const { drop, reports, verify } = fixture({
+      packages: [
+        ['tool', 'arm64', ok, '1.0'],
+        ...['c', 'd', 'e'].map((start): [string, string, string, string] => [
+          start.repeat(length),
+          'arm64',
+          half,
+          '1.0',
+        ]),
+      ],
+    });
+    // eslint-disable-next-line no-await-in-loop
+    const managed = { ...(await verify(tools)), 'tool:arm64': record };
+    reports[alone] = offer('1.0', signed);
+    // eslint-disable-next-line no-await-in-loop
+    const reply = (await drop([], managed)) as { kind: string; reason: string };
+    expect(reply.kind).toBe('blocked');
+    expect(reply.reason.length).toBeLessThanOrEqual(512);
+    expect(reply.reason).toMatch(named);
+    expect(reply.reason).toMatch(/^dpkg has unfinished work: .* Repair it first\.$/u);
+  }
+});
+
 test('an unfinished refresh of a dropped source does not hold back the uninstall of its packages', async () => {
   const { change, drop, host, preview, reports } = fixture({
     simulations: { 'install tool:arm64-': gone('tool') },

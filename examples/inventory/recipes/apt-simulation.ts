@@ -1,6 +1,14 @@
 import type { z } from 'zod';
 
-import { compare, isAbsent, memoryOnly, readIndexes, readSources, some } from './apt-native.js';
+import {
+  compare,
+  isAbsent,
+  memoryOnly,
+  naming,
+  readIndexes,
+  readSources,
+  some,
+} from './apt-native.js';
 import type { Package, Reader } from './apt-native.js';
 import { keepConfiguration, keepLists, plainOutput } from './apt-transaction.js';
 import type { target } from './apt-transaction.js';
@@ -10,9 +18,13 @@ import type { target } from './apt-transaction.js';
 /** Why no apt command may run, or undefined when dpkg has finished its work. */
 export function unfinishedWork(packages: Package[]) {
   const unfinished = packages.filter((row) => !row.installed && !isAbsent(row));
-  const list = some(unfinished.map((row) => `${row.key} (${row.status})`));
   return unfinished.length
-    ? `dpkg has unfinished work: ${list}. Any apt command would act on it. Repair it first.`
+    ? naming(
+        unfinished.map((row) => `${row.key} (${row.status})`),
+        `${unfinished.length} of the packages`,
+        (list) =>
+          `dpkg has unfinished work: ${list}. Any apt command would act on it. Repair it first.`,
+      )
     : undefined;
 }
 
