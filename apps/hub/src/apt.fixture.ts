@@ -156,7 +156,9 @@ export function setup(world: Partial<World>, repositories?: Reader['repositories
     otherGroups = {},
     ...request
   }: { groups: Record<string, string[]> } & Pick<TaskRequest, 'managed'> &
-    Partial<Pick<TaskRequest, 'input' | 'item' | 'otherGroups' | 'schedule'>>) =>
+    Partial<
+      Pick<TaskRequest, 'input' | 'item' | 'otherGroups' | 'schedule' | 'scheduleNamesNode'>
+    >) =>
     task(Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, { packages: v }])), {
       allowApply: true,
       input: {},

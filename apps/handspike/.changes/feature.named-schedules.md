@@ -1,0 +1,3 @@
+- Limit a schedule to the Nodes that it names with `"on": { "nodes": ["node-a"] }` in `fleet.json`. When the list drops a Node, the Hub withdraws the runs that the schedule still owes to it, also while the Node is away. A schedule without a list covers every target of its recipe as before. Update the Agent of a Node before you name it, because an older one does not answer such a run.
+- Upgrade managed apt packages on a schedule with the apt example, on Nodes that the schedule names. The task `update` keeps the checks and holds of a request, and refuses a schedule that does not name the Node.
+- Let a recipe require a named Node with the new field `scheduleNamesNode` in the context of its tasks.

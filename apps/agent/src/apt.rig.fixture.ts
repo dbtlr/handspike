@@ -25,7 +25,7 @@ const root = resolve(import.meta.dirname, '../../..');
 // `deb name version architecture [control lines]` makes a package, with a debconf script that leaves
 // a trace and the postinst in /srv/post/<name>, if any. `index` publishes all of them. `race` holds
 // the lock of dpkg until the recipe has planned and its apt waits, and then runs a command.
-const tools = String.raw`
+export const packageTools = String.raw`
 mkdir -p /srv/off /srv/repo/pool /srv/post /srv/out
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades 2>/dev/null || true
 for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do if [ -f "$f" ]; then mv "$f" /srv/off/; fi; done
@@ -62,16 +62,73 @@ X
 chmod 755 /usr/local/sbin/*; dpkg --add-architecture armhf
 deb bystander 1.0 arm64; index; apt-get install -y -q bystander >/dev/null`;
 
+/** Make the keys `old` and `new`. Run it before `packageTools`, because it can install GnuPG. */
+export const signingKeys = String.raw`
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades 2>/dev/null || true
+if ! command -v gpg >/dev/null || ! command -v gpg-agent >/dev/null; then
+  apt-get -qq update
+  DEBIAN_FRONTEND=noninteractive apt-get -qq --no-install-recommends install -y gpg gpg-agent
+fi
+mkdir -m700 /srv/keys
+for key in old new; do
+  gpg --homedir /srv/keys --batch --pinentry-mode loopback --passphrase '' --quick-gen-key "$key@example.com" ed25519 sign 0
+done`;
+/** Serve `signed-tool` from a signed archive on loopback. `/srv/index` and `/srv/sign <key>` publish it again. */
+export const signedArchive = String.raw`
+deb signed-tool 1.0 arm64
+mkdir -p /srv/signed/pool
+mv /srv/repo/pool/signed-tool_1.0_arm64.deb /srv/signed/pool/
+sed -e 's|/srv/repo|/srv/signed|g' -e 's/lab/any-version/g' -e '/^apt-get update/d' /usr/local/sbin/index > /srv/index
+bash /srv/index
+cat > /srv/sign <<'SH'
+set -e
+cd /srv/signed/dists/any-version
+gpg --homedir /srv/keys --batch --yes --local-user "$1@example.com" --clearsign --output InRelease Release
+SH
+bash /srv/sign old
+cat > /etc/systemd/system/publisher.service <<'UNIT'
+[Service]
+WorkingDirectory=/srv/signed
+ExecStart=/usr/bin/python3 -m http.server 8042 --bind 127.0.0.1
+UNIT
+systemctl daemon-reload
+systemctl start publisher`;
+
 /** A format of dpkg-query, whose fields look like those of a template. */
 export const fields = (text: string) =>
   `-f='${text.replaceAll('<', '${').replaceAll('>', '}')}\\n'`;
+
+/** Copy the shipped recipes into a fleet folder. */
+export const copyRecipes = (fleet: string) =>
+  cpSync(join(root, 'examples/inventory/recipes'), join(fleet, 'recipes'), { recursive: true });
+
+/** The digest of the apt recipe, as an operator prints it to approve it. */
+export async function aptBundle(fleet: string) {
+  const main = resolve(import.meta.dirname, '../../hub/src/main.ts');
+  const program = processHandle().program[0]!;
+  const { text } = await run([program, main, 'bundle', 'apt', '--fleet', fleet]);
+  return z.object({ bundle: z.string() }).parse(JSON.parse(text)).bundle;
+}
+
+/** What dpkg itself recorded since the last call, and every package that is not plainly installed. */
+export const nativeLog = (must: (script: string) => Promise<string>) => async () => {
+  const [log, state] = (
+    await must(
+      `grep -hE ' (install|upgrade|remove) ' /var/log/dpkg.log | cut -d' ' -f3- | sort; echo ==; dpkg-query -W ${fields('<Package>:<Architecture> <db:Status-Abbrev>')} | grep -vE ' ([hi]i|rc) *$' || true; : > /var/log/dpkg.log`,
+    )
+  ).split('==');
+  return {
+    log: log!.trim().split('\n').filter(Boolean),
+    unfinished: state!.trim().split('\n').filter(Boolean),
+  };
+};
 
 /** Pair the machine with a Hub, install its Agent and give it the repository. Approve nothing. */
 export async function aptNode(rig: Rig, machine: Machine, binary: Uint8Array) {
   const { install, must } = guest(rig, machine);
   const note = (text: string) => processHandle().stderr.write(`${machine.kind}: ${text}\n`);
   const w = workspace();
-  cpSync(join(root, 'examples/inventory/recipes'), join(w.fleet, 'recipes'), { recursive: true });
+  copyRecipes(w.fleet);
   // What the recipe manages stays selected, so that a case proposes only its own changes.
   const managed = new Set<string>();
   const declare = (declared: Record<string, string[]>, on?: { tagsAny: string[] }) => {
@@ -92,23 +149,14 @@ export async function aptNode(rig: Rig, machine: Machine, binary: Uint8Array) {
   await request(w.state, 'node-a');
   await Promise.all([
     install({ hub: hub.origin, pair: join(w.state, 'pairings/node-a.json') }, binary),
-    must(tools),
+    must(packageTools),
   ]);
   const status = async (wanted: string) =>
     expect
       .poll(async () => (await readStatus(w.state))[0]?.status, { timeout: 40_000 })
       .toBe(wanted);
   await status('connected');
-  const main = resolve(import.meta.dirname, '../../hub/src/main.ts');
-  const { text } = await run([
-    processHandle().program[0]!,
-    main,
-    'bundle',
-    'apt',
-    '--fleet',
-    w.fleet,
-  ]);
-  const { bundle } = z.object({ bundle: z.string() }).parse(JSON.parse(text));
+  const bundle = await aptBundle(w.fleet);
 
   const plan = async (handBack = false) =>
     (await planChanges(w.state, 'apt', 'node-a', handBack)).entries[0]!;
@@ -138,18 +186,7 @@ export async function aptNode(rig: Rig, machine: Machine, binary: Uint8Array) {
     expect(planId, reason).not.toBeNull();
     return acted(await applyPlan(w.state, 'apt', planId!));
   };
-  /** What dpkg itself recorded since the last call, and every package that is not plainly installed. */
-  const native = async () => {
-    const [log, state] = (
-      await must(
-        `grep -hE ' (install|upgrade|remove) ' /var/log/dpkg.log | cut -d' ' -f3- | sort; echo ==; dpkg-query -W ${fields('<Package>:<Architecture> <db:Status-Abbrev>')} | grep -vE ' ([hi]i|rc) *$' || true; : > /var/log/dpkg.log`,
-      )
-    ).split('==');
-    return {
-      log: log!.trim().split('\n').filter(Boolean),
-      unfinished: state!.trim().split('\n').filter(Boolean),
-    };
-  };
+  const native = nativeLog(must);
   await native();
   /** Everything that dpkg knows, to show that a refusal changed nothing. */
   const database = async () =>

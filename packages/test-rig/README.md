@@ -100,6 +100,16 @@ handspike-rig-linux-1a2b3c4d (linux)
 
 The rig reads host keys inside the test machine so its own `known_hosts` trusts them before the first login. The `ssh` line is the command the rig itself logs in with: it trusts only the rig's `known_hosts`, not the Mac's own SSH configuration or known hosts, and never offers a key.
 
+To run a script as root on a Linux test machine by hand, pipe it in:
+
+```sh
+tart exec -i handspike-rig-linux-1a2b3c4d sudo bash -s < script.sh
+```
+
+- Do not redirect the standard input of the script inside the script. `bash -s` reads its next line from there, so the script ends at once.
+- Stop every background process before the script ends. One that is left keeps the pipe open, and the command hangs.
+- Write long output to a file on the test machine, and read that file afterwards.
+
 ## State
 
 The rig keeps its state in `.scratch/test-rig/` at the repository root, which git ignores. Each file is readable only by its owner.
@@ -163,7 +173,13 @@ With `guest`, `down` removes the test machine with exactly that name and touches
 
 ## Tests
 
-Leave `HANDSPIKE_RIG` unset for `bun run verify`. Only run the real integration test on an idle rig host. No other checkout can use the rig during this test. Do not run package test suites beside a rig test: they compete for the same Mac, and either can run out of time.
+Leave `HANDSPIKE_RIG` unset for `bun run verify`. Only run the real integration test on an idle rig host. No other checkout can use the rig during this test. Do not run package test suites beside a rig test: they compete for the same Mac, and either can run out of time. Work that you did not start here counts too. A push to an open pull request can start a verify run on the same Mac, and a reviewer in another checkout can run tests there. So run the rig tests before you open the pull request, or wait until that work has ended.
+
+Keep the whole output of each rig run in a file until you have judged the run. A failure that does not repeat cannot be explained from its last lines:
+
+```sh
+HANDSPIKE_RIG=1 bun --bun vp test --run src/privileged.rig.test.ts > ../../.scratch/privileged-rig.log 2>&1
+```
 
 When you add or change a rig test, break the part it covers once and see the test fail. Otherwise it can pass because something else produced the expected result.
 
@@ -201,6 +217,12 @@ The apt update test starts the same rig and lets the task `update` of the shippe
 
 ```sh
 HANDSPIKE_RIG=1 bun --bun vp test --run src/apt-update.rig.test.ts
+```
+
+The apt schedule test starts the same rig and pairs both guests with one Hub, whose clock it moves. The schedule of the shipped recipe names one of them, and then the other. It checks which Node upgrades, missed and owed runs, restarts, a Node that the schedule stops naming while it is away, a managed repository and the automatic updates of the system. It takes about three minutes, and needs network access to install GnuPG in a guest that lacks it. Run it from `apps/agent`, also on an idle rig host:
+
+```sh
+HANDSPIKE_RIG=1 bun --bun vp test --run src/apt-schedule.rig.test.ts
 ```
 
 CI leaves `HANDSPIKE_RIG` unset because it runs on Linux without Tart.

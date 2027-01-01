@@ -209,7 +209,8 @@ export const changes=defineChanges({
   return { ...w, apply, history, marker, preview, sourceText: source };
 }
 
-// `act` reads its script from a file: one line per item, `key outcome`.
+// `act` reads its script from a file: one line per item, `key outcome`. With `named` it requires a
+// schedule that names the Node, as a recipe does.
 export async function taskSetup() {
   const w = await changeSetup();
   const script = join(w.dir, 'script');
@@ -226,10 +227,11 @@ const log=text=>appendFileSync(${JSON.stringify(log)},text+'\\n')
 export const tasks=defineTasks({
  input:z.strictObject({label:z.string()}), state:z.string(), settings:z.strictObject({x:z.number().default(1)}),
  tasks:{
-  act:{ input:z.strictObject({tag:z.string().default('')}),
-   async plan(c,i){ log('plan '+i.tag+c.preview); if(lines()[0][0]==='blocked') return {blocked:'Not today.'}
+  act:{ input:z.strictObject({named:z.boolean().default(false),tag:z.string().default('')}),
+   async plan(c,i){ log('plan '+i.tag+c.preview); if(i.named&&c.schedule&&!c.scheduleNamesNode) return {blocked:'Name this Node.'}; if(lines()[0][0]==='blocked') return {blocked:'Not today.'}
      return lines().map(([key,o])=>o==='held'||o==='quiet'?{key,action:null,before:1,reason:o,...(o==='held'?{held:true}:{})}:{key,action:'go',before:1,reason:o})},
-   async apply(item,c){ log('go '+item.key+' '+JSON.stringify(c.managed))
+   async apply(item,c,i){ if(i.named&&c.schedule&&!c.scheduleNamesNode) return {outcome:'failed',reason:'Name this Node.'}
+     log('go '+item.key+' '+JSON.stringify(c.managed))
      while(item.reason==='wait'&&!existsSync(${JSON.stringify(join(w.dir, 'go'))})) await Bun.sleep(20)
      if(item.reason==='throw') throw new Error('private')
      if(item.reason==='failed') return {outcome:'failed',reason:'No.',also:[{key:'dep',before:1,after:2}]}

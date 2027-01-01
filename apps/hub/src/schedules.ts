@@ -155,7 +155,7 @@ export function scheduler({
     if (!c || !waits()) {
       return;
     }
-    const targets = await listTargets(workspace, c.recipe).catch(() => null);
+    const targets = await listTargets(workspace, c.recipe, c.name).catch(() => null);
     // Check again after the read. An edit in the meantime drops this run.
     await tick();
     if (!waits() || !targets || invalid || broken.has(c.recipe)) {
@@ -261,6 +261,7 @@ export function scheduler({
       cursors.delete(key);
       return true;
     }
+    work.withdrawUnnamed(c.recipe, next);
     if (c.waiting !== null || running.has(key)) {
       note(c, 'skipped', times, 'The previous run of this schedule had not finished.');
     } else if (times.length) {

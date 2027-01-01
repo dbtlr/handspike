@@ -275,6 +275,8 @@ export type TaskContext<G, S, C> = {
   otherGroups: string[];
   preview: boolean;
   schedule: string | null;
+  /** Whether that schedule has a list of Nodes that names this one. False for a request. */
+  scheduleNamesNode: boolean;
   settings: C;
 };
 type Moved<S> = { key: string; before: Item['before']; after: Item['before']; state?: S };
@@ -377,6 +379,7 @@ export function defineTasks<
       otherGroups: Object.keys(inputs.parse(request.otherGroups)),
       preview: request.preview,
       schedule: request.schedule,
+      scheduleNamesNode: request.schedule !== null && request.scheduleNamesNode === true,
       settings: recipe.settings.parse(request.settings),
     }));
     if (!context) {

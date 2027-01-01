@@ -27,6 +27,7 @@ Owed work follows the workspace as it stands when it runs, never a saved copy. A
 - An apply plans again on the Node and carries out that plan, or with exact review only the approved steps. If the review or the new plan has a [privileged action](privileged.md#how-a-privileged-change-runs), every action must equal a reviewed step on every field, in the reviewed order, and the code, inputs, account and managed records must be the reviewed ones. A package dropped twice, or added and dropped, while the Node was away ends as `fleet.json` now says. Every other edit made since then applies too, including a removal. A reviewed plan that only waits for a busy Hub is different: while its Node stays connected it [keeps its exact steps](changes.md#nodes-that-are-away).
 - A task plans again with the current groups, settings and managed items. A [privileged task](privileged.md#how-a-privileged-task-runs) needs the approval that the Node has then. An update of a package that is no longer installed or managed is held, never reinstalled.
 - If the workspace is invalid, the recipe does not build, the recipe’s schema rejects a group input, the settings or a managed record, or the Node’s definition is missing, the work stays owed until that is repaired. Nothing is removed because configuration is missing. With exact review, before anything is sent, an edited group input ends the apply as `stale`, also when the schema rejects it.
+- If the schedule that asked for a run has a [list of Nodes](tasks.md#name-the-nodes-of-a-schedule) that does not name this Node, the run is [withdrawn](#end-a-schedules-authority).
 - If the recipe no longer targets the Node, the entry ends. An apply ends only if the recipe also manages nothing there, because it still has items to remove otherwise. With exact review, a withdrawal that came after the review ends the apply in both cases. A withdrawal that was itself reviewed runs as approved.
 
 ### When work ends early
@@ -76,7 +77,7 @@ A [privileged change](privileged.md#when-the-agent-stops-during-a-change) is the
 
 Four things withdraw an entry that has not ended: an operator cancels it, a newer request replaces it, a handback before it ended without releasing everything it should, or its schedule loses its authority. The Hub sends nothing more for a withdrawn entry. What happens to it depends on what was sent before:
 
-- If no action was sent, it ends at once. A cancelled or replaced request, or one behind such a handback, ends as `cancelled`, a schedule’s older time as `missed`, and a schedule that changed as `skipped`.
+- If no action was sent, it ends at once. A cancelled or replaced request, or one behind such a handback, ends as `cancelled`, a schedule’s older time as `missed`, and a schedule that changed or whose list does not name the Node as `skipped`.
 - If every action sent has a result, it ends at once as `cancelled` and keeps those results.
 - If an action has no result yet, the entry stays `owed`, with a reason that says it was withdrawn. The Hub collects that result from the Node and the entry ends as `cancelled`. If a transaction [gave a reason](changes.md#recipe-interface), it follows the one of the withdrawal. If the result is lost, the step and the entry end as `uncertain`. The Hub does not plan again.
 
@@ -97,5 +98,11 @@ A newer time of a schedule replaces what an older time of it still owes to that 
 ### End a schedule’s authority
 
 A schedule is authority only while the workspace holds it. If its time, zone or tasks change, or it is removed, the runs it still owes are withdrawn. An invalid workspace changes nothing until it is repaired.
+
+A schedule can [name the Nodes](tasks.md#name-the-nodes-of-a-schedule) that it covers. When it has a list that does not name a Node, the runs that it still owes to that Node are withdrawn, also while the Node is away. What it owes to other Nodes goes on.
+
+The Hub compares the schedules in the workspace with the runs they owe every few seconds, and again before it starts work and before each action. A run that it withdrew stays withdrawn. If you name the Node again later, its next run there is the next one that the Hub saves. The Hub does not see an edit that you undo before it looks, for example while it is stopped. The run then stays owed. To end a run for certain, [cancel](#cancel) it.
+
+A Node that the recipe itself no longer targets is different. Its run ends when the Node returns, if the recipe still does not target it then.
 
 A due time more than two minutes ahead of the Hub’s clock was decided while the clock was wrong. A run owed or waiting for such a time is withdrawn, and ends as `missed` if no action was sent. If the Hub had already started a run for that time, that run replaced an older one that a Node was owed, and the older one stays withdrawn. That Node can therefore lose a run that it was rightly owed. Due times that the Hub recorded while its clock was ahead [do not run](tasks.md#due-and-missed-times) when they come round, so the Node next runs the schedule at the first due time after them, or earlier if the schedule changes.

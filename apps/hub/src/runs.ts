@@ -7,7 +7,7 @@ import type { Item, Run, Runs, RunStep, TaskItemResult } from '@handspike/api/ta
 
 import type { connections } from './connections.js';
 import { knownSubjects, saveChecks } from './findings.js';
-import { definitionOf, readSchedules, resolveFleet } from './fleet.js';
+import { allowsNode, definitionOf, readSchedules, resolveFleet } from './fleet.js';
 import type { TaskCall, Workspace } from './fleet.js';
 import { ownerOf } from './journal.js';
 import type { JournalStore } from './journal.js';
@@ -138,6 +138,12 @@ export function withdrawRun(
   );
 }
 
+type Asked = {
+  item?: Item;
+  /** The schedule names the Node now. An older Agent never answers a request with this field. */
+  named?: boolean;
+  preview?: boolean;
+};
 function commandFor(context: HubContext, fleet: Fleet, target: Target, run: Run, recipe: string) {
   const { dir, journals } = context;
   const { authority, groups, node, otherGroups } = target;
@@ -145,7 +151,7 @@ function commandFor(context: HubContext, fleet: Fleet, target: Target, run: Run,
   const revision = createHash('sha256')
     .update(JSON.stringify([target.revision, otherGroups, fleet.settings, task, input]))
     .digest('hex');
-  return (preview: boolean, item?: Item): InventoryCommand => ({
+  return ({ item, named, preview }: Asked): InventoryCommand => ({
     authority,
     code: fleet.code,
     groups,
@@ -158,8 +164,9 @@ function commandFor(context: HubContext, fleet: Fleet, target: Target, run: Run,
       managed: ownerOf(journals.read(recipe), node)?.items ?? {},
       name: task,
       otherGroups,
-      preview,
+      preview: preview ?? false,
       schedule: trigger.kind === 'schedule' ? trigger.name : null,
+      scheduleNamesNode: named || undefined,
       settings: fleet.settings,
     },
   });
@@ -266,11 +273,18 @@ function block(context: HubContext, place: Place, reason: string): Progress {
   return 'blocked';
 }
 
-/** A schedule gives authority only while the workspace holds it. Returns why a run must stop. */
-async function checkSchedule(context: WorkContext, place: Place): Promise<Progress | undefined> {
-  const trigger = context.runs.findOwed(place.recipe, place.key)?.entry.trigger;
-  if (trigger?.kind !== 'schedule') {
-    return undefined;
+export const unnamed = 'The schedule does not name this Node.';
+/**
+ * A schedule gives authority only while the workspace holds it, and only on the Nodes of its list
+ * if it has one. Returns why a run must stop, or whether the list names the Node.
+ */
+async function checkSchedule(
+  context: WorkContext,
+  place: Place,
+): Promise<Progress | { named: boolean }> {
+  const { node, trigger } = context.runs.findOwed(place.recipe, place.key)?.entry ?? {};
+  if (!node || trigger?.kind !== 'schedule') {
+    return { named: false };
   }
   const configured = await readSchedules(context.workspace).catch(() => null);
   if (!configured || configured.invalid.has(place.recipe)) {
@@ -280,10 +294,12 @@ async function checkSchedule(context: WorkContext, place: Place): Promise<Progre
     (s) => s.recipe === place.recipe && s.name === trigger.name,
   );
   const { work } = context.runs.findOwed(place.recipe, place.key) ?? {};
-  if (work && now && definitionOf(now) === work.schedule) {
-    return undefined;
+  const stands = work && now && definitionOf(now) === work.schedule;
+  if (stands && allowsNode(now, node)) {
+    return { named: now.nodes !== undefined };
   }
-  withdrawRun(context, place, 'skipped', 'The schedule changed before it finished.');
+  const reason = stands ? unnamed : 'The schedule changed before it finished.';
+  withdrawRun(context, place, 'skipped', reason);
   return 'ended';
 }
 
@@ -299,9 +315,9 @@ async function act(context: WorkContext, { command, connection, place, target }:
     const left = () => context.runs.findOwed(place.recipe, place.key)?.entry.steps.find(isLeft);
     // An edit can land while the Node plans or acts. Each action needs its schedule's authority.
     // eslint-disable-next-line no-await-in-loop
-    const halted = left() && (await checkSchedule(context, place));
-    if (halted) {
-      return halted;
+    const standing = left() ? await checkSchedule(context, place) : { named: false };
+    if (typeof standing === 'string') {
+      return standing;
     }
     const step = left();
     if (!step) {
@@ -313,7 +329,7 @@ async function act(context: WorkContext, { command, connection, place, target }:
       return 'away';
     }
     const { outcome: _outcome, reasonForOutcome: _reason, also: _also, ...item } = step;
-    const next = command(false, item);
+    const next = command({ item, ...standing });
     const { authority, id, revision } = next;
     change(context, place, (draft) =>
       markSent(draft, { authority, id, keys: [step.key], revision }),
@@ -339,9 +355,9 @@ export async function advanceRun(context: WorkContext, place: Place): Promise<Pr
   };
   const blocked = (reason: string) => block(context, place, reason);
   const fleet = await resolveFleet(context.workspace, recipe).catch(() => null);
-  const halted = await checkSchedule(context, place);
-  if (halted) {
-    return halted;
+  const standing = await checkSchedule(context, place);
+  if (typeof standing === 'string') {
+    return standing;
   }
   const row = context.runs.findOwed(recipe, place.key);
   if (!row) {
@@ -367,7 +383,7 @@ export async function advanceRun(context: WorkContext, place: Place): Promise<Pr
     return 'away';
   }
   const command = commandFor(context, fleet, target, entry, recipe);
-  const first = command(false);
+  const first = command(standing);
   change(context, place, (draft) => {
     draft.entry.account = target.authority.account;
     draft.entry.reason = reasons.active;
@@ -472,7 +488,7 @@ export async function previewRun(
   const entries = await Promise.all(
     chosen({ ...request, targets: fleet.targets }).map(async (target): Promise<Run> => {
       const entry = newEntry(context, trigger, target)(crypto.randomUUID(), calls[0]!);
-      const command = commandFor(context, fleet, target, entry, recipe)(true);
+      const command = commandFor(context, fleet, target, entry, recipe)({ preview: true });
       const ended = (outcome: Run['outcome'], reason?: string): Run => {
         const { reason: _queued, ...rest } = entry;
         const { revision } = command;

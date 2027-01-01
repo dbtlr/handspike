@@ -36,9 +36,30 @@ Operator MCP offers the same commands, arguments and structured results. `--node
 - `timeZone` is an IANA name. It is required when any recipe has a schedule and has no default.
 - A schedule has a DNS-label name and exactly one of `daily` (`HH:MM`) and `every`. `every` is a number of hours that divides 24 or minutes that divides 60, such as `6h` or `30m`. Its times count from local midnight.
 - `run` is one task or a nonempty ordered list. An omitted `input` is `{}`.
+- `on` is optional and [names the Nodes](#name-the-nodes-of-a-schedule) that the schedule covers. Without it a schedule covers every Node that the recipe targets.
 - `settings` is optional JSON for the recipe’s tasks. An omitted `settings` is `{}`. Only the workspace can set it. A run request cannot override it.
 
 A local time that a clock change skips is due at the first valid minute after the gap. A repeated `daily` time is due at its first occurrence only. An `every` time is due at each occurrence. Two times that resolve to one instant are due once.
+
+### Name the Nodes of a schedule
+
+```json
+"nightly": {
+  "daily": "03:00",
+  "on": { "nodes": ["node-a"] },
+  "run": { "task": "update" }
+}
+```
+
+`on` takes only `nodes`, a nonempty list of Node names. Tags and the operating system cannot select the Nodes of a schedule. The schedule then covers a Node only when the list names it and the recipe targets it. The list narrows the recipe’s own selection and never widens it. Any recipe can use it, and some tasks [require it](#authority).
+
+- A name without a definition in `nodes` makes the entry of that recipe invalid, as in any selector.
+- A named Node that the recipe does not target gets no run and no history entry. When a schedule covers no Node when its run is saved, that run leaves no entry.
+- A due time covers the Nodes that the list names when its run is saved. So a run that [waited](#due-and-missed-times) uses the list as it stands when the wait ends, and a Node named in the meantime gets that run.
+- An edit of the list does not start the schedule again. Its times, a waiting run and the runs of the other Nodes go on.
+- When a schedule has a list that does not name a Node, the runs that it still owes to that Node are [withdrawn](owed.md#end-a-schedules-authority). This includes adding a list to a schedule that had none. Removing the whole `on` withdraws nothing, because the schedule then covers every target.
+
+Update the Hub and the Agents of the named Nodes before you add a list. An older Hub rejects the whole workspace. An older Agent does not answer a run of such a schedule. That run ends as `failed` after 30 minutes, and until then the Hub starts no other work. A schedule without `on` works with an older Agent as before.
 
 ## Authority
 
@@ -46,13 +67,15 @@ A local time that a clock change skips is due at the first valid minute after th
 | --- | --- |
 | A requested preview, or a requested task that only inspects | None. A preview with an item that needs root also needs the [setup for privileged changes](privileged.md#prepare-a-node) |
 | A requested task that acts | `--allow-apply` |
-| Any scheduled task | `--allow-apply --allow-scheduled` |
+| Any scheduled task | `--allow-apply --allow-scheduled`. Some tasks also need a schedule that names the Node |
 
 `--allow-scheduled` requires `--allow-apply`. The Agent announces both permissions, and the Hub and the Agent each check them. The Agent checks a schedule or an action before it loads recipe code. When a task starts, only the recipe knows whether the task acts, so the SDK helper checks the Agent’s own permission before it calls the recipe’s planner. These checks bound trusted recipes. As with inventory, they do not sandbox them.
 
 A recipe marks an item whose action needs root with `privileged: true`. Root on the Node must have approved the recipe code, the action and [the task by name](privileged.md#how-a-privileged-task-runs). Otherwise the Node refuses the plan of that task, also for a preview, and none of its actions runs.
 
-A schedule in a valid workspace is standing approval for the tasks it names. A task cannot take on or release management. The Hub refuses a result that would add a managed item or remove one. Adoption, installation, removal and handback stay in the reviewed plan. A withdrawn installation runs no tasks. A changed account or platform refuses the run, as it does for a plan.
+A recipe can require that one of its tasks runs on a schedule only when that schedule [names the Node](#name-the-nodes-of-a-schedule). The recipe’s code requires this, never the workspace, so leaving out the list cannot widen what runs. The Hub reads from the current workspace whether the schedule names the Node, before the task plans and again before each action, and the recipe [checks it each time](#task-interface), for a privileged action as root. For such a task, being a target of the recipe, a matching tag, another schedule and `--allow-scheduled` are not enough, alone or together. A request by an operator needs no list.
+
+A schedule in a valid workspace is standing approval for the tasks it names, on the Nodes that it covers. A task cannot take on or release management. The Hub refuses a result that would add a managed item or remove one. Adoption, installation, removal and handback stay in the reviewed plan. A withdrawn installation runs no tasks. A changed account or platform refuses the run, as it does for a plan.
 
 ## Task interface
 
@@ -67,6 +90,7 @@ type Context<G, S, C> = {
   managed: Record<string, S>
   settings: C
   schedule: string | null
+  scheduleNamesNode: boolean
   preview: boolean
 }
 type Moved = { key: string, before: Json, after: Json, state?: Json }
@@ -89,6 +113,8 @@ type Inspection<I, X> = {
 ```
 
 `defineTasks` takes `input` (the group schema), `state`, `settings` and a `tasks` map of actions and inspections. `otherGroups` names the configured groups that do not match this Node, so a recipe can tell a misspelled group from one selected elsewhere. All configured group inputs are validated, as they are for a plan.
+
+`schedule` is the name of the schedule that asked for the run, or null for a request by an operator. `scheduleNamesNode` is true only when that schedule has a list that [names this Node](#name-the-nodes-of-a-schedule). It is false for a schedule without a list and for a request. To require a named Node, refuse in `plan` and again in `apply` when `schedule` is set and `scheduleNamesNode` is not `true`. An older SDK in the workspace leaves the field out, and a missing value must refuse too. A refusal by the planner makes the run `refused`, unless it already has results from before an [interruption](owed.md#interrupted-work). Then it ends early with the [outcome of those results](owed.md#when-work-ends-early). A refusal by `apply` makes its step `failed`.
 
 An action’s planner returns every item it considered. An item with an action will run. `proposed` can hold what the action is meant to leave. Only an item with an action can have the mark `privileged`. A held item explains why it will not. Any other item needs nothing. Such an item may carry `state`, the record that matches what the planner found. The Hub uses it only to settle an action whose result was [lost](owed.md#interrupted-work), under the same rules as the `state` of a result, and never saves it in history. Keys are unique, and `__proto__` is refused as in [a plan](changes.md#recipe-interface). With `preview` the planner changes nothing on the machine, including the manager’s metadata. Otherwise it may refresh that metadata first.
 
@@ -164,7 +190,7 @@ The outcome of an entry is the first of these that applies:
 
 The Hub saves each result as it arrives, so an interruption loses at most the result of one action. While an action is in flight its step reads `uncertain`. A preview returns the same entries and is not saved. Its `steps` list every planner item, including those that `quiet` counts, all `unattempted`. A refused preview has no steps. An inspection has no preview, so that request is refused and changes no findings. A run does not spend a pending plan. The plan becomes stale if the run changed what it was reviewed against.
 
-`handspike run` returns `{ recipe, entries: Run[] }`. History returns previews, attempts, runs and unstarted schedules in the order they were recorded or started. A `--node` filter keeps schedule entries, because they concern every Node.
+`handspike run` returns `{ recipe, entries: Run[] }`. History returns previews, attempts, runs and unstarted schedules in the order they were recorded or started. A `--node` filter keeps schedule entries, because they belong to the schedule and not to one Node.
 
 ## Due and missed times
 
@@ -172,9 +198,9 @@ The Hub does one refresh, plan, apply or run at a time. A due schedule waits and
 
 A schedule that could not run runs once when it can. When no run was waiting and several of its times passed since the Hub last checked, for example because the Hub was stopped, its machine slept or the workspace was invalid, the latest one runs and the earlier ones are recorded as `missed`. A waiting run stays waiting through a restart and while its workspace is invalid or its record cannot be saved.
 
-One entry covers consecutive missed times of a schedule. The Hub looks back at most 31 days. A schedule starts counting when the Hub first reads it. If a clock correction brings back a time at or before that moment, the time runs only when the Hub reaches it within two minutes, and is otherwise recorded as `missed`. Changing its time, zone or tasks starts it again from that moment and drops a waiting run, which is recorded as `skipped`. Removing it does the same. This includes a change made while the Hub was stopped. The same change ends the runs of that schedule still [owed](owed.md#end-a-schedules-authority) to Nodes.
+One entry covers consecutive missed times of a schedule. The Hub looks back at most 31 days. A schedule starts counting when the Hub first reads it. If a clock correction brings back a time at or before that moment, the time runs only when the Hub reaches it within two minutes, and is otherwise recorded as `missed`. Changing its time, zone or tasks starts it again from that moment and drops a waiting run, which is recorded as `skipped`. Removing it does the same. This includes a change made while the Hub was stopped. The same change ends the runs of that schedule still [owed](owed.md#end-a-schedules-authority) to Nodes. An edit of [its Nodes](#name-the-nodes-of-a-schedule) does none of this, and ends only the runs owed to Nodes that its list does not name.
 
-A time is never decided twice for the same definition of a schedule. If the Hub’s clock was ahead and is corrected, the times it already ran or recorded as missed or skipped do not run when they come round. A change to the schedule starts it again, so a time that has only `missed` or `skipped` entries from before the change runs when it comes round. A time with any other outcome on any Node, also `refused` or `cancelled`, still never runs again. Runs still owed or waiting for a time that the corrected clock has not reached are [withdrawn](owed.md#end-a-schedules-authority).
+A time is never decided twice for the same definition of a schedule. If the Hub’s clock was ahead and is corrected, the times it already ran or recorded as missed or skipped do not run when they come round. The exception is a time whose run covered no Node. It left no entry, so it can run when it comes round. A change to the schedule starts it again, so a time that has only `missed` or `skipped` entries from before the change runs when it comes round. A time with any other outcome on any Node, also `refused` or `cancelled`, still never runs again. Runs still owed or waiting for a time that the corrected clock has not reached are [withdrawn](owed.md#end-a-schedules-authority).
 
 ## Findings
 
@@ -209,11 +235,41 @@ handspike run --state ./hub --recipe apt --task update --input '{"packages":["cu
 handspike history --state ./hub --recipe apt --node node-a
 ```
 
-`{}` means every package that this recipe manages on the Node. `packages` names some of them, in the form of a declaration. `groups` narrows them to the ones that those groups select. Give at most one of the two. An unknown group blocks the run on that Node. The recipe refuses this task for every schedule, also on a Node with `--allow-scheduled`.
+`{}` means every package that this recipe manages on the Node. `packages` names some of them, in the form of a declaration. `groups` narrows them to the ones that those groups select. Give at most one of the two. An unknown group blocks the run on that Node.
 
 A Node that is away is [owed](owed.md) the run. When it returns, the task plans there and upgrades to the versions offered then, not to those of an earlier preview.
 
 The task only upgrades. It never installs, removes, adopts or releases a package, changes no source or key, and never upgrades the whole system. The Node's automatic security updates go on beside it.
+
+### Upgrade on a schedule
+
+A schedule runs the same task with the same checks and holds as a request. This task requires a schedule that [names the Node](#name-the-nodes-of-a-schedule).
+
+To opt one Node in:
+
+1. Update the Hub, the Agent of the Node and the SDK in the workspace. With an older SDK the recipe refuses every schedule. An older Agent [does not answer](#name-the-nodes-of-a-schedule). A changed SDK makes another bundle, so [approve it](privileged.md#approve-a-bundle).
+2. Make sure that the recipe targets the Node, and that [a request](#apt-policy-in-the-example) works there. Root’s approval of the task covers requests and schedules alike, so there is nothing more to approve.
+3. Check that the Node refreshes its package lists, as described [below](#what-runs-and-what-is-held). A schedule does not refresh them either. Without a refresh it finds nothing new and ends as `unchanged`.
+4. Start the Agent with `--allow-apply --allow-scheduled`. This lets every recipe with a schedule run on that Node, so read the schedules of the other recipes first.
+5. Name the Node in the schedule:
+
+   ```json
+   "timeZone": "America/New_York",
+   "recipes": {
+     "apt": {
+       "groups": { "base": { "input": { "packages": ["curl"] } } },
+       "schedules": {
+         "nightly": { "daily": "03:00", "on": { "nodes": ["node-a"] }, "run": { "task": "update" } }
+       }
+     }
+   }
+   ```
+
+6. After the first due time, read `handspike history --state ./hub --recipe apt --node node-a`. Held upgrades wait there for [a review](changes.md#debian-and-ubuntu-policy-in-the-example).
+
+Other Nodes that the recipe targets keep upgrading on request only. A run of this task for a schedule without a list is `refused` on every Node. If the list is removed while a run is in progress, the upgrades that are left change nothing. They end as `failed`, or stay `unattempted` if the task has to plan again after an [interruption](owed.md#interrupted-work).
+
+To opt a Node out, remove its name from the list, also while the Node is away. If it is the last name, remove the schedule, because an empty list is invalid. The Hub then [withdraws](owed.md#end-a-schedules-authority) what the schedule still owes to the Node. An upgrade that was already sent finishes, and its result is recorded. Requests still work. To stop these on the Node too, approve the bundle again without `--task update`.
 
 ### What runs and what is held
 
@@ -243,7 +299,7 @@ The task never refreshes the package lists, also not in a run. It offers what th
 
 As root, the recipe trusts no part of the item. It reads the Node again and works out the transaction itself.
 
-1. Before anything else, also before it reports a package as already upgraded, it checks that the action is `upgrade`, that no schedule asked for the run, that the source checks above pass, that dpkg has no unfinished work, that the indexes are present, and that this run covers the package. The package must be installed, managed and selected by a group.
+1. Before anything else, also before it reports a package as already upgraded, it checks that the action is `upgrade`, that a schedule that asked for the run names this Node, that the source checks above pass, that dpkg has no unfinished work, that the indexes are present, and that this run covers the package. The package must be installed, managed and selected by a group.
 2. Every rule of [what runs and what is held](#what-runs-and-what-is-held) must hold again for what apt would do now, for the package and for each other one. The list in the item can only narrow that: apt may upgrade no package that the item does not list. One that is listed and has moved meanwhile may be missing.
 3. The package must still be as it was planned, and the offered version the same.
 4. It carries out the transaction with the [same check under the lock of dpkg](changes.md#how-a-change-runs) as a reviewed change. While apt holds that lock, the recipe also checks steps 1 to 3 again, because an offer or its phasing can change during the wait.

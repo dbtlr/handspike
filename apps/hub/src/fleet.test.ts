@@ -1,7 +1,11 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { makeScratchDirectory } from '@handspike/testing/scratch.js';
 import { expect, test } from 'vite-plus/test';
 
 import { readBrew } from '../../../examples/inventory/recipes/native.js';
-import { select } from './fleet.js';
+import { definitionOf, readSchedules, select } from './fleet.js';
 
 const nodes = {
   'node-a': { account: 'user', os: 'darwin', tags: ['dev'] },
@@ -29,6 +33,28 @@ test('the access parts of the fleet file change nothing for recipes, even when t
   const plain = select({ nodes, recipes }, 'sample');
   const access = { ...nodes, 'node-a': { ...nodes['node-a'], ssh: 'broken' } };
   expect(select({ devices: 'broken', nodes: access, recipes }, 'sample')).toEqual(plain);
+});
+
+test('a schedule can name its Nodes, which is no part of what starts it afresh', async () => {
+  const fleet = makeScratchDirectory('schedules');
+  const read = async (change: object, other = {}) => {
+    const nightly = { daily: '03:00', run: { task: 'update' }, ...change };
+    const recipes = { other: { groups: {} }, sample: { groups: {}, schedules: { nightly } } };
+    const config = { nodes, recipes: { ...recipes, ...other }, timeZone: 'UTC' };
+    writeFileSync(join(fleet, 'fleet.json'), JSON.stringify(config));
+    return readSchedules({ fleet });
+  };
+  const plain = await read({});
+  const named = await read({ on: { nodes: ['node-a'] } });
+  expect(plain.schedules[0]!.nodes).toBeUndefined();
+  expect(named.schedules[0]!.nodes).toEqual(['node-a']);
+  expect(definitionOf(named.schedules[0]!)).toBe(definitionOf(plain.schedules[0]!));
+  // A missing Node makes only the entry of its recipe invalid, as in any selector.
+  expect((await read({ on: { nodes: ['node-d'] } })).invalid).toEqual(new Set(['sample']));
+  for (const on of [{}, { nodes: [] }, { tagsAny: ['dev'] }, { nodes: ['node-a'], os: 'linux' }]) {
+    // eslint-disable-next-line no-await-in-loop
+    await expect(read({ on })).rejects.toThrow();
+  }
 });
 
 const data: Record<string, string> = {

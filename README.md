@@ -52,7 +52,7 @@ By default a task upgrades only packages that a reviewed plan already adopted or
 2. Run the same command without `--preview`. The Agent needs `--allow-apply`. The result lists each upgrade, anything held back and other packages that moved with it.
 3. Run `handspike run --state ./hub --recipe homebrew --task inspect`, then `handspike findings --state ./hub --recipe homebrew` to read lasting warnings about deprecated packages.
 
-The example `fleet.json` also has two schedules. They start nothing on a Node until its Agent has both `--allow-apply` and `--allow-scheduled`. If the Hub or a Node was away, a missed schedule runs once when it can, not once per missed time. Setting `"settings": { "vulnerabilityLookup": true }` on the recipe adds a vulnerability check, which sends the names, source addresses and versions of installed formulae to OSV.dev. See [recipe tasks](docs/tasks.md) for schedules, permissions and outcomes.
+The example `fleet.json` also has two schedules. They start nothing on a Node until its Agent has both `--allow-apply` and `--allow-scheduled`. If the Hub or a Node was away, a missed schedule runs once when it can, not once per missed time. A schedule covers every Node that its recipe targets, unless it [names its Nodes](docs/tasks.md#name-the-nodes-of-a-schedule). The `apt` example upgrades on a schedule only where the schedule names the Node. Setting `"settings": { "vulnerabilityLookup": true }` on the recipe adds a vulnerability check, which sends the names, source addresses and versions of installed formulae to OSV.dev. See [recipe tasks](docs/tasks.md) for schedules, permissions and outcomes.
 
 ## Allow a change that needs root
 

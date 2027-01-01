@@ -7,6 +7,7 @@ import { items } from './tasks.js';
 import type { TaskRequest } from './tasks.js';
 
 const calls: string[] = [];
+const named: boolean[] = [];
 let answer: ItemResult<{ version: string }> = { after: '2', outcome: 'verified' };
 let checked: string[] = [];
 const run = defineTasks({
@@ -36,6 +37,7 @@ const run = defineTasks({
       input: z.strictObject({ name: z.string().default('all') }),
       async plan(context, input) {
         calls.push(`plan ${context.preview} ${context.otherGroups.join(',')}`);
+        named.push(context.scheduleNamesNode);
         if (input.name === 'boom') {
           throw new Error('private detail');
         }
@@ -176,4 +178,19 @@ test('an action learns how long it may still wait before it starts', async () =>
   await timed({}, asked, { startWithin: 60_000 });
   expect(left).toBeGreaterThan(50_000);
   expect(left).toBeLessThanOrEqual(60_000);
+});
+
+test('a recipe learns that a schedule names the Node only from a request that says so', async () => {
+  named.length = 0;
+  for (const change of [
+    {},
+    { schedule: 'nightly' },
+    { schedule: 'nightly', scheduleNamesNode: true },
+    // A request by an operator has no schedule that could name the Node.
+    { scheduleNamesNode: true },
+  ] as const) {
+    // eslint-disable-next-line no-await-in-loop
+    await run({}, { ...request, ...change });
+  }
+  expect(named).toEqual([false, false, true, false]);
 });

@@ -4,9 +4,11 @@ import type { Attempt } from '@handspike/api/changes.js';
 import type { Run, Withdrawn } from '@handspike/api/tasks.js';
 
 import { acceptApply, advanceApply, collectApply, readAttempt, withdrawApply } from './changes.js';
+import { allowsNode } from './fleet.js';
+import type { ConfiguredSchedule } from './fleet.js';
 import { reasons } from './owed.js';
 import type { Work } from './owed.js';
-import { acceptRun, advanceRun, collectRun, withdrawRun } from './runs.js';
+import { acceptRun, advanceRun, collectRun, unnamed, withdrawRun } from './runs.js';
 import type { HubContext, WorkContext } from './runs.js';
 import type { WorkSlot } from './slot.js';
 
@@ -314,6 +316,20 @@ export function workQueue({
     },
     sweep,
     trouble,
+    /** End the authority of a schedule on each Node that its list does not name. */
+    withdrawUnnamed(recipe: string, schedule: Pick<ConfiguredSchedule, 'name' | 'nodes'>) {
+      if (!schedule.nodes) {
+        return;
+      }
+      // The last task first, so that none ends as skipped because an earlier one ended.
+      for (const { entry, key, work } of runs.owed(recipe).toReversed()) {
+        const { node, trigger } = entry;
+        const mine = trigger.kind === 'schedule' && trigger.name === schedule.name;
+        if (mine && !work.withdrawn && !allowsNode(schedule, node)) {
+          withdrawRun(context, { key, recipe }, 'skipped', unnamed);
+        }
+      }
+    },
   };
 }
 export type WorkQueue = ReturnType<typeof workQueue>;
