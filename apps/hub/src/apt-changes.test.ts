@@ -86,11 +86,14 @@ Conf tool+ (1.0 Lab:lab [arm64])`,
     expect(args.join(' ')).toContain('Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=');
     // A Node that purges by default would delete configuration, and the list of apt does not tell.
     // Three other settings hide the warning about protected packages, or end apt before it simulates.
+    // The last two refresh the package lists first, or change the words and totals of the report.
     for (const setting of [
       'APT::Get::Purge=false',
       'APT::Get::Download-Only=false',
       'APT::Get::Assume-Yes=false',
       'quiet=1',
+      'APT::Update=false',
+      'APT::Output-Version=0',
     ]) {
       expect(args.includes('--simulate')).toBe(args.includes(setting));
     }

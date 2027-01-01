@@ -2,7 +2,7 @@ import type { z } from 'zod';
 
 import { compare, isAbsent, memoryOnly, readIndexes, readSources, some } from './apt-native.js';
 import type { Package, Reader } from './apt-native.js';
-import { keepConfiguration } from './apt-transaction.js';
+import { keepConfiguration, keepLists, plainOutput } from './apt-transaction.js';
 import type { target } from './apt-transaction.js';
 
 // What apt would do, read without a lock and without a change. A plan and a task both start here.
@@ -38,7 +38,13 @@ const sayEverything = [
 ].flatMap((setting) => ['-o', setting]);
 
 function simulate(reader: Reader, ...args: string[]) {
-  const options = [...memoryOnly, ...keepConfiguration, ...sayEverything];
+  const options = [
+    ...memoryOnly,
+    ...keepConfiguration,
+    ...keepLists,
+    ...plainOutput,
+    ...sayEverything,
+  ];
   return reader.read(['apt-get', ...options, '--simulate', ...args]);
 }
 
