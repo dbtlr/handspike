@@ -330,10 +330,10 @@ First resolve any [source conflicts or unfinished refreshes](apt-sources.md), an
 The preview gives a reason without steps when it lacks the evidence to compute them:
 
 - dpkg reports a package with unfinished work or one that it requires to be reinstalled. Any apt command would act on that package too.
-- a required index is missing or cannot be read.
-- a selected package that is neither installed nor held has no candidate in the indexes. The recipe checks for the exact name, because apt would take an unknown name as a pattern or a virtual package and choose another one.
+- a required index is missing or cannot be read. A plan that [only uninstalls](apt-sources.md#what-the-plan-shows) for a dropped source reads no index and does not stop for this.
+- a selected package that is neither installed nor held has no candidate in the indexes. The recipe checks for the exact name, because apt would take an unknown name as a pattern or a virtual package and choose another one. A plan that only uninstalls for a dropped source installs nothing and does not stop for this.
 - apt cannot satisfy the dependencies, or its report cannot be read in full or disagrees with the dpkg listing.
 
-Every normal package plan makes these checks, even one that turns out to need no transaction. A source plan checks the repository declaration and local trust files first and skips the package checks, so it can retry a refresh even when the index is missing. The check of a dropped source reads the dpkg database, apt's candidates and the package lists of that source, and stops the plan when it [lacks one that it needs](apt-sources.md#which-packages-need-a-source). A handback reads only the dpkg database, so its steps can be shown when nothing else can.
+Every normal package plan makes these checks, even one that turns out to need no transaction, apart from the two exceptions above. A source plan checks the repository declaration and local trust files first and skips the package checks, so it can retry a refresh even when the index is missing. The check of a dropped source reads the dpkg database, apt's candidates and the package lists of that source, and stops the plan when it [lacks one that it needs](apt-sources.md#which-packages-need-a-source). A handback reads only the dpkg database, so its steps can be shown when nothing else can.
 
 A simulation covers packages and versions. It does not show [what else happens](#what-else-happens-on-the-node), or a package that [dpkg could remove by itself](#a-package-that-dpkg-could-remove). It also cannot promise that apt decides the same way later, so every change is [checked again](#how-a-change-runs) while apt holds its lock.
