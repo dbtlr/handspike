@@ -1,4 +1,5 @@
 // A schedule that names its Nodes: what it covers, and how dropping a Node ends its authority there.
+import { heartbeatMs } from '@handspike/api/connection.js';
 import type { InventoryCommand } from '@handspike/api/inventory.js';
 import type { Run } from '@handspike/api/tasks.js';
 import { cancelWork, runTask } from '@handspike/service/operator.js';
@@ -228,7 +229,14 @@ async function olderAgent(w: Awaited<ReturnType<typeof twoNodes>>, header?: stri
   });
   const runner = inventoryRunner(w.host, w.account, false, true, true);
   const control = new AbortController();
+  const heartbeat = setInterval(() => {
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send('heartbeat');
+    }
+  }, heartbeatMs);
+  socket.addEventListener('close', () => clearInterval(heartbeat));
   onTestFinished(() => {
+    clearInterval(heartbeat);
     control.abort();
     socket.terminate();
   });
