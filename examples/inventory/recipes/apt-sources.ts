@@ -20,7 +20,7 @@ import {
 } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { Step, TransactionResult } from '@handspike/api/recipe.js';
@@ -345,7 +345,7 @@ const unexpected =
 const unknownPaths =
   'Cannot verify apt source paths. Check that the recipe account can read apt configuration. Check Dir::Etc::sourcelist, Dir::Etc::sourceparts and their parent settings for apt-get and apt-cache.';
 
-function sameFile(info: BigIntStats, path: string) {
+function sameFile(info: BigIntStats, path: string | Buffer) {
   const other = statSync(path, { bigint: true, throwIfNoEntry: false });
   return other && info.dev === other.dev && info.ino === other.ino;
 }
@@ -368,17 +368,22 @@ function droppedNames(host: SourceHost, dropped: string[]) {
 
 /** Retirement removes a directory entry. A hard link under another name survives it. */
 function droppedEntry(host: SourceHost, file: string, names: ReadonlyMap<string, string>) {
-  // Resolve each parent before the next hop so directory aliases and '..' work without growing the path.
-  let path = file;
+  // Linux paths are bytes. Only the managed filename, which must be ASCII, needs decoding.
+  const slash = Buffer.from('/');
+  let path: Buffer = Buffer.from(file);
   for (let hops = 0; hops <= 40; hops += 1) {
+    const start = path.lastIndexOf(slash) + 1;
+    const parent = path.subarray(0, start);
     if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      const match = names.get(basename(path));
-      return match && sameFile(statSync(host.parts, { bigint: true }), dirname(path))
-        ? match
-        : undefined;
+      const match = names.get(path.toString('utf8', start));
+      return match && sameFile(statSync(host.parts, { bigint: true }), parent) ? match : undefined;
     }
-    const target = readlinkSync(path);
-    path = isAbsolute(target) ? target : `${realpathSync.native(dirname(path))}/${target}`;
+    const target = readlinkSync(path, { encoding: 'buffer' });
+    // Resolve each parent so directory aliases and '..' work without growing the path.
+    path =
+      target[0] === slash[0]
+        ? target
+        : Buffer.concat([realpathSync.native(parent, { encoding: 'buffer' }), slash, target]);
   }
   throw new Error('Cannot resolve the source file');
 }
