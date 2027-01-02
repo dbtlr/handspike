@@ -1,12 +1,14 @@
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -17,7 +19,7 @@ import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { readPolicies } from '../../../examples/inventory/recipes/apt-native.js';
 import { repositories } from '../../../examples/inventory/recipes/apt-repository.js';
 import type { SourceHost } from '../../../examples/inventory/recipes/apt-sources.js';
-import { demo, listed, ok, ran, record, setup, step } from './apt.fixture.js';
+import { both, demo, listed, ok, ran, record, setup, step } from './apt.fixture.js';
 import type { World } from './apt.fixture.js';
 
 const oldKey = 'A'.repeat(40);
@@ -77,13 +79,15 @@ function fixture(world: Partial<World> = {}) {
     configured: async () => '',
     fingerprints: async (block: string) => (block === tools.keys ? [oldKey] : [newKey]),
     lists: async () => 'complete',
-    main: '/etc/apt/sources.list',
     owner: statSync(parts).uid,
     parts,
+    paths: async () => ({ main: join(root, 'sources.list'), parts }),
     records: join(root, 'records'),
     refresh: async () => true,
     untrusted: async () => [],
-    view: async (files, wanted, native) => {
+    view: async (partsInView, wanted, native, options) => {
+      const main = options?.main;
+      const files = main ? [main, ...partsInView] : partsInView;
       if (!wanted.length) {
         return new Map();
       }
@@ -142,6 +146,78 @@ function fixture(world: Partial<World> = {}) {
     views,
   };
 }
+
+test('a moved source directory stops the first addition before any source or record is written', async () => {
+  const { host, change, preview } = fixture();
+  const reviewed = await preview();
+  host.paths = async () => ({ main: '/etc/apt/sources.list', parts: '/srv/other' });
+  const stopped = { kind: 'blocked', reason: expect.stringContaining('Dir::Etc::sourceparts') };
+  expect(await change(groups(), request)).toMatchObject(stopped);
+  expect(await change(groups(), { ...request, reviewed })).toMatchObject(stopped);
+  expect(readdirSync(host.parts)).toEqual([]);
+  expect(existsSync(host.records)).toBe(false);
+});
+
+test('a linked parent keeps the default source directory name reported by apt', async () => {
+  const { root, host, change } = fixture();
+  const parent = join(root, 'apt-link');
+  symlinkSync(root, parent);
+  host.parts = join(parent, basename(host.parts));
+  host.paths = async () => ({ main: '', parts: host.parts });
+  expect(await change(groups(), request)).toMatchObject({
+    kind: 'planned',
+    steps: [{ action: 'source' }],
+  });
+});
+
+test.each(['owner', 'mode', 'missing'])(
+  'diagnose the source directory itself: %s',
+  async (problem) => {
+    const { host, change, root } = fixture();
+    if (problem === 'mode') {
+      chmodSync(host.parts, 0o775);
+    } else if (problem === 'owner') {
+      host.owner += 1;
+    } else {
+      host.parts = join(root, 'absent');
+    }
+    host.paths = async () => ({ main: '', parts: host.parts });
+    expect(await change(groups(), request)).toMatchObject({
+      kind: 'blocked',
+      reason: expect.stringContaining(
+        problem === 'missing' ? 'Cannot inspect apt source files' : 'Check ownership',
+      ),
+    });
+  },
+);
+
+test('the default source directory itself cannot be a symlink', async () => {
+  const { root, host, change } = fixture();
+  const alias = join(root, 'alias');
+  symlinkSync(host.parts, alias);
+  host.parts = alias;
+  host.paths = async () => ({ main: '', parts: alias });
+  expect(await change(groups(), request)).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('Dir::Etc::sourceparts'),
+  });
+});
+
+test('the last check before adding a source reports an unreadable configuration', async () => {
+  const { host, change, preview } = fixture();
+  const reviewed = await preview();
+  const { paths } = host;
+  host.paths = vi
+    .fn(paths)
+    .mockResolvedValueOnce(await paths())
+    .mockResolvedValue(undefined);
+  expect(await change(groups(), { ...request, reviewed })).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('Cannot verify apt source paths'),
+  });
+  expect(existsSync(host.records)).toBe(false);
+  expect(readdirSync(host.parts)).toEqual([]);
+});
 
 test('the first plan reviews only the scoped source, without reading package candidates or writing keys', async () => {
   const { preview, root, host, calls } = fixture();
@@ -679,15 +755,25 @@ test('a report that cannot be read stops the plan without a word about a package
 });
 
 test('files with a list that apt does not trust count neither as supply nor as need', async () => {
-  const { drop, host, managed, views } = await pair();
-  host.untrusted = async () => [join(host.parts, 'vendor.list'), '/etc/apt/sources.list'];
+  const { drop, host, managed, root, views } = await pair();
+  host.untrusted = async () => [join(host.parts, 'vendor.list'), join(root, 'sources.list')];
   await drop(['tool'], managed);
   expect(views[0]).toBe('');
   // A Node can name another main list, and then no file in the folder has the untrusted entry.
-  host.untrusted = async () => ['/srv/main.list', join(host.parts, alone)];
+  host.paths = async () => ({ main: join(root, 'main.list'), parts: host.parts });
+  host.untrusted = async () => [join(root, 'main.list'), join(host.parts, alone)];
   views.length = 0;
   await drop(['tool'], managed);
   expect(views).toEqual(['vendor.list', beside]);
+});
+
+test('an untrusted main list in the parts directory cannot also supply a package as the main list', async () => {
+  const { drop, host, managed, views } = await pair();
+  const main = join(host.parts, 'vendor.list');
+  host.paths = async () => ({ main, parts: host.parts });
+  host.untrusted = async () => [main];
+  await drop(['tool'], managed);
+  expect(views[0]).toBe('');
 });
 
 test('incomplete lists of a verified source stop the plan only while a package has no other supply', async () => {
@@ -974,6 +1060,124 @@ async function retirable(...others: (typeof tools)[]) {
   return { ...node, managed, planned, retire, saved };
 }
 const nowhere = { active: null, pending: null, verified: null };
+
+test.each(['direct', 'symbolic', 'hard'])(
+  'a %s link from the main list cannot replace a dropped source',
+  async (kind) => {
+    const { drop, file, host, managed, planned, reports, retire, root, saved } = await retirable();
+    const reviewed = await planned();
+    const main = kind === 'direct' ? file : join(root, 'main.sources');
+    if (kind === 'symbolic') {
+      symlinkSync(file, main);
+    } else if (kind === 'hard') {
+      linkSync(file, main);
+    }
+    const before = [file, saved].map((path) => readFileSync(path, 'utf8'));
+    reports[alone] = offer('1.0', signed);
+    reports['sources.list'] = offer('1.0', signed);
+    host.paths = async () => ({ main, parts: host.parts });
+    const stopped = { kind: 'blocked', reason: expect.stringContaining('Dir::Etc::sourcelist') };
+    expect(await drop(['tool'], managed)).toMatchObject(stopped);
+    expect(await retire({ reviewed })).toMatchObject(stopped);
+    expect([file, saved].map((path) => readFileSync(path, 'utf8'))).toEqual(before);
+  },
+);
+
+test('an unrelated dangling main list works like an absent main list', async () => {
+  const { host, root, retire } = await retirable();
+  const main = join(root, 'main.list');
+  symlinkSync('absent.list', main);
+  host.paths = async () => ({ main, parts: host.parts });
+  expect(await retire()).toMatchObject({ kind: 'planned', steps: [{ action: 'retire' }] });
+});
+
+test('a main list linked through a directory alias to a missing dropped file still stops release', async () => {
+  const { file, saved, host, root, retire } = await retirable();
+  rmSync(file);
+  rmSync(saved);
+  const main = join(root, 'main.sources');
+  symlinkSync(host.parts, join(root, 'alias'));
+  symlinkSync('alias/handspike-tools.sources', join(root, 'next.sources'));
+  symlinkSync('next.sources', main);
+  host.paths = async () => ({ main, parts: host.parts });
+  expect(await retire()).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('dropped source tools'),
+  });
+});
+
+test('a main list link loop leaves the source in place', async () => {
+  const { host, root, retire } = await retirable();
+  const main = join(root, 'main.list');
+  symlinkSync('main.list', main);
+  host.paths = async () => ({ main, parts: host.parts });
+  expect(await retire()).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('Cannot verify'),
+  });
+});
+
+test('a changed main list during the final supply check stops retirement before marking it', async () => {
+  const { file, saved, planned, retire, host } = await retirable();
+  const reviewed = await planned();
+  const before = [file, saved].map((path) => readFileSync(path, 'utf8'));
+  let reads = 0;
+  host.lists = async () => {
+    if (++reads === 2) {
+      host.paths = async () => ({ main: file, parts: host.parts });
+    }
+    return 'complete';
+  };
+  expect(await retire({ reviewed })).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('Dir::Etc::sourcelist'),
+  });
+  expect([file, saved].map((path) => readFileSync(path, 'utf8'))).toEqual(before);
+});
+
+test('a replacement main list must still be the one used in the retirement review', async () => {
+  const { drop, file, host, managed, reports, root } = await retirable();
+  reports[alone] = offer('1.0', signed);
+  reports['sources.list'] = offer('1.0', archive);
+  const planned = await drop(['tool'], managed);
+  const reviewed = 'steps' in planned ? planned.steps : [];
+  expect(reviewed).toMatchObject([{ action: 'retire' }]);
+  let reads = 0;
+  host.lists = async () => {
+    if (++reads === 2) {
+      host.paths = async () => ({ main: join(root, 'other.list'), parts: host.parts });
+    }
+    return 'complete';
+  };
+  expect(await drop(['tool'], managed, { reviewed })).toMatchObject({ kind: 'stale' });
+  expect(existsSync(file)).toBe(true);
+});
+
+test('releasing a Hub-only source record still requires verifiable source paths', async () => {
+  const { file, saved, host, retire } = await retirable();
+  rmSync(file);
+  rmSync(saved);
+  host.paths = async () => undefined;
+  expect(await retire()).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('apt source paths'),
+  });
+});
+
+test('package-only work and handback do not require a source configuration report', async () => {
+  const { drop, host, verify } = fixture();
+  const { paths } = host;
+  const missing = vi.fn(async () => undefined);
+  host.paths = missing;
+  expect(await drop([])).toMatchObject({ kind: 'planned' });
+  host.paths = paths;
+  const managed = { ...(await verify(tools)), 'tool:arm64': record };
+  host.paths = missing;
+  expect(await drop([], managed, { handBack: true })).toMatchObject({
+    steps: [{ action: 'hand-back' }],
+  });
+  expect(missing).not.toHaveBeenCalled();
+});
 
 test('the release of a source changes only the record of the Hub, and leaves the other source for its own plan', async () => {
   const { file, host, planned, retire, saved } = await retirable(spare);
@@ -1278,6 +1482,68 @@ test('a handback leaves every source and its record alone', async () => {
   expect(calls.some(([program]) => program!.startsWith('apt'))).toBe(false);
 });
 
+test('a scheduled upgrade rechecks source paths before letting apt change a package', async () => {
+  const { apt, host, task, verify } = fixture({
+    candidates: { 'tool:arm64': { version: '2.0' } },
+    simulations: {
+      'install tool:arm64': demo(
+        'Inst tool [1.0] (2.0 Lab:lab [arm64])',
+        '1 upgraded, 0 newly installed, 0 to remove',
+      ),
+    },
+  });
+  const options = {
+    allowApply: true,
+    input: {},
+    known: {},
+    managed: { ...(await verify(tools)), 'tool:arm64': record },
+    name: 'update',
+    otherGroups: {},
+    preview: false,
+    schedule: 'nightly',
+    scheduleNamesNode: true,
+    settings: {},
+  } as const;
+  const planned = await task(groups(), options);
+  if (planned.kind !== 'items' || !planned.items[0]?.action) {
+    throw new Error(JSON.stringify(planned));
+  }
+  let allowed: boolean | undefined;
+  apt.run = async (_operands, { check }) => {
+    host.paths = async () => undefined;
+    allowed = await check(listed(...both('tool', '1.0', '2.0')));
+    return ran();
+  };
+  const reply = await task(groups(), { ...options, item: planned.items[0] });
+  expect(allowed).toBe(false);
+  expect(reply).toMatchObject({
+    result: { outcome: 'failed', reason: expect.stringContaining('apt source paths') },
+  });
+});
+
+test('a change of source paths while apt waits for its lock stops the reviewed uninstall', async () => {
+  const { apt, drop, host, reports, verify } = fixture({
+    simulations: { 'install tool:arm64-': gone('tool') },
+  });
+  const managed = { ...(await verify(tools)), 'tool:arm64': record };
+  reports[alone] = offer('1.0', signed);
+  const planned = await drop([], managed);
+  const reviewed = 'steps' in planned ? planned.steps : [];
+  expect(reviewed).toMatchObject([{ action: 'uninstall' }]);
+  let allowed: boolean | undefined;
+  apt.run = async (_operands, { check }) => {
+    host.paths = async () => undefined;
+    allowed = await check(listed('tool 1.0 arm64 none > - - none **REMOVE**'));
+    return ran();
+  };
+  const result = await drop([], managed, { reviewed });
+  expect(allowed).toBe(false);
+  expect(result).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('apt source paths'),
+  });
+});
+
 test('an applied uninstall for a dropped source removes its package and keeps the source', async () => {
   const world = {
     packages: [['tool', 'arm64', ok, '1.0']] as World['packages'],
@@ -1305,11 +1571,17 @@ test('an applied uninstall for a dropped source removes its package and keeps th
 });
 
 /** Answer the programs that the real host starts, and record each call. */
-function programs(answer: (args: string[]) => string | undefined, errors = () => '') {
+function programs(
+  answer: (args: string[], argv0?: string) => string | undefined,
+  errors = () => '',
+) {
   const spawned: string[][] = [];
-  const spawn = vi.spyOn(Bun, 'spawn').mockImplementation(((args: string[]) => {
+  const spawn = vi.spyOn(Bun, 'spawn').mockImplementation(((
+    args: string[],
+    options: { argv0?: string },
+  ) => {
     spawned.push(args);
-    const stdout = answer(args);
+    const stdout = answer(args, options.argv0);
     return { exited: Promise.resolve(stdout === undefined ? 100 : 0), stderr: errors(), stdout };
   }) as never);
   onTestFinished(() => {
@@ -1318,6 +1590,52 @@ function programs(answer: (args: string[]) => string | undefined, errors = () =>
   });
   return spawned;
 }
+
+test('a successful apt-config report cannot establish paths when it skipped configuration', async () => {
+  const { host, change } = fixture();
+  let errors = 'N: Ignoring an obsolete file.\n';
+  programs(
+    (_args, program) => `BIN='${program}'\nMAIN='/etc/apt/sources.list'\nPARTS='${host.parts}/'`,
+    () => errors,
+  );
+  host.paths = repositories.paths;
+  expect(await change(groups(), request)).toMatchObject({ kind: 'planned' });
+  errors += 'W: Unable to read /etc/apt/apt.conf.d/private - open (13: Permission denied)\n';
+  const stopped = await change(groups(), request);
+  expect(stopped).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('read apt configuration'),
+  });
+  expect(JSON.stringify(stopped)).not.toContain('private');
+});
+
+test('apt resolves both paths as each program would, without evaluating quoted filenames', async () => {
+  const parts = '/etc/apt/sources.list.d';
+  const defaults = String.raw`MAIN='/srv/operator'\''s archive.list'
+PARTS='/etc/apt/sources.list.d/'`;
+  let changed: string | undefined = defaults;
+  let target = 'apt-get';
+  const calls = programs((_args, program) => {
+    const report = program === target ? changed : defaults;
+    return report === undefined ? undefined : `BIN='${program}'\n${report}`;
+  });
+  expect(await repositories.paths()).toEqual({ main: "/srv/operator's archive.list", parts });
+  expect(calls).toHaveLength(3);
+  expect(calls.every(([program]) => program === 'apt-config')).toBe(true);
+  for (target of ['apt-get', 'apt-cache']) {
+    for (changed of [
+      undefined,
+      "MAIN='/srv/list'",
+      defaults.replace('operator', 'another'),
+      defaults.replace('/etc/apt/', '/srv/other/'),
+      defaults.replace('/etc/apt/', ''),
+      `${defaults}\nEXTRA='unexpected'`,
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      expect(await repositories.paths()).toBeUndefined();
+    }
+  }
+});
 
 test('the priority on the line of a version counts, in every form that apt prints', () => {
   const installed = `tool:
@@ -1407,9 +1725,11 @@ test('a set of sources is read through a private folder of links that is removed
   }
   spawned.length = 0;
   const many = Array.from({ length: 257 }, (_, index) => `p${index}:arm64`);
-  await repositories.view([repositories.main, ...files], many, 'arm64');
+  await repositories.view(files, many, 'arm64', { main: '/srv/ordinary.list' });
   expect(spawned).toHaveLength(4);
-  expect(spawned.flat()).not.toContain('Dir::Etc::sourcelist=/dev/null');
+  expect(spawned.every((args) => args.includes('Dir::Etc::sourcelist=/srv/ordinary.list'))).toBe(
+    true,
+  );
   expect(seen.at(-1)!.links).toEqual(files);
   answer = undefined;
   expect(await repositories.view(files, ['tool:arm64'], 'arm64')).toBeUndefined();

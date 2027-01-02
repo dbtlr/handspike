@@ -3,9 +3,10 @@ import type { Policy } from './apt-native.js';
 import { linked } from './apt-sources.js';
 import type { SourceHost, Source } from './apt-sources.js';
 
-async function command(args: string[], input = '') {
+async function command(args: string[], input = '', argv0?: string) {
   try {
     const child = Bun.spawn(args, {
+      ...(argv0 ? { argv0 } : {}),
       cwd: '/',
       env: {
         DEBIAN_FRONTEND: 'noninteractive',
@@ -25,6 +26,64 @@ async function command(args: string[], input = '') {
   } catch {
     return undefined;
   }
+}
+
+// apt-config shell quotes a single quote as '\''. Decode only its assignments, never run them.
+function assignment(line: string | undefined, name: string) {
+  const start = `${name}='`;
+  if (!line?.startsWith(start) || !line.endsWith("'") || line.length <= start.length) {
+    return undefined;
+  }
+  const parts = line.slice(start.length, -1).split(String.raw`'\''`);
+  return parts.some((part) => /['\r\uFFFD]/u.test(part)) ? undefined : parts.join("'");
+}
+
+/** Apt uses argv[0] to apply Binary::<program> settings, including the parents of relative paths. */
+async function pathsFor(program: string) {
+  const result = await command(
+    [
+      'apt-config',
+      'shell',
+      'BIN',
+      'Binary',
+      'MAIN',
+      'Dir::Etc::sourcelist/f',
+      'PARTS',
+      'Dir::Etc::sourceparts/d',
+    ],
+    '',
+    program,
+  );
+  // apt-config can exit successfully with defaults after skipping an unreadable file.
+  if (!result || /^W: Unable to read /mu.test(result.errors)) {
+    return undefined;
+  }
+  const lines = result.output.split('\n');
+  if (lines.length !== 3 || assignment(lines[0], 'BIN') !== program) {
+    return undefined;
+  }
+  const main = assignment(lines[1], 'MAIN');
+  const parts = assignment(lines[2], 'PARTS');
+  if (main === undefined || (main && !main.startsWith('/')) || !parts?.startsWith('/')) {
+    return undefined;
+  }
+  return { main, parts: parts.replace(/\/$/u, '') };
+}
+
+async function paths() {
+  // A fresh name gets the common settings even when apt-config has overrides of its own.
+  const common = await pathsFor(`handspike-${crypto.randomUUID()}`);
+  if (!common) {
+    return undefined;
+  }
+  for (const program of ['apt-get', 'apt-cache']) {
+    // eslint-disable-next-line no-await-in-loop
+    const effective = await pathsFor(program);
+    if (effective?.main !== common.main || effective.parts !== common.parts) {
+      return undefined;
+    }
+  }
+  return common;
 }
 
 // Read the supplied block alone. A keyring or trust database must never be created by a preview.
@@ -165,13 +224,21 @@ async function untrusted() {
   return [...new Set([...found].map((entry) => entry.replace(/:\d+$/u, '')))];
 }
 
-async function view(files: string[], keys: string[], native: string, options: string[] = []) {
-  const parts = files.filter((file) => file !== repositories.main);
-  const main = parts.length < files.length ? [] : ['-o', 'Dir::Etc::sourcelist=/dev/null'];
+const view: SourceHost['view'] = async (parts, keys, native, options = {}) => {
+  const main = options.main ?? '/dev/null';
   const found = new Map<string, Policy>();
   try {
     return await linked(parts, async (folder) => {
-      const scope = [...memoryOnly, '-o', `Dir::Etc::sourceparts=${folder}`, ...main, ...options];
+      const scope = [
+        ...memoryOnly,
+        '-o',
+        `Dir::Etc::sourceparts=${folder}`,
+        '-o',
+        `Dir::Etc::sourcelist=${main}`,
+      ];
+      if (options.clearDefaultRelease) {
+        scope.push('-o', 'APT::Default-Release=');
+      }
       // Bound argv and the size of each report, and keep only one apt process resident.
       for (let offset = 0; offset < keys.length; offset += 256) {
         const ask = ['policy', ...keys.slice(offset, offset + 256)];
@@ -196,7 +263,7 @@ async function view(files: string[], keys: string[], native: string, options: st
   } catch {
     return undefined;
   }
-}
+};
 
 export const repositories: SourceHost = {
   async architectures() {
@@ -207,9 +274,9 @@ export const repositories: SourceHost = {
   configured,
   fingerprints,
   lists,
-  main: '/etc/apt/sources.list',
   owner: 0,
   parts: '/etc/apt/sources.list.d',
+  paths,
   records: '/var/lib/handspike-apt',
   refresh,
   untrusted,

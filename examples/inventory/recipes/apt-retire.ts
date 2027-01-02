@@ -92,15 +92,12 @@ async function suppliedAlone(reader: Reader, covered: Package[], view: Map<strin
   return found;
 }
 
+type Review = { dropped: Dropped[]; files: string[]; groups: Groups; main: string; managed: Prior };
+
 async function gather(
   reader: Reader,
   host: SourceHost,
-  {
-    dropped,
-    files,
-    groups,
-    managed,
-  }: { dropped: Dropped[]; files: string[]; groups: Groups; managed: Prior },
+  { dropped, files, groups, main, managed }: Review,
 ): Promise<Evidence | Blocked> {
   const own = Object.keys(managed).filter((key) => 'adopted' in managed[key]!);
   const names = Object.values(groups).flatMap((group) => group.packages);
@@ -119,14 +116,12 @@ async function gather(
     return { blocked: 'Cannot read which package lists apt trusts.' };
   }
   const apart = new Set([...dropped.map((source) => source.file), ...untrusted]);
-  if (untrusted.some((file) => !files.includes(file))) {
-    // A Node can keep its main list elsewhere.
-    apart.add(host.main);
-  }
+  // The main list can itself be a file in the parts directory. Include it at most once.
   const rest = await host.view(
-    files.filter((file) => !apart.has(file)),
+    files.filter((file) => file !== main && !apart.has(file)),
     keys,
     native,
+    main && !apart.has(main) ? { main } : {},
   );
   if (!rest) {
     return { blocked: 'Cannot read what the remaining apt sources supply.' };
@@ -148,7 +143,7 @@ async function gather(
         // eslint-disable-next-line no-await-in-loop
         (await host.view([file], readable, native)) ??
         // eslint-disable-next-line no-await-in-loop
-        (await host.view([file], readable, native, ['-o', 'APT::Default-Release=']));
+        (await host.view([file], readable, native, { clearDefaultRelease: true }));
       if (!lists || !view) {
         return { blocked: `Cannot read the package lists of the source ${name}.` };
       }
@@ -246,11 +241,7 @@ function retirement({ before, name }: Dropped, evidence: Evidence | undefined): 
 }
 
 /** Judge all dropped sources together. Each plan then takes the first that is ready, or none. */
-export async function judge(
-  reader: Reader,
-  host: SourceHost,
-  context: { dropped: Dropped[]; files: string[]; groups: Groups; managed: Prior },
-): Promise<Judgement> {
+export async function judge(reader: Reader, host: SourceHost, context: Review): Promise<Judgement> {
   const { dropped } = context;
   const names = dropped.map(({ name }) => name);
   // Apt takes nothing from a source whose file is gone, so no package can need it.

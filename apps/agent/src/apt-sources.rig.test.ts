@@ -20,6 +20,15 @@ const journal = z.object({
 const without = (lines: string[], ...paths: string[]) =>
   lines.filter((line) => !paths.some((path) => line.endsWith(` ${path}`)));
 
+/** The guests have no other writer of these settings. */
+async function configurePaths(node: Node, setting: string) {
+  await node.must(`echo '${setting}' > /etc/apt/apt.conf.d/99paths`);
+}
+
+async function restorePaths(node: Node) {
+  await node.must('rm /etc/apt/apt.conf.d/99paths');
+}
+
 /** Drop the verified source `tools`, whose archive is signed with `keys`, in every way that the guide names. */
 async function retires(node: Node, keys: string) {
   const { apply, bundle, database, ended, last, must, native, note, plan, states, status, w } =
@@ -117,6 +126,38 @@ ${signed ? 'gpg --homedir /srv/keys --batch --yes --local-user new@example.com -
   expect(refused).toMatchObject({ outcome: 'refused', reason });
   note(`a retained package blocks the withdrawal: ${reason}`);
 
+  // The common configuration can look right while the program reading a view sees a different list.
+  await must(`ln -s ${file} /srv/main.sources; touch /srv/ordinary.list`);
+  for (const setting of [
+    `Dir::Etc::sourcelist "${file}";`,
+    'Dir::Etc::sourcelist "/srv/main.sources";',
+    `Binary::apt-cache::Dir::Etc::sourcelist "${file}";`,
+    'Binary::apt-get::Dir::Etc "/srv/other";',
+    'Dir::Etc::sourceparts "/etc/apt/alias.d";',
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    await configurePaths(node, setting);
+    // eslint-disable-next-line no-await-in-loop
+    const before = await trust();
+    // eslint-disable-next-line no-await-in-loop
+    const stopped = await plan();
+    expect(stopped, setting).toMatchObject({
+      planId: null,
+      reason: expect.stringContaining('Dir::Etc::'),
+      steps: [],
+    });
+    // eslint-disable-next-line no-await-in-loop
+    expect(await trust()).toEqual(before);
+  }
+  for (const main of ['/srv/ordinary.list', '', '-', '/dev/null']) {
+    // eslint-disable-next-line no-await-in-loop
+    await configurePaths(node, `Dir::Etc::sourcelist "${main}";`);
+    // eslint-disable-next-line no-await-in-loop
+    await stays('signed-tool:arm64');
+  }
+  await restorePaths(node);
+  note('a dropped source cannot replace itself through the main list or a program setting');
+
   // Apt reads no source alone that lacks the default release of the Node.
   await prefer('lab');
   expect(
@@ -169,6 +210,16 @@ echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable m
   );
   await refresh();
   await leaves(supplied('open'));
+  // Only the dropped source is active. The default directory still contains the alternative.
+  await must(`ln -s ${file} /srv/other/tools.sources`);
+  await configurePaths(node, 'Dir::Etc::sourceparts "/srv/other";');
+  expect(await must('apt-cache policy signed-tool')).not.toContain(origin('open'));
+  expect(await plan()).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('sourceparts'),
+    steps: [],
+  });
+  await restorePaths(node);
   await must('mv /etc/apt/sources.list.d/open.list /srv/off/');
   await refresh();
   note('an older pin, NotAutomatic and untrusted lists keep the source that the package needs');
@@ -203,7 +254,17 @@ echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable m
   await must(
     `handspike-agent approve apt --bundle ${bundle} --action source --action install --action upgrade --action uninstall --action retire --task update`,
   );
-  expect((await leaves(supplied('spare'))).planId).not.toBeNull();
+  const reviewed = await leaves(supplied('spare'));
+  expect(reviewed.planId).not.toBeNull();
+  await configurePaths(node, `Dir::Etc::sourcelist "${file}";`);
+  const original = await trust();
+  expect(await applyPlan(w.state, 'apt', reviewed.planId!)).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringContaining('sourcelist'),
+  });
+  expect(await trust()).toEqual(original);
+  await restorePaths(node);
+  note('a path change after review stopped retirement without writing a mark');
   const beside = await trust();
   const packages = await database();
   expect(recorded()).toEqual(['signed-tool:arm64', 'source/spare', 'source/tools']);
@@ -390,6 +451,15 @@ async function prove(rig: Rig, machine: Machine, binary: Uint8Array) {
     );
   const original = await unrelated();
   select(old);
+  await must('mkdir /srv/other; ln -s /etc/apt/sources.list.d /etc/apt/alias.d');
+  await configurePaths(node, 'Dir::Etc::sourceparts "/srv/other";');
+  expect(await plan()).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('sourceparts'),
+    steps: [],
+  });
+  await must(`test ! -e ${file} && test ! -d /var/lib/handspike-apt`);
+  await restorePaths(node);
   const unapproved = await plan();
   expect(unapproved, unapproved.reason).toMatchObject({
     planId: null,
@@ -517,6 +587,14 @@ test -z "$(find /var/lib/apt/lists -name '127.0.0.1*binary-armhf_Packages*' -pri
   note(
     'overlap, failed key retirement against cached indexes and recovery left unrelated lists and keys intact',
   );
+  await configurePaths(node, 'Dir::Etc::sourceparts "/srv/other";');
+  const stopped = (await runTask(w.state, 'apt', { input: {}, preview: false, task: 'update' }))
+    .entries[0]!;
+  expect(stopped).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringContaining('sourceparts'),
+  });
+  await restorePaths(node);
   await retires(node, next);
 }
 

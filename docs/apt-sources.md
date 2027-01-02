@@ -21,6 +21,22 @@ Give each selected source one name and one definition. Reserve the recipe's `han
 
 A plan with `--hand-back` still releases deselected packages even if a source is pending or deselected. It shows no source step and changes neither source files nor source records.
 
+## Check the source paths
+
+Before declaring a source, check where apt reads its sources on the Node. Handspike manages files only in `/etc/apt/sources.list.d`. If apt reads another directory, a file in the default directory could appear to supply a package even though apt ignores it.
+
+When a group declares a source or the Node or Hub still has a record of one, the recipe checks the source paths during planning and again before making changes. This includes the first addition, key changes, retirement, release of a source record, package changes and the `update` task. The check stops work on that Node with a reason if any of these conditions holds:
+
+- Apt reports a directory for source files (`Dir::Etc::sourceparts`) other than `/etc/apt/sources.list.d`, or `sources.list.d` itself is a symbolic link. This includes a disabled directory or a different name for the same directory. A linked parent such as `/etc/apt` works when apt still reports the expected paths.
+- The recipe cannot establish where apt reads its main list and source directory, or the effective locations for `apt-get` or `apt-cache` differ from the common configuration. Check `Dir` and `Dir::Etc`. Any setting under `Binary::apt-get::Dir` or `Binary::apt-cache::Dir`, even one for a cache file, can change how apt resolves these paths. A program-specific package hook does not.
+- The main list (`Dir::Etc::sourcelist`) points to the file of a dropped source, including through a link. Otherwise a repository could count as its own replacement.
+
+If apt warns that it could not read configuration, the recipe cannot verify the paths, even if the unreadable file contains only unrelated settings. Check what the recipe account can read. Keep credentials private when separating them from settings that account needs.
+
+An ordinary main list may be in another location. The usual layout with no main list file and just the directory of sources works too. Correct the conflicting setting on the Node and preview again. Handspike does not move files or change apt settings. Keep the settings and files stable throughout a review and apply.
+
+This check leaves inventory and package handback available. It does not apply to package-only work when no group declares a source and neither the Node nor the Hub has a source record.
+
 ## Read the plan and apply it
 
 1. Make `gpg` available on the Node to read public key fingerprints. Locally [approve the bundle](privileged.md#approve-a-bundle) with `--action source` in addition to the package actions. Only an approved privileged apply may change a source. Changing just the declaration or keys requires a new plan and leaves the code approval intact. Removing a source is the separate action `retire`. Add `--action retire` on Nodes where the recipe may also [retire a source](#replace-or-retire-a-source).
@@ -70,7 +86,7 @@ A declared source that needs a review or a refresh comes first, as before. Then 
 | No package needs a dropped source. | The privileged step `retire` for `source/<name>`, alone. |
 | Each dropped source that is left is needed only by managed packages that no group selects. | A package plan that only uninstalls. Those sources stay. |
 
-When several dropped sources fit the second or the third row, each plan takes one: first the sources that the Hub has no record of, then in the order of their names. When only dropped sources without a file on the Node are left, the check of the dropped sources reads no report of apt or dpkg.
+When several dropped sources fit the second or the third row, each plan takes one: first the sources that the Hub has no record of, then in the order of their names. When only dropped sources without a file on the Node are left, the recipe still checks the source paths but needs no package reports from apt or dpkg.
 
 A stopped plan changes nothing. The source, its keys and its record stay as they are. When packages stop the plan, it has one step without an action for each of them and for no other package. The reason of that step names the source and says why the package stops the plan: a group selects it, it is on hold, or the lists of the source are missing. The reason of the plan names the first source and the first packages with the number of the others, and gives the ways out in short:
 

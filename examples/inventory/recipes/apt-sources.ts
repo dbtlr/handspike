@@ -9,13 +9,16 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { Step, TransactionResult } from '@handspike/api/recipe.js';
@@ -26,9 +29,8 @@ import { judge } from './apt-retire.js';
 
 export type Source = z.infer<typeof repository>;
 export type SourceHost = {
-  /** The main source list, beside the files in `parts`. */
-  main: string;
   parts: string;
+  paths: () => Promise<{ main: string; parts: string } | undefined>;
   records: string;
   owner: number;
   fingerprints: (keys: string) => Promise<string[] | undefined>;
@@ -40,14 +42,14 @@ export type SourceHost = {
   /** The source files with a package list that apt does not trust. */
   untrusted: () => Promise<string[] | undefined>;
   /**
-   * What apt would take of these packages if the Node had only these source files. `options` are for
-   * apt, beside its configuration on the Node.
+   * Read the given fragments with no main list unless `main` supplies one.
+   * `clearDefaultRelease` clears the Node's default release for this view.
    */
   view: (
     files: string[],
     keys: string[],
     native: string,
-    options?: string[],
+    options?: { main?: string; clearDefaultRelease?: boolean },
   ) => Promise<Map<string, Policy> | undefined>;
 };
 type Scope = Pick<Source, 'architectures' | 'components'>;
@@ -327,17 +329,80 @@ type Blocked = { blocked: string; steps?: Step[] };
  * packages, so a plan may only uninstall. `dropped` names them in the order of their retirements:
  * those without a record on the Hub first. Any `release` comes before every retirement.
  */
-type Due = { dropped: string[]; review?: Review; step: Step | null };
+type Due = { dropped: string[]; main: string; review?: Review; step: Step | null };
 
 const unexpected =
   'Conflicting apt sources or unexpected file or record. Check ownership and restore the reviewed file before retrying.';
 
-/** What to do about the sources before any package may change, or undefined when nothing is due. */
-export async function sources(
-  reader: Reader,
-  groups: Groups,
-  managed: Prior,
-): Promise<Blocked | Due | undefined> {
+const unknownPaths =
+  'Cannot verify apt source paths. Check that the recipe account can read apt configuration. Check Dir::Etc::sourcelist, Dir::Etc::sourceparts and their parent settings for apt-get and apt-cache.';
+
+function sameFile(info: BigIntStats, path: string) {
+  const other = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return other && info.dev === other.dev && info.ino === other.ino;
+}
+
+/** A dangling main list can still name a dropped file after an interrupted retirement. */
+function droppedMain(host: SourceHost, main: string, dropped: string[]) {
+  if (!main || !dropped.length) {
+    return undefined;
+  }
+  const info = statSync(main, { bigint: true, throwIfNoEntry: false });
+  if (info) {
+    return dropped.find((name) => sameFile(info, destination(host, name)));
+  }
+  // Only the final component can be missing from the managed directory. Follow relative links
+  // from their own parent and let the filesystem resolve directory links and '..'.
+  let path = main;
+  for (let hops = 0; hops <= 40; hops += 1) {
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      return sameFile(statSync(host.parts, { bigint: true }), dirname(path))
+        ? dropped.find((name) => basename(destination(host, name)) === basename(path))
+        : undefined;
+    }
+    const target = readlinkSync(path);
+    path = isAbsolute(target) ? target : `${dirname(path)}/${target}`;
+  }
+  throw new Error('Cannot resolve the main list');
+}
+
+/** The main list stays in the remaining view. It must not lead back to a file being retired. */
+async function checkPaths(host: SourceHost, dropped: string[]) {
+  try {
+    const paths = await host.paths();
+    if (!paths) {
+      return { blocked: unknownPaths };
+    }
+    if (
+      paths.parts !== host.parts ||
+      lstatSync(host.parts, { throwIfNoEntry: false })?.isSymbolicLink()
+    ) {
+      return {
+        blocked:
+          'Set Dir::Etc::sourceparts to /etc/apt/sources.list.d on the Node without a directory alias.',
+      };
+    }
+    try {
+      if (!trusted(host, host.parts, true)) {
+        return { blocked: 'Cannot inspect apt source files.' };
+      }
+    } catch {
+      return { blocked: unexpected };
+    }
+    const name = droppedMain(host, paths.main, dropped);
+    if (name) {
+      return {
+        blocked: `Dir::Etc::sourcelist points to the dropped source ${name}. Use a separate main list on the Node.`,
+      };
+    }
+    return paths;
+  } catch {
+    return { blocked: unknownPaths };
+  }
+}
+
+/** Read the paths only if the Node, Hub or workspace knows a source. */
+async function sourceSet(reader: Reader, groups: Groups, managed: Prior) {
   const host = reader.repositories;
   try {
     const selected = declarations(groups);
@@ -349,12 +414,40 @@ export async function sources(
     if (!selected.size && !dropped.length) {
       return undefined;
     }
-    if (!host || !trusted(host, host.parts, true)) {
+    if (!host) {
       return { blocked: 'Cannot inspect apt source files.' };
     }
+    const paths = await checkPaths(host, dropped);
+    if ('blocked' in paths) {
+      return paths;
+    }
+    return { dropped, host, main: paths.main, saved, selected };
+  } catch {
+    return { blocked: unexpected };
+  }
+}
+
+/** A reviewed package transaction can wait for apt's lock after the last plan. */
+export async function sourcePathProblem(reader: Reader, groups: Groups, managed: Prior) {
+  const set = await sourceSet(reader, groups, managed);
+  return set && 'blocked' in set ? set.blocked : undefined;
+}
+
+/** What to do about the sources before any package may change, or undefined when nothing is due. */
+export async function sources(
+  reader: Reader,
+  groups: Groups,
+  managed: Prior,
+): Promise<Blocked | Due | undefined> {
+  const set = await sourceSet(reader, groups, managed);
+  if (!set || 'blocked' in set) {
+    return set;
+  }
+  const { host, selected, saved, dropped, main } = set;
+  try {
     const due = selected.size ? await reviewDeclared(host, selected, managed) : undefined;
     if (due) {
-      return 'blocked' in due ? due : { dropped, review: due, step: due.step };
+      return 'blocked' in due ? due : { dropped, main, review: due, step: due.step };
     }
     if (!dropped.length) {
       return undefined;
@@ -364,17 +457,19 @@ export async function sources(
       .toSorted()
       .map((name) => join(host.parts, name));
     // Every refresh of a declared source is finished here, so all of their files can count.
-    return await judge(reader, host, {
+    const result = await judge(reader, host, {
       dropped: dropped.map((name) => ({
         before: observe(host, name),
         file: destination(host, name),
         name,
         recorded: saved.includes(name),
       })),
-      files: [host.main, ...files],
+      files,
       groups,
+      main,
       managed,
     });
+    return 'blocked' in result ? result : { ...result, main };
   } catch {
     return { blocked: unexpected };
   }
@@ -421,6 +516,19 @@ function replace(path: string, contents: string) {
   sync(dirname(path));
 }
 
+/** Gathering package evidence can take seconds. Check the locations again before the first write. */
+async function beforeWrite(reader: Reader, groups: Groups, managed: Prior) {
+  const next = await sources(reader, groups, managed);
+  if (!next || 'blocked' in next) {
+    return next;
+  }
+  const paths = await checkPaths(reader.repositories!, next.dropped);
+  if ('blocked' in paths) {
+    return paths;
+  }
+  return paths.main === next.main ? next : undefined;
+}
+
 export async function applySource(
   reader: Reader,
   groups: Groups,
@@ -429,8 +537,11 @@ export async function applySource(
   startBefore: number,
 ): Promise<TransactionResult<SourceState>> {
   const host = reader.repositories;
-  const next = await sources(reader, groups, managed);
-  const due = next && 'review' in next ? next.review : undefined;
+  const next = await beforeWrite(reader, groups, managed);
+  if (next && 'blocked' in next) {
+    return { kind: 'blocked', reason: next.blocked };
+  }
+  const due = next?.review;
   if (!host || !due || !isDeepStrictEqual(due.step, step)) {
     return { kind: 'stale', reason: 'The reviewed source changed.' };
   }
@@ -527,7 +638,7 @@ async function differs(
   managed: Prior,
   step: Step,
 ): Promise<{ kind: 'stale' | 'blocked'; reason: string } | undefined> {
-  const next = await sources(reader, groups, managed);
+  const next = await beforeWrite(reader, groups, managed);
   if (next && 'blocked' in next) {
     return { kind: 'blocked', reason: next.blocked };
   }

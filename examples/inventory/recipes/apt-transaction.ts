@@ -396,6 +396,7 @@ export async function transact<S>(
     native,
     patience,
     replan,
+    recheckPaths,
     requested,
     startWithin,
     stateOf,
@@ -406,6 +407,8 @@ export async function transact<S>(
     patience: Patience;
     /** The planner again, for a change that apt itself met first. */
     replan: () => Promise<Step[] | { blocked: string }>;
+    /** Reviewed transactions check paths here. The update task already replans under this lock. */
+    recheckPaths?: () => Promise<string | undefined>;
     /** The steps to name to apt. It chooses the others. */
     requested: (step: Step) => boolean;
     startWithin: number;
@@ -428,6 +431,11 @@ export async function transact<S>(
   const attempt = async () =>
     runApt(operands, {
       check: async (list) => {
+        const problem = await recheckPaths?.();
+        if (problem) {
+          refused = { kind: 'blocked', reason: problem };
+          return false;
+        }
         const judged = await judge(reader, list, { native, steps });
         if (!Array.isArray(judged)) {
           refused = judged;
