@@ -39,10 +39,7 @@ export const taskRequest = z.strictObject({
   otherGroups: z.record(text, z.json()),
   preview: z.boolean(),
   schedule: nodeName.nullable(),
-  /**
-   * The schedule has a list of Nodes that names this one. Absent otherwise, because an older Agent
-   * does not answer a request with a field that it does not know.
-   */
+  /** Sent only when the schedule names this Node and its Agent announced support. */
   scheduleNamesNode: z.literal(true).optional(),
   settings: z.json(),
 });

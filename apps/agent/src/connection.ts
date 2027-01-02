@@ -1,4 +1,4 @@
-import { heartbeatMs, silenceMs } from '@handspike/api/connection.js';
+import { heartbeatMs, namedSchedulesHeader, silenceMs } from '@handspike/api/connection.js';
 import type { Pairing } from '@handspike/api/connection.js';
 import { inventoryLimit } from '@handspike/api/inventory.js';
 import { verifiedHub } from '@handspike/service/verified-hub.js';
@@ -24,7 +24,7 @@ export function connectAgent(
       return;
     }
     const socket = new WebSocket(url, {
-      headers: { authorization: `Bearer ${pair.token}` },
+      headers: { authorization: `Bearer ${pair.token}`, [namedSchedulesHeader]: '1' },
       tls: peer.tls,
     });
     const session = new AbortController();

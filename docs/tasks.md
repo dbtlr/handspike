@@ -59,7 +59,11 @@ A local time that a clock change skips is due at the first valid minute after th
 - An edit of the list does not start the schedule again. Its times, a waiting run and the runs of the other Nodes go on.
 - When a schedule has a list that does not name a Node, the runs that it still owes to that Node are [withdrawn](owed.md#end-a-schedules-authority). This includes adding a list to a schedule that had none. Removing the whole `on` withdraws nothing, because the schedule then covers every target.
 
-Update the Hub and the Agents of the named Nodes before you add a list. An older Hub rejects the whole workspace. An older Agent does not answer a run of such a schedule. That run ends as `failed` after 30 minutes, and until then the Hub starts no other work. A schedule without `on` works with an older Agent as before.
+Update the Agent of each Node before you name it in a schedule. When the Hub also needs an update, update the Agents first, then the Hub, and add the list last. Even an Agent that already runs these schedules needs the update to announce support. A Hub that predates Node lists rejects a workspace that uses them. A Hub that understands lists but does not check support can wait 30 minutes for an Agent that cannot read the request.
+
+The updated Hub checks support on the current connection before sending a task from a schedule with a list, including before each action. If the Agent has not announced support, the Hub sends no such request. It ends the entry immediately with an instruction to update the Agent. With no earlier action the outcome is `refused`. [Earlier results still count](owed.md#when-work-ends-early). This ends that run on that Node, so updating the Agent does not replay it. While a Node is away, the Hub still [owes it the work](owed.md) until it reconnects or the work is withdrawn.
+
+Operator requests and schedules without a list need no such announcement. A list on the recipe alone does not count.
 
 ## Authority
 
@@ -180,7 +184,7 @@ The outcome of an entry is the first of these that applies:
 1. `owed`: the task has not ended. [Work owed to a Node](owed.md) says when it continues.
 2. `cancelled`: it was [withdrawn](owed.md#withdraw-owed-work), and the result of every action sent is known.
 3. `skipped` or `missed`: the task did not start, or was dropped before any action was sent, as described above, under [due and missed times](#due-and-missed-times) and in [work owed to a Node](owed.md).
-4. `refused`: the Node declined before any action of the entry was sent, for example because the planner was blocked or a permission is missing. [Work that ends early](owed.md#when-work-ends-early) covers a later refusal.
+4. `refused`: the Hub or the Node declined before sending any action, for example because the Agent did not announce support for a schedule that names Nodes, the planner was blocked or a permission is missing. [Work that ends early](owed.md#when-work-ends-early) covers a later refusal.
 5. `uncertain`: the result of an action could not be established.
 6. `planned`: a preview found at least one action.
 7. `unchanged`: the planner finished and there was no action to take.
@@ -247,7 +251,7 @@ A schedule runs the same task with the same checks and holds as a request. This 
 
 To opt one Node in:
 
-1. Update the Hub, the Agent of the Node and the SDK in the workspace. With an older SDK the recipe refuses every schedule. An older Agent [does not answer](#name-the-nodes-of-a-schedule). A changed SDK makes another bundle, so [approve it](privileged.md#approve-a-bundle).
+1. [Update the Agent and Hub before naming the Node](#name-the-nodes-of-a-schedule) and update the SDK in the workspace. With an older SDK the recipe refuses every schedule. A changed SDK makes another bundle, so [approve it](privileged.md#approve-a-bundle).
 2. Make sure that the recipe targets the Node, and that [a request](#apt-policy-in-the-example) works there. Root’s approval of the task covers requests and schedules alike, so there is nothing more to approve.
 3. Check that the Node refreshes its package lists, as described [below](#what-runs-and-what-is-held). A schedule does not refresh them either. Without a refresh it finds nothing new and ends as `unchanged`.
 4. Start the Agent with `--allow-apply --allow-scheduled`. This lets every recipe with a schedule run on that Node, so read the schedules of the other recipes first.

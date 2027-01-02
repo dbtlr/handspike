@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { isIPv6 } from 'node:net';
 
-import { nodeName } from '@handspike/api/connection.js';
+import { namedSchedulesHeader, nodeName } from '@handspike/api/connection.js';
 import { isServingName, issueServingCertificate } from '@handspike/service/hub-identity.js';
 import type { RunOpenssl } from '@handspike/service/hub-identity.js';
 import { serveFreshCertificate } from '@handspike/service/hub-listener.js';
@@ -92,7 +92,8 @@ export async function startHub(
               if (!member || !authorized(req, member.token)) {
                 return new Response(null, { status: 401 });
               }
-              if (serverRequest.upgrade(req, { data: { node, reported: false } })) {
+              const namedSchedules = req.headers.get(namedSchedulesHeader) === '1';
+              if (serverRequest.upgrade(req, { data: { namedSchedules, node, reported: false } })) {
                 return undefined;
               }
               return new Response(null, { status: 400 });
