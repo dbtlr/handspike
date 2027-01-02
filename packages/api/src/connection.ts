@@ -20,6 +20,9 @@ const statusRow = z.discriminatedUnion('status', [
 export const statusRows = z.array(statusRow);
 export type StatusRows = z.infer<typeof statusRows>;
 
+/** Only the value 1 announces that the Agent understands scheduleNamesNode. */
+export const namedSchedulesHeader = 'Handspike-Named-Schedules';
+
 // Allow two missed heartbeats before either end disconnects.
 export const heartbeatMs = 5000;
 export const silenceMs = 3 * heartbeatMs;

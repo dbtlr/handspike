@@ -1,6 +1,8 @@
 // A schedule that names its Nodes: what it covers, and how dropping a Node ends its authority there.
+import type { InventoryCommand } from '@handspike/api/inventory.js';
 import type { Run } from '@handspike/api/tasks.js';
 import { cancelWork, runTask } from '@handspike/service/operator.js';
+import { verifiedHub } from '@handspike/service/verified-hub.js';
 import { expect, onTestFinished, test } from 'vite-plus/test';
 
 import { connectAgent } from './connection.js';
@@ -211,4 +213,116 @@ test('only a schedule with a list tells the Agent more than an older one knows',
   await w.checkAt('2027-01-10T13:00:01Z');
   await expect.poll(async () => (await w.shown()).at(-1)).toBe('13:00 node-a verified');
   expect([...fields]).toContain('scheduleNamesNode');
+});
+
+/** An older Agent accepts ordinary work but never answers a task with the new field. */
+async function olderAgent(w: Awaited<ReturnType<typeof twoNodes>>, header?: string) {
+  const { pair } = w;
+  const peer = verifiedHub(pair.origin, pair.anchor);
+  const socket = new WebSocket(`${peer.origin.replace('https:', 'wss:')}/agent/node-a`, {
+    headers: {
+      authorization: `Bearer ${pair.token}`,
+      ...(header === undefined ? {} : { 'Handspike-Named-Schedules': header }),
+    },
+    tls: peer.tls,
+  });
+  const runner = inventoryRunner(w.host, w.account, false, true, true);
+  const control = new AbortController();
+  onTestFinished(() => {
+    control.abort();
+    socket.terminate();
+  });
+  const ready = Promise.withResolvers<void>();
+  const unreadable: string[] = [];
+  const collected: string[] = [];
+  socket.addEventListener('open', () => {
+    socket.send(JSON.stringify(runner.permit));
+    socket.send('heartbeat');
+  });
+  socket.addEventListener('message', async ({ data }) => {
+    if (data === 'ack') {
+      ready.resolve();
+      return;
+    }
+    const request = JSON.parse(data) as InventoryCommand | { collect: string };
+    if ('collect' in request) {
+      collected.push(request.collect);
+    } else if (request.task?.scheduleNamesNode) {
+      unreadable.push(request.task.name);
+      return;
+    }
+    socket.send(await runner.run(request, control.signal));
+  });
+  await ready.promise;
+  return { collected, unreadable };
+}
+
+test.each([undefined, '2', '1, 1'])(
+  'announcement %s leaves the connection usable but refuses named runs',
+  async (header) => {
+    const w = await twoNodes();
+    Object.assign(w.config.recipes.sample, { on: { nodes: ['node-a'] } });
+    w.name(['node-a']);
+    await w.checkAt(first);
+    const { unreadable } = await olderAgent(w, header);
+    await w.checkAt(due);
+    await expect.poll(async () => (await w.runs())[0]?.outcome).toBe('refused');
+    expect((await w.runs())[0]?.reason).toContain('Update the Agent');
+    await w.idle();
+    expect((await w.read()).latest?.outcome).toBe('complete');
+    expect((await w.run()).outcome).toBe('verified');
+    expect(unreadable).toEqual([]);
+  },
+);
+
+test('adding a list between actions preserves the first result and never sends the second', async () => {
+  const w = await twoNodes();
+  Object.assign(w.config.recipes.sample, { on: { nodes: ['node-a'] } });
+  w.name();
+  w.script('a wait', 'b verified');
+  await w.checkAt(first);
+  const { unreadable } = await olderAgent(w);
+  await w.checkAt(due);
+  await expect.poll(() => w.log().at(-1)).toBe('go a {}');
+  w.name(['node-a']);
+  w.go();
+  await w.settled(1);
+  expect(unreadable).toEqual([]);
+  expect(await w.runs()).toMatchObject([
+    {
+      outcome: 'partial',
+      reason: expect.stringContaining('Update the Agent'),
+      steps: [
+        { key: 'a', outcome: 'verified' },
+        { key: 'b', outcome: 'unattempted' },
+      ],
+    },
+  ]);
+  expect(w.log()).toEqual(['plan false', 'go a {}']);
+});
+
+test('a replacement connection collects a lost action before refusing the remaining named work', async () => {
+  const w = await twoNodes();
+  w.name(['node-a']);
+  w.script('a wait', 'b verified');
+  await w.checkAt(first);
+  await w.connect(true, true, true);
+  await w.checkAt(due);
+  await expect.poll(() => w.log().at(-1)).toBe('go a {}');
+  await w.disconnect();
+  const { collected, unreadable } = await olderAgent(w);
+  await w.settled(1);
+  expect(collected).toHaveLength(1);
+  expect(unreadable).toEqual([]);
+  expect(await w.runs()).toMatchObject([
+    {
+      outcome: 'uncertain',
+      reason: expect.stringContaining('Update the Agent'),
+      steps: [
+        { key: 'a', outcome: 'uncertain' },
+        { key: 'b', outcome: 'unattempted' },
+      ],
+    },
+  ]);
+  expect(w.log()).toEqual(['plan false', 'go a {}']);
 });

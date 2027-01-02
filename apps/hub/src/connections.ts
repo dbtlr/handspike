@@ -31,7 +31,8 @@ type Answer =
   | 'refused'
   | 'unknown';
 type Pending = { id: string; revision: string; finish: (result: Answer) => void };
-type Session = {
+export type Connection = { readonly namedSchedules: boolean };
+type Session = Connection & {
   permit?: Permission;
   pending?: Pending | undefined;
   node: string;
@@ -206,9 +207,9 @@ export function connections(
         : 'interrupted';
     },
     /** Identifies the live connection, so a run can tell that a Node reconnected. */
-    connection(node: string): object | undefined {
+    connection(node: string): Connection | undefined {
       const socket = sockets.get(node);
-      return socket?.data.reported ? socket : undefined;
+      return socket?.data.reported ? socket.data : undefined;
     },
     async read(node: string, task: InventoryCommand): Promise<Answer> {
       const socket = sockets.get(node);

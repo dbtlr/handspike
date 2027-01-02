@@ -5,7 +5,7 @@ import type { InventoryCommand } from '@handspike/api/inventory.js';
 import { taskTimeout } from '@handspike/api/tasks.js';
 import type { Item, Run, Runs, RunStep, TaskItemResult } from '@handspike/api/tasks.js';
 
-import type { connections } from './connections.js';
+import type { Connection, connections } from './connections.js';
 import { knownSubjects, saveChecks } from './findings.js';
 import { allowsNode, definitionOf, readSchedules, resolveFleet } from './fleet.js';
 import type { TaskCall, Workspace } from './fleet.js';
@@ -138,9 +138,11 @@ export function withdrawRun(
   );
 }
 
+const updateAgent = 'Update the Agent. It did not announce support for schedules that name Nodes.';
+
 type Asked = {
   item?: Item;
-  /** The schedule names the Node now. An older Agent never answers a request with this field. */
+  /** The schedule names the Node at the time of this step. */
   named?: boolean;
   preview?: boolean;
 };
@@ -303,9 +305,21 @@ async function checkSchedule(
   return 'ended';
 }
 
+function endRun(
+  context: HubContext,
+  place: Place,
+  outcome: Run['outcome'],
+  reason: string,
+): Progress {
+  change(context, place, (row) =>
+    close(row, iso(context), sumUp(row.entry.steps, outcome), reason),
+  );
+  return 'ended';
+}
+
 type Turn = {
   command: ReturnType<typeof commandFor>;
-  connection: object;
+  connection: Connection;
   place: Place;
   target: Target;
 };
@@ -328,6 +342,10 @@ async function act(context: WorkContext, { command, connection, place, target }:
     if (links.connection(target.node) !== connection) {
       return 'away';
     }
+    // A list can appear after planning. Refuse before recording a send that never happened.
+    if (standing.named && !connection.namedSchedules) {
+      return endRun(context, place, 'refused', updateAgent);
+    }
     const { outcome: _outcome, reasonForOutcome: _reason, also: _also, ...item } = step;
     const next = command({ item, ...standing });
     const { authority, id, revision } = next;
@@ -347,12 +365,7 @@ async function act(context: WorkContext, { command, connection, place, target }:
 /** Take one owed task as far as it goes now. */
 export async function advanceRun(context: WorkContext, place: Place): Promise<Progress> {
   const { recipe } = place;
-  const end = (outcome: Run['outcome'], reason: string): Progress => {
-    change(context, place, (row) =>
-      close(row, iso(context), sumUp(row.entry.steps, outcome), reason),
-    );
-    return 'ended';
-  };
+  const end = (outcome: Run['outcome'], reason: string) => endRun(context, place, outcome, reason);
   const blocked = (reason: string) => block(context, place, reason);
   const fleet = await resolveFleet(context.workspace, recipe).catch(() => null);
   const standing = await checkSchedule(context, place);
@@ -381,6 +394,9 @@ export async function advanceRun(context: WorkContext, place: Place): Promise<Pr
   const connection = links.connection(entry.node);
   if (!connection) {
     return 'away';
+  }
+  if (standing.named && !connection.namedSchedules) {
+    return end('refused', updateAgent);
   }
   const command = commandFor(context, fleet, target, entry, recipe);
   const first = command(standing);
