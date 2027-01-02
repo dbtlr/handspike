@@ -359,16 +359,20 @@ function droppedMain(host: SourceHost, main: string, dropped: string[]) {
   if (info) {
     return dropped.find((name) => sameFile(info, destination(host, name)));
   }
-  return droppedEntry(host, main, dropped);
+  return droppedEntry(host, main, droppedNames(host, dropped));
+}
+
+function droppedNames(host: SourceHost, dropped: string[]) {
+  return new Map(dropped.map((name) => [basename(destination(host, name)), name]));
 }
 
 /** Retirement removes a directory entry. A hard link under another name survives it. */
-function droppedEntry(host: SourceHost, file: string, dropped: string[]) {
+function droppedEntry(host: SourceHost, file: string, names: ReadonlyMap<string, string>) {
   // Resolve each parent before the next hop so directory aliases and '..' work without growing the path.
   let path = file;
   for (let hops = 0; hops <= 40; hops += 1) {
     if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      const match = dropped.find((name) => basename(destination(host, name)) === basename(path));
+      const match = names.get(basename(path));
       return match && sameFile(statSync(host.parts, { bigint: true }), dirname(path))
         ? match
         : undefined;
@@ -465,12 +469,13 @@ export async function sources(
     if (!dropped.length) {
       return undefined;
     }
+    const names = droppedNames(host, dropped);
     const files = readdirSync(host.parts)
       .filter((name) => /\.(?:list|sources)$/u.test(name))
       .toSorted()
       .map((name) => join(host.parts, name))
       // Apt skips fragments it cannot stat, including links into a private directory.
-      .filter((file) => existsSync(file) && !droppedEntry(host, file, dropped));
+      .filter((file) => existsSync(file) && !droppedEntry(host, file, names));
     // Every refresh of a declared source is finished here, so all of their files can count.
     const result = await judge(reader, host, {
       dropped: dropped.map((name) => ({
@@ -543,11 +548,11 @@ async function beforeWrite(reader: Reader, groups: Groups, managed: Prior) {
     return paths;
   }
   try {
-    if (
-      next.step?.action === 'retire' &&
-      next.files?.some((file) => droppedEntry(host, file, next.dropped))
-    ) {
-      return undefined;
+    if (next.step?.action === 'retire') {
+      const names = droppedNames(host, next.dropped);
+      if (next.files?.some((file) => droppedEntry(host, file, names))) {
+        return undefined;
+      }
     }
   } catch {
     return { blocked: unexpected };
