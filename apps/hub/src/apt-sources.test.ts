@@ -1110,6 +1110,20 @@ test.each(['direct', 'symbolic', 'hard'])(
   },
 );
 
+test('an unrelated fragment that apt cannot follow does not block retirement', async () => {
+  const { drop, host, managed, reports } = await retirable();
+  symlinkSync('vendor.list', join(host.parts, 'vendor.list'));
+  reports[alone] = offer('1.0', signed);
+  reports['sources.list'] = offer('1.0', archive);
+  const due = await drop(['tool'], managed);
+  const reviewed = 'steps' in due ? due.steps : [];
+  expect(reviewed).toMatchObject([{ action: 'retire' }]);
+  expect(await drop(['tool'], managed, { reviewed })).toMatchObject({
+    kind: 'applied',
+    results: [{ outcome: 'verified' }],
+  });
+});
+
 test('an unrelated dangling main list works like an absent main list', async () => {
   const { host, root, retire } = await retirable();
   const main = join(root, 'main.list');

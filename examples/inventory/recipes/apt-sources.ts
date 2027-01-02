@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   closeSync,
+  existsSync,
   fchmodSync,
   fsyncSync,
   lstatSync,
@@ -467,7 +468,8 @@ export async function sources(
       .filter((name) => /\.(?:list|sources)$/u.test(name))
       .toSorted()
       .map((name) => join(host.parts, name))
-      .filter((file) => !droppedEntry(host, file, dropped));
+      // Apt skips fragments it cannot stat, including links into a private directory.
+      .filter((file) => existsSync(file) && !droppedEntry(host, file, dropped));
     // Every refresh of a declared source is finished here, so all of their files can count.
     const result = await judge(reader, host, {
       dropped: dropped.map((name) => ({

@@ -274,6 +274,12 @@ echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable m
   await must(`mv ${copy} /srv/off/alias.sources`);
   note('a fragment pointing back to the dropped source cannot replace it at review or apply');
 
+  // The recipe account cannot follow this unrelated link. Root sees an empty list.
+  await must(`install -d -m 700 /srv/private
+touch /srv/private/vendor.list
+ln -s /srv/private/vendor.list /etc/apt/sources.list.d/private.list
+runuser -u builder -- test ! -e /etc/apt/sources.list.d/private.list
+runuser -u builder -- apt-cache policy signed-tool`);
   const reviewed = await leaves(supplied('spare'));
   expect(reviewed.planId).not.toBeNull();
   await configurePaths(node, `Dir::Etc::sourcelist "${file}";`);
@@ -298,6 +304,8 @@ echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable m
   expect(await database()).toBe(packages);
   expect(recorded()).toEqual(['signed-tool:arm64', 'source/spare']);
   expect(await must("apt-get indextargets --format '$(SOURCESENTRY)'")).not.toContain(file);
+  await must('mv /etc/apt/sources.list.d/private.list /srv/off/');
+  note('an unrelated fragment inaccessible to the recipe account did not block retirement');
   const policy = await must('apt-cache policy signed-tool');
   expect(policy).toContain(origin('spare'));
   expect(policy).not.toContain('any-version');
