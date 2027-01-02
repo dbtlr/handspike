@@ -10,7 +10,7 @@
 
 **Steps.**
 
-1. Use `/etc/apt/sources.list.d` directly. Check `Dir`, `Dir::Etc` and the source paths under it, including any program-specific overrides. Keep the main list separate from a source being retired.
+1. Use `/etc/apt/sources.list.d` directly. Check `Dir`, `Dir::Etc` and the source paths under it, including any program-specific overrides. Keep the main list separate from a source being retired. Resolve any configuration read warnings for the recipe account without exposing credentials.
 2. Review the updated recipe bundle and renew its local code approval on each Node that runs privileged changes.
 
 **Validation.** Preview with `handspike plan --state ./hub --recipe apt --node node-a` using the Hub directory and Node name for the installation. Check the source and package steps before applying.

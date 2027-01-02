@@ -9,15 +9,16 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  realpathSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { Step, TransactionResult } from '@handspike/api/recipe.js';
@@ -41,8 +42,8 @@ export type SourceHost = {
   /** The source files with a package list that apt does not trust. */
   untrusted: () => Promise<string[] | undefined>;
   /**
-   * What apt would take of these packages if the Node had only these source files. `options` are for
-   * apt, beside its configuration on the Node.
+   * Read the given fragments with no main list unless `main` supplies one.
+   * `clearDefaultRelease` clears the Node's default release for this view.
    */
   view: (
     files: string[],
@@ -334,7 +335,36 @@ const unexpected =
   'Conflicting apt sources or unexpected file or record. Check ownership and restore the reviewed file before retrying.';
 
 const unknownPaths =
-  'Cannot verify apt source paths. Check Dir::Etc::sourcelist and Dir::Etc::sourceparts for apt-get and apt-cache.';
+  'Cannot verify apt source paths. Check that the recipe account can read apt configuration. Check Dir::Etc::sourcelist, Dir::Etc::sourceparts and their parent settings for apt-get and apt-cache.';
+
+function sameFile(info: BigIntStats, path: string) {
+  const other = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return other && info.dev === other.dev && info.ino === other.ino;
+}
+
+/** A dangling main list can still name a dropped file after an interrupted retirement. */
+function droppedMain(host: SourceHost, main: string, dropped: string[]) {
+  if (!main || !dropped.length) {
+    return undefined;
+  }
+  const info = statSync(main, { bigint: true, throwIfNoEntry: false });
+  if (info) {
+    return dropped.find((name) => sameFile(info, destination(host, name)));
+  }
+  // Only the final component can be missing from the managed directory. Follow relative links
+  // from their own parent and let the filesystem resolve directory links and '..'.
+  let path = main;
+  for (let hops = 0; hops <= 40; hops += 1) {
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      return sameFile(statSync(host.parts, { bigint: true }), dirname(path))
+        ? dropped.find((name) => basename(destination(host, name)) === basename(path))
+        : undefined;
+    }
+    const target = readlinkSync(path);
+    path = isAbsolute(target) ? target : `${dirname(path)}/${target}`;
+  }
+  throw new Error('Cannot resolve the main list');
+}
 
 /** The main list stays in the remaining view. It must not lead back to a file being retired. */
 async function checkPaths(host: SourceHost, dropped: string[]) {
@@ -343,30 +373,27 @@ async function checkPaths(host: SourceHost, dropped: string[]) {
     if (!paths) {
       return { blocked: unknownPaths };
     }
-    if (paths.parts !== host.parts || realpathSync.native(host.parts) !== host.parts) {
+    if (
+      paths.parts !== host.parts ||
+      lstatSync(host.parts, { throwIfNoEntry: false })?.isSymbolicLink()
+    ) {
       return {
         blocked:
           'Set Dir::Etc::sourceparts to /etc/apt/sources.list.d on the Node without a directory alias.',
       };
     }
-    if (!trusted(host, host.parts, true)) {
-      return { blocked: unknownPaths };
+    try {
+      if (!trusted(host, host.parts, true)) {
+        return { blocked: 'Cannot inspect apt source files.' };
+      }
+    } catch {
+      return { blocked: unexpected };
     }
-    const { main } = paths;
-    if (main && dropped.length) {
-      const info = statSync(main, { bigint: true, throwIfNoEntry: false });
-      for (const name of dropped) {
-        const file = destination(host, name);
-        const other = statSync(file, { bigint: true, throwIfNoEntry: false });
-        if (main === file || (info && other && info.dev === other.dev && info.ino === other.ino)) {
-          return {
-            blocked: `Dir::Etc::sourcelist points to the dropped source ${name}. Use a separate main list on the Node.`,
-          };
-        }
-      }
-      if (!info && lstatSync(main, { throwIfNoEntry: false })) {
-        return { blocked: unknownPaths };
-      }
+    const name = droppedMain(host, paths.main, dropped);
+    if (name) {
+      return {
+        blocked: `Dir::Etc::sourcelist points to the dropped source ${name}. Use a separate main list on the Node.`,
+      };
     }
     return paths;
   } catch {

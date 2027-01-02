@@ -54,8 +54,12 @@ async function pathsFor(program: string) {
     '',
     program,
   );
-  const lines = result?.output.split('\n');
-  if (lines?.length !== 3 || assignment(lines[0], 'BIN') !== program) {
+  // apt-config can exit successfully with defaults after skipping an unreadable file.
+  if (!result || /^W: Unable to read /mu.test(result.errors)) {
+    return undefined;
+  }
+  const lines = result.output.split('\n');
+  if (lines.length !== 3 || assignment(lines[0], 'BIN') !== program) {
     return undefined;
   }
   const main = assignment(lines[1], 'MAIN');

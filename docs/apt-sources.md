@@ -27,9 +27,11 @@ Before declaring a source, check where apt reads its sources on the Node. Handsp
 
 When a group declares a source or the Node or Hub still has a record of one, the recipe checks the source paths during planning and again before making changes. This includes the first addition, key changes, retirement, release of a source record, package changes and the `update` task. The check stops work on that Node with a reason if any of these conditions holds:
 
-- The directory for source files (`Dir::Etc::sourceparts`) is disabled, points elsewhere or reaches `/etc/apt/sources.list.d` through a symbolic link. Apt reports the link name in that case, so the recipe cannot match the source files reliably.
-- The recipe cannot establish where apt reads its main list and source directory, or the effective locations for `apt-get` or `apt-cache` differ from the common configuration. This includes changes through `Dir` or `Dir::Etc`, including those under `Binary::apt-get` or `Binary::apt-cache`. Unrelated program settings do not affect this check.
+- Apt reports a directory for source files (`Dir::Etc::sourceparts`) other than `/etc/apt/sources.list.d`, or `sources.list.d` itself is a symbolic link. This includes a disabled directory or a different name for the same directory. A linked parent such as `/etc/apt` works when apt still reports the expected paths.
+- The recipe cannot establish where apt reads its main list and source directory, or the effective locations for `apt-get` or `apt-cache` differ from the common configuration. Check `Dir` and `Dir::Etc`. Any setting under `Binary::apt-get::Dir` or `Binary::apt-cache::Dir`, even one for a cache file, can change how apt resolves these paths. A program-specific package hook does not.
 - The main list (`Dir::Etc::sourcelist`) points to the file of a dropped source, including through a link. Otherwise a repository could count as its own replacement.
+
+If apt warns that it could not read configuration, the recipe cannot verify the paths, even if the unreadable file contains only unrelated settings. Check what the recipe account can read. Keep credentials private when separating them from settings that account needs.
 
 An ordinary main list may be in another location. The usual layout with no main list file and just the directory of sources works too. Correct the conflicting setting on the Node and preview again. Handspike does not move files or change apt settings. Keep the settings and files stable throughout a review and apply.
 

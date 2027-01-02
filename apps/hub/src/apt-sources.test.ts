@@ -158,6 +158,39 @@ test('a moved source directory stops the first addition before any source or rec
   expect(existsSync(host.records)).toBe(false);
 });
 
+test('a linked parent keeps the default source directory name reported by apt', async () => {
+  const { root, host, change } = fixture();
+  const parent = join(root, 'apt-link');
+  symlinkSync(root, parent);
+  host.parts = join(parent, basename(host.parts));
+  host.paths = async () => ({ main: '', parts: host.parts });
+  expect(await change(groups(), request)).toMatchObject({
+    kind: 'planned',
+    steps: [{ action: 'source' }],
+  });
+});
+
+test.each(['owner', 'mode', 'missing'])(
+  'diagnose the source directory itself: %s',
+  async (problem) => {
+    const { host, change, root } = fixture();
+    if (problem === 'mode') {
+      chmodSync(host.parts, 0o775);
+    } else if (problem === 'owner') {
+      host.owner += 1;
+    } else {
+      host.parts = join(root, 'absent');
+    }
+    host.paths = async () => ({ main: '', parts: host.parts });
+    expect(await change(groups(), request)).toMatchObject({
+      kind: 'blocked',
+      reason: expect.stringContaining(
+        problem === 'missing' ? 'Cannot inspect apt source files' : 'Check ownership',
+      ),
+    });
+  },
+);
+
 test('the default source directory itself cannot be a symlink', async () => {
   const { root, host, change } = fixture();
   const alias = join(root, 'alias');
@@ -1050,6 +1083,40 @@ test.each(['direct', 'symbolic', 'hard'])(
   },
 );
 
+test('an unrelated dangling main list works like an absent main list', async () => {
+  const { host, root, retire } = await retirable();
+  const main = join(root, 'main.list');
+  symlinkSync('absent.list', main);
+  host.paths = async () => ({ main, parts: host.parts });
+  expect(await retire()).toMatchObject({ kind: 'planned', steps: [{ action: 'retire' }] });
+});
+
+test('a main list linked through a directory alias to a missing dropped file still stops release', async () => {
+  const { file, saved, host, root, retire } = await retirable();
+  rmSync(file);
+  rmSync(saved);
+  const main = join(root, 'main.sources');
+  symlinkSync(host.parts, join(root, 'alias'));
+  symlinkSync('alias/handspike-tools.sources', join(root, 'next.sources'));
+  symlinkSync('next.sources', main);
+  host.paths = async () => ({ main, parts: host.parts });
+  expect(await retire()).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('dropped source tools'),
+  });
+});
+
+test('a main list link loop leaves the source in place', async () => {
+  const { host, root, retire } = await retirable();
+  const main = join(root, 'main.list');
+  symlinkSync('main.list', main);
+  host.paths = async () => ({ main, parts: host.parts });
+  expect(await retire()).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('Cannot verify'),
+  });
+});
+
 test('a changed main list during the final supply check stops retirement before marking it', async () => {
   const { file, saved, planned, retire, host } = await retirable();
   const reviewed = await planned();
@@ -1523,6 +1590,24 @@ function programs(
   });
   return spawned;
 }
+
+test('a successful apt-config report cannot establish paths when it skipped configuration', async () => {
+  const { host, change } = fixture();
+  let errors = 'N: Ignoring an obsolete file.\n';
+  programs(
+    (_args, program) => `BIN='${program}'\nMAIN='/etc/apt/sources.list'\nPARTS='${host.parts}/'`,
+    () => errors,
+  );
+  host.paths = repositories.paths;
+  expect(await change(groups(), request)).toMatchObject({ kind: 'planned' });
+  errors += 'W: Unable to read /etc/apt/apt.conf.d/private - open (13: Permission denied)\n';
+  const stopped = await change(groups(), request);
+  expect(stopped).toMatchObject({
+    kind: 'blocked',
+    reason: expect.stringContaining('read apt configuration'),
+  });
+  expect(JSON.stringify(stopped)).not.toContain('private');
+});
 
 test('apt resolves both paths as each program would, without evaluating quoted filenames', async () => {
   const parts = '/etc/apt/sources.list.d';
