@@ -1,0 +1,1 @@
+- Keep an apt repository when the only other source for a selected package is a symbolic link that would break on retirement.

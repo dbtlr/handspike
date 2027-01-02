@@ -1061,6 +1061,49 @@ async function retirable(...others: (typeof tools)[]) {
 }
 const nowhere = { active: null, pending: null, verified: null };
 
+async function reviewedWithHardLink() {
+  const { drop, file, host, managed, reports, root, saved } = await retirable();
+  const copy = join(host.parts, 'copy.sources');
+  reports[alone] = offer('1.0', signed);
+  reports['sources.list copy.sources'] = offer('1.0', signed);
+  linkSync(file, copy);
+  const due = await drop(['tool'], managed);
+  const reviewed = 'steps' in due ? due.steps : [];
+  expect(reviewed).toMatchObject([{ action: 'retire' }]);
+  const contents = () => [file, saved].map((path) => readFileSync(path, 'utf8'));
+  const apply = () => drop(['tool'], managed, { reviewed });
+  return { apply, contents, copy, drop, file, host, managed, root };
+}
+
+test('a fragment must still supply the package after the reviewed source file goes', async () => {
+  const { apply, contents, copy, drop, host, managed, root } = await reviewedWithHardLink();
+  const before = contents();
+  rmSync(copy);
+  symlinkSync(host.parts, join(root, 'alias'));
+  symlinkSync(`alias/${alone}`, join(root, 'next'));
+  symlinkSync('../next', copy);
+  const stopped = { kind: 'blocked', reason: expect.stringContaining('No other source supplies') };
+  expect(await drop(['tool'], managed)).toMatchObject(stopped);
+  expect(await apply()).toMatchObject(stopped);
+  expect(contents()).toEqual(before);
+});
+
+test('short relative links can reach a surviving hard link even when their combined text exceeds the path limit', async () => {
+  const { apply, copy, file, root } = await reviewedWithHardLink();
+  const segment = 'x'.repeat(180);
+  mkdirSync(join(root, segment));
+  linkSync(file, join(root, alone));
+  for (let i = 0; i < 25; i += 1) {
+    symlinkSync(`${segment}/../${i === 24 ? alone : i + 1}`, join(root, String(i)));
+  }
+  rmSync(copy);
+  symlinkSync('../0', copy);
+  expect(existsSync(copy)).toBe(true);
+  expect(await apply()).toMatchObject({ kind: 'applied', results: [{ outcome: 'verified' }] });
+  expect(existsSync(file)).toBe(false);
+  expect(existsSync(copy)).toBe(true);
+});
+
 test.each(['direct', 'symbolic', 'hard'])(
   'a %s link from the main list cannot replace a dropped source',
   async (kind) => {
@@ -1082,6 +1125,20 @@ test.each(['direct', 'symbolic', 'hard'])(
     expect([file, saved].map((path) => readFileSync(path, 'utf8'))).toEqual(before);
   },
 );
+
+test('an unrelated fragment that apt cannot follow does not block retirement', async () => {
+  const { drop, host, managed, reports } = await retirable();
+  symlinkSync('vendor.list', join(host.parts, 'vendor.list'));
+  reports[alone] = offer('1.0', signed);
+  reports['sources.list'] = offer('1.0', archive);
+  const due = await drop(['tool'], managed);
+  const reviewed = 'steps' in due ? due.steps : [];
+  expect(reviewed).toMatchObject([{ action: 'retire' }]);
+  expect(await drop(['tool'], managed, { reviewed })).toMatchObject({
+    kind: 'applied',
+    results: [{ outcome: 'verified' }],
+  });
+});
 
 test('an unrelated dangling main list works like an absent main list', async () => {
   const { host, root, retire } = await retirable();
@@ -1106,6 +1163,23 @@ test('a main list linked through a directory alias to a missing dropped file sti
   });
 });
 
+test.each(['/', '///'])(
+  'a dangling main list ending in %s still blocks an interrupted retirement',
+  async (suffix) => {
+    const { file, saved, host, root, retire } = await retirable();
+    const data = JSON.parse(readFileSync(saved, 'utf8'));
+    writeFileSync(saved, JSON.stringify({ ...data, retiring: 'mark' }));
+    rmSync(file);
+    const main = join(root, 'main.sources');
+    symlinkSync(file + suffix, main);
+    host.paths = async () => ({ main, parts: host.parts });
+    expect(await retire()).toMatchObject({
+      kind: 'blocked',
+      reason: expect.stringContaining('dropped source tools'),
+    });
+  },
+);
+
 test('a main list link loop leaves the source in place', async () => {
   const { host, root, retire } = await retirable();
   const main = join(root, 'main.list');
@@ -1115,6 +1189,21 @@ test('a main list link loop leaves the source in place', async () => {
     kind: 'blocked',
     reason: expect.stringContaining('Cannot verify'),
   });
+});
+
+test('a surviving fragment replaced by a symlink during the final supply check stops retirement', async () => {
+  const { apply, contents, copy, file, host } = await reviewedWithHardLink();
+  const before = contents();
+  let reads = 0;
+  host.lists = async () => {
+    if (++reads === 2) {
+      rmSync(copy);
+      symlinkSync(file, copy);
+    }
+    return 'complete';
+  };
+  expect(await apply()).toMatchObject({ kind: 'stale' });
+  expect(contents()).toEqual(before);
 });
 
 test('a changed main list during the final supply check stops retirement before marking it', async () => {

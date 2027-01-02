@@ -254,6 +254,62 @@ echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable m
   await must(
     `handspike-agent approve apt --bundle ${bundle} --action source --action install --action upgrade --action uninstall --action retire --task update`,
   );
+  // Only the hard link would survive retirement. Keep the spare below the usable priority.
+  const copy = '/etc/apt/sources.list.d/copy.sources';
+  await pin('*', 'release o=spare', 50);
+  await must(`ln ${file} ${copy}`);
+  const linked = await plan();
+  expect(linked.steps).toMatchObject([{ action: 'retire' }]);
+  expect(linked.planId).not.toBeNull();
+  await must(`mv ${copy} /srv/off/; ln -s handspike-tools.sources ${copy}`);
+  const unchanged = await trust();
+  expect(await applyPlan(w.state, 'apt', linked.planId!)).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringContaining('No other source supplies signed-tool:arm64'),
+  });
+  expect(await trust()).toEqual(unchanged);
+  await stays('signed-tool:arm64');
+  // Linux accepts directory names that cannot be represented as UTF-8. Exercise both a
+  // relative target under that directory and the raw bytes in a link target itself.
+  const directory = String.raw`raw=$(printf '/srv/dir-\377')`;
+  await must(`${directory}
+mkdir "$raw"
+ln -s "$raw" /srv/alias
+ln -s entry "$raw/relative"
+mv /srv/off/copy.sources "$raw/entry"
+mv ${copy} /srv/off/short.sources
+ln -s /srv/alias/relative ${copy}`);
+  const throughAlias = await plan();
+  expect(throughAlias.steps).toMatchObject([{ action: 'retire' }]);
+  expect(throughAlias.planId).not.toBeNull();
+  await must(`${directory}
+mv "$raw/entry" /srv/off/hard.sources
+ln -s ${file} "$raw/entry"
+test ${copy} -ef ${file}`);
+  expect(await applyPlan(w.state, 'apt', throughAlias.planId!)).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringContaining('No other source supplies signed-tool:arm64'),
+  });
+  expect(await trust()).toEqual(unchanged);
+  await must(`${directory}
+mv ${copy} /srv/off/relative.sources
+ln -s "$raw/entry" ${copy}
+test ${copy} -ef ${file}`);
+  await stays('signed-tool:arm64');
+  note(
+    'a non-UTF-8 directory preserves independent supply and cannot hide a link to the dropped file',
+  );
+  await unpin();
+  await leaves(supplied('spare'));
+  await must(`mv ${copy} /srv/off/alias.sources`);
+  note('a fragment pointing back to the dropped source cannot replace it at review or apply');
+
+  // The recipe account cannot follow this unrelated link. Root sees an empty list.
+  await must(`install -d -m 700 /srv/private
+touch /srv/private/vendor.list
+ln -s /srv/private/vendor.list /etc/apt/sources.list.d/private.list
+runuser -u builder -- test ! -e /etc/apt/sources.list.d/private.list
+runuser -u builder -- apt-cache policy signed-tool`);
   const reviewed = await leaves(supplied('spare'));
   expect(reviewed.planId).not.toBeNull();
   await configurePaths(node, `Dir::Etc::sourcelist "${file}";`);
@@ -278,6 +334,8 @@ echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable m
   expect(await database()).toBe(packages);
   expect(recorded()).toEqual(['signed-tool:arm64', 'source/spare']);
   expect(await must("apt-get indextargets --format '$(SOURCESENTRY)'")).not.toContain(file);
+  await must('mv /etc/apt/sources.list.d/private.list /srv/off/');
+  note('an unrelated fragment inaccessible to the recipe account did not block retirement');
   const policy = await must('apt-cache policy signed-tool');
   expect(policy).toContain(origin('spare'));
   expect(policy).not.toContain('any-version');
@@ -397,6 +455,14 @@ systemctl kill --kill-whom=all --signal=KILL 'handspike-privileged@*'; fsfreeze 
   expect(await must(`cat ${record}`)).toContain('"retiring"');
   expect(await database()).toBe(owned);
   expect(recorded()).toContain('source/tools');
+  await must(`ln -s ${file}/// /srv/dangling.sources`);
+  await configurePaths(node, 'Dir::Etc::sourcelist "/srv/dangling.sources";');
+  expect(await plan()).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('dropped source tools'),
+  });
+  await restorePaths(node);
+  note('a dangling main list with trailing slashes still blocks recovery');
   await leaves({ active: null, lists: 'none', packages: {}, pending: expect.any(String) });
   expect(await apply()).toMatchObject({
     outcome: 'verified',

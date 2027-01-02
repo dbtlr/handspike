@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   closeSync,
+  existsSync,
   fchmodSync,
   fsyncSync,
   lstatSync,
@@ -10,6 +11,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -18,7 +20,7 @@ import {
 } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { Step, TransactionResult } from '@handspike/api/recipe.js';
@@ -329,7 +331,13 @@ type Blocked = { blocked: string; steps?: Step[] };
  * packages, so a plan may only uninstall. `dropped` names them in the order of their retirements:
  * those without a record on the Hub first. Any `release` comes before every retirement.
  */
-type Due = { dropped: string[]; main: string; review?: Review; step: Step | null };
+type Due = {
+  dropped: string[];
+  files?: string[];
+  main: string;
+  review?: Review;
+  step: Step | null;
+};
 
 const unexpected =
   'Conflicting apt sources or unexpected file or record. Check ownership and restore the reviewed file before retrying.';
@@ -337,7 +345,7 @@ const unexpected =
 const unknownPaths =
   'Cannot verify apt source paths. Check that the recipe account can read apt configuration. Check Dir::Etc::sourcelist, Dir::Etc::sourceparts and their parent settings for apt-get and apt-cache.';
 
-function sameFile(info: BigIntStats, path: string) {
+function sameFile(info: BigIntStats, path: string | Buffer) {
   const other = statSync(path, { bigint: true, throwIfNoEntry: false });
   return other && info.dev === other.dev && info.ino === other.ino;
 }
@@ -351,19 +359,39 @@ function droppedMain(host: SourceHost, main: string, dropped: string[]) {
   if (info) {
     return dropped.find((name) => sameFile(info, destination(host, name)));
   }
-  // Only the final component can be missing from the managed directory. Follow relative links
-  // from their own parent and let the filesystem resolve directory links and '..'.
-  let path = main;
+  return droppedEntry(host, main, droppedNames(host, dropped));
+}
+
+function droppedNames(host: SourceHost, dropped: string[]) {
+  return new Map(dropped.map((name) => [basename(destination(host, name)), name]));
+}
+
+/** Retirement removes a directory entry. A hard link under another name survives it. */
+function droppedEntry(host: SourceHost, file: string, names: ReadonlyMap<string, string>) {
+  // Linux paths are bytes. Only the managed filename, which must be ASCII, needs decoding.
+  const slash = Buffer.from('/');
+  let path: Buffer = Buffer.from(file);
   for (let hops = 0; hops <= 40; hops += 1) {
-    if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      return sameFile(statSync(host.parts, { bigint: true }), dirname(path))
-        ? dropped.find((name) => basename(destination(host, name)) === basename(path))
-        : undefined;
+    // A dangling main list can name a missing file with trailing slashes. Ignore them
+    // for the comparison only, leaving the path for the filesystem unchanged.
+    let end = path.length;
+    while (end > 1 && path[end - 1] === slash[0]) {
+      end -= 1;
     }
-    const target = readlinkSync(path);
-    path = isAbsolute(target) ? target : `${dirname(path)}/${target}`;
+    const start = path.lastIndexOf(slash, end - 1) + 1;
+    const parent = path.subarray(0, start);
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      const match = names.get(path.toString('utf8', start, end));
+      return match && sameFile(statSync(host.parts, { bigint: true }), parent) ? match : undefined;
+    }
+    const target = readlinkSync(path, { encoding: 'buffer' });
+    // Resolve each parent so directory aliases and '..' work without growing the path.
+    path =
+      target[0] === slash[0]
+        ? target
+        : Buffer.concat([realpathSync.native(parent, { encoding: 'buffer' }), slash, target]);
   }
-  throw new Error('Cannot resolve the main list');
+  throw new Error('Cannot resolve the source file');
 }
 
 /** The main list stays in the remaining view. It must not lead back to a file being retired. */
@@ -452,10 +480,13 @@ export async function sources(
     if (!dropped.length) {
       return undefined;
     }
+    const names = droppedNames(host, dropped);
     const files = readdirSync(host.parts)
       .filter((name) => /\.(?:list|sources)$/u.test(name))
       .toSorted()
-      .map((name) => join(host.parts, name));
+      .map((name) => join(host.parts, name))
+      // Apt skips fragments it cannot stat, including links into a private directory.
+      .filter((file) => existsSync(file) && !droppedEntry(host, file, names));
     // Every refresh of a declared source is finished here, so all of their files can count.
     const result = await judge(reader, host, {
       dropped: dropped.map((name) => ({
@@ -469,7 +500,7 @@ export async function sources(
       main,
       managed,
     });
-    return 'blocked' in result ? result : { ...result, main };
+    return 'blocked' in result ? result : { ...result, files, main };
   } catch {
     return { blocked: unexpected };
   }
@@ -522,9 +553,20 @@ async function beforeWrite(reader: Reader, groups: Groups, managed: Prior) {
   if (!next || 'blocked' in next) {
     return next;
   }
-  const paths = await checkPaths(reader.repositories!, next.dropped);
+  const host = reader.repositories!;
+  const paths = await checkPaths(host, next.dropped);
   if ('blocked' in paths) {
     return paths;
+  }
+  try {
+    if (next.step?.action === 'retire') {
+      const names = droppedNames(host, next.dropped);
+      if (next.files?.some((file) => droppedEntry(host, file, names))) {
+        return undefined;
+      }
+    }
+  } catch {
+    return { blocked: unexpected };
   }
   return paths.main === next.main ? next : undefined;
 }
