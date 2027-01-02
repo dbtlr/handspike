@@ -455,6 +455,14 @@ systemctl kill --kill-whom=all --signal=KILL 'handspike-privileged@*'; fsfreeze 
   expect(await must(`cat ${record}`)).toContain('"retiring"');
   expect(await database()).toBe(owned);
   expect(recorded()).toContain('source/tools');
+  await must(`ln -s ${file}/// /srv/dangling.sources`);
+  await configurePaths(node, 'Dir::Etc::sourcelist "/srv/dangling.sources";');
+  expect(await plan()).toMatchObject({
+    planId: null,
+    reason: expect.stringContaining('dropped source tools'),
+  });
+  await restorePaths(node);
+  note('a dangling main list with trailing slashes still blocks recovery');
   await leaves({ active: null, lists: 'none', packages: {}, pending: expect.any(String) });
   expect(await apply()).toMatchObject({
     outcome: 'verified',

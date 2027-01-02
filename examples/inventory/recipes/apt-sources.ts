@@ -372,10 +372,16 @@ function droppedEntry(host: SourceHost, file: string, names: ReadonlyMap<string,
   const slash = Buffer.from('/');
   let path: Buffer = Buffer.from(file);
   for (let hops = 0; hops <= 40; hops += 1) {
-    const start = path.lastIndexOf(slash) + 1;
+    // A dangling main list can name a missing file with trailing slashes. Ignore them
+    // for the comparison only, leaving the path for the filesystem unchanged.
+    let end = path.length;
+    while (end > 1 && path[end - 1] === slash[0]) {
+      end -= 1;
+    }
+    const start = path.lastIndexOf(slash, end - 1) + 1;
     const parent = path.subarray(0, start);
     if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      const match = names.get(path.toString('utf8', start));
+      const match = names.get(path.toString('utf8', start, end));
       return match && sameFile(statSync(host.parts, { bigint: true }), parent) ? match : undefined;
     }
     const target = readlinkSync(path, { encoding: 'buffer' });

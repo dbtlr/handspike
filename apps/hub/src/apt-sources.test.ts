@@ -1163,6 +1163,23 @@ test('a main list linked through a directory alias to a missing dropped file sti
   });
 });
 
+test.each(['/', '///'])(
+  'a dangling main list ending in %s still blocks an interrupted retirement',
+  async (suffix) => {
+    const { file, saved, host, root, retire } = await retirable();
+    const data = JSON.parse(readFileSync(saved, 'utf8'));
+    writeFileSync(saved, JSON.stringify({ ...data, retiring: 'mark' }));
+    rmSync(file);
+    const main = join(root, 'main.sources');
+    symlinkSync(file + suffix, main);
+    host.paths = async () => ({ main, parts: host.parts });
+    expect(await retire()).toMatchObject({
+      kind: 'blocked',
+      reason: expect.stringContaining('dropped source tools'),
+    });
+  },
+);
+
 test('a main list link loop leaves the source in place', async () => {
   const { host, root, retire } = await retirable();
   const main = join(root, 'main.list');
