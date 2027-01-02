@@ -21,6 +21,20 @@ Give each selected source one name and one definition. Reserve the recipe's `han
 
 A plan with `--hand-back` still releases deselected packages even if a source is pending or deselected. It shows no source step and changes neither source files nor source records.
 
+## Check the source paths
+
+Before declaring a source, check where apt reads its sources on the Node. Handspike manages files only in `/etc/apt/sources.list.d`. If apt reads another directory, a file in the default directory could appear to supply a package even though apt ignores it.
+
+When a group declares a source or the Node or Hub still has a record of one, the recipe checks the source paths during planning and again before making changes. This includes the first addition, key changes, retirement, package changes and the `update` task. The check stops work on that Node with a reason if any of these conditions holds:
+
+- The directory for source files (`Dir::Etc::sourceparts`) is disabled or points elsewhere.
+- The recipe cannot establish the paths, or the settings for `apt-get` and `apt-cache` disagree with the common configuration. Check settings specific to each program as well as the defaults.
+- The main list (`Dir::Etc::sourcelist`) points to the file of a dropped source, including through a link. Otherwise a repository could count as its own replacement.
+
+An ordinary main list may be in another location. The usual layout with no main list file and just the directory of sources works too. Correct the conflicting setting on the Node and preview again. Handspike does not move files or change apt settings. Keep the settings and files stable throughout a review and apply.
+
+This check leaves inventory and package handback available. It does not apply to package-only work when no group declares a source and neither the Node nor the Hub has a source record.
+
 ## Read the plan and apply it
 
 1. Make `gpg` available on the Node to read public key fingerprints. Locally [approve the bundle](privileged.md#approve-a-bundle) with `--action source` in addition to the package actions. Only an approved privileged apply may change a source. Changing just the declaration or keys requires a new plan and leaves the code approval intact. Removing a source is the separate action `retire`. Add `--action retire` on Nodes where the recipe may also [retire a source](#replace-or-retire-a-source).

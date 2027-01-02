@@ -319,7 +319,7 @@ After a lost result, a step that installs or upgrades is done when dpkg lists th
 
 ### Why a plan is stopped
 
-First resolve any [source conflicts or unfinished refreshes](apt-sources.md), and any [dropped source that a selected or held package still needs](apt-sources.md#what-the-plan-shows). While a dropped source waits for its packages to go, a package plan [only uninstalls](apt-sources.md#what-the-plan-shows), and stops when apt would install or upgrade a package for that. A package preview shows the transaction and a reason when apt would:
+First resolve any [source path problems](apt-sources.md#check-the-source-paths), [source conflicts or unfinished refreshes](apt-sources.md), and any [dropped source that a selected or held package still needs](apt-sources.md#what-the-plan-shows). While a dropped source waits for its packages to go, a package plan [only uninstalls](apt-sources.md#what-the-plan-shows), and stops when apt would install or upgrade a package for that. A package preview shows the transaction and a reason when apt would:
 
 - downgrade, reinstall or remove an installed package that no group selects, except the `uninstall` of a managed package
 - upgrade an installed package that no group selects, unless it is [built from the same source](#packages-from-the-same-source) as a selected package that this plan upgrades
