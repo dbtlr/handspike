@@ -25,10 +25,10 @@ A plan with `--hand-back` still releases deselected packages even if a source is
 
 Before declaring a source, check where apt reads its sources on the Node. Handspike manages files only in `/etc/apt/sources.list.d`. If apt reads another directory, a file in the default directory could appear to supply a package even though apt ignores it.
 
-When a group declares a source or the Node or Hub still has a record of one, the recipe checks the source paths during planning and again before making changes. This includes the first addition, key changes, retirement, package changes and the `update` task. The check stops work on that Node with a reason if any of these conditions holds:
+When a group declares a source or the Node or Hub still has a record of one, the recipe checks the source paths during planning and again before making changes. This includes the first addition, key changes, retirement, release of a source record, package changes and the `update` task. The check stops work on that Node with a reason if any of these conditions holds:
 
-- The directory for source files (`Dir::Etc::sourceparts`) is disabled or points elsewhere.
-- The recipe cannot establish the paths, or the settings for `apt-get` and `apt-cache` disagree with the common configuration. Check settings specific to each program as well as the defaults.
+- The directory for source files (`Dir::Etc::sourceparts`) is disabled, points elsewhere or reaches `/etc/apt/sources.list.d` through a symbolic link. Apt reports the link name in that case, so the recipe cannot match the source files reliably.
+- The recipe cannot establish where apt reads its main list and source directory, or the effective locations for `apt-get` or `apt-cache` differ from the common configuration. This includes changes through `Dir` or `Dir::Etc`, including those under `Binary::apt-get` or `Binary::apt-cache`. Unrelated program settings do not affect this check.
 - The main list (`Dir::Etc::sourcelist`) points to the file of a dropped source, including through a link. Otherwise a repository could count as its own replacement.
 
 An ordinary main list may be in another location. The usual layout with no main list file and just the directory of sources works too. Correct the conflicting setting on the Node and preview again. Handspike does not move files or change apt settings. Keep the settings and files stable throughout a review and apply.
@@ -84,7 +84,7 @@ A declared source that needs a review or a refresh comes first, as before. Then 
 | No package needs a dropped source. | The privileged step `retire` for `source/<name>`, alone. |
 | Each dropped source that is left is needed only by managed packages that no group selects. | A package plan that only uninstalls. Those sources stay. |
 
-When several dropped sources fit the second or the third row, each plan takes one: first the sources that the Hub has no record of, then in the order of their names. When only dropped sources without a file on the Node are left, the check of the dropped sources reads no report of apt or dpkg.
+When several dropped sources fit the second or the third row, each plan takes one: first the sources that the Hub has no record of, then in the order of their names. When only dropped sources without a file on the Node are left, the recipe still checks the source paths but needs no package reports from apt or dpkg.
 
 A stopped plan changes nothing. The source, its keys and its record stay as they are. When packages stop the plan, it has one step without an action for each of them and for no other package. The reason of that step names the source and says why the package stops the plan: a group selects it, it is on hold, or the lists of the source are missing. The reason of the plan names the first source and the first packages with the number of the others, and gives the ways out in short:
 
