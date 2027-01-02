@@ -1061,6 +1061,33 @@ async function retirable(...others: (typeof tools)[]) {
 }
 const nowhere = { active: null, pending: null, verified: null };
 
+async function reviewedWithHardLink() {
+  const { drop, file, host, managed, reports, root, saved } = await retirable();
+  const copy = join(host.parts, 'copy.sources');
+  reports[alone] = offer('1.0', signed);
+  reports['sources.list copy.sources'] = offer('1.0', signed);
+  linkSync(file, copy);
+  const due = await drop(['tool'], managed);
+  const reviewed = 'steps' in due ? due.steps : [];
+  expect(reviewed).toMatchObject([{ action: 'retire' }]);
+  const contents = () => [file, saved].map((path) => readFileSync(path, 'utf8'));
+  const apply = () => drop(['tool'], managed, { reviewed });
+  return { apply, contents, copy, drop, file, host, managed, root };
+}
+
+test('a fragment must still supply the package after the reviewed source file goes', async () => {
+  const { apply, contents, copy, drop, host, managed, root } = await reviewedWithHardLink();
+  const before = contents();
+  rmSync(copy);
+  symlinkSync(host.parts, join(root, 'alias'));
+  symlinkSync(`alias/${alone}`, join(root, 'next'));
+  symlinkSync('../next', copy);
+  const stopped = { kind: 'blocked', reason: expect.stringContaining('No other source supplies') };
+  expect(await drop(['tool'], managed)).toMatchObject(stopped);
+  expect(await apply()).toMatchObject(stopped);
+  expect(contents()).toEqual(before);
+});
+
 test.each(['direct', 'symbolic', 'hard'])(
   'a %s link from the main list cannot replace a dropped source',
   async (kind) => {
@@ -1115,6 +1142,21 @@ test('a main list link loop leaves the source in place', async () => {
     kind: 'blocked',
     reason: expect.stringContaining('Cannot verify'),
   });
+});
+
+test('a surviving fragment replaced by a symlink during the final supply check stops retirement', async () => {
+  const { apply, contents, copy, file, host } = await reviewedWithHardLink();
+  const before = contents();
+  let reads = 0;
+  host.lists = async () => {
+    if (++reads === 2) {
+      rmSync(copy);
+      symlinkSync(file, copy);
+    }
+    return 'complete';
+  };
+  expect(await apply()).toMatchObject({ kind: 'stale' });
+  expect(contents()).toEqual(before);
 });
 
 test('a changed main list during the final supply check stops retirement before marking it', async () => {

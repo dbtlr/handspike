@@ -329,7 +329,13 @@ type Blocked = { blocked: string; steps?: Step[] };
  * packages, so a plan may only uninstall. `dropped` names them in the order of their retirements:
  * those without a record on the Hub first. Any `release` comes before every retirement.
  */
-type Due = { dropped: string[]; main: string; review?: Review; step: Step | null };
+type Due = {
+  dropped: string[];
+  files?: string[];
+  main: string;
+  review?: Review;
+  step: Step | null;
+};
 
 const unexpected =
   'Conflicting apt sources or unexpected file or record. Check ownership and restore the reviewed file before retrying.';
@@ -351,19 +357,24 @@ function droppedMain(host: SourceHost, main: string, dropped: string[]) {
   if (info) {
     return dropped.find((name) => sameFile(info, destination(host, name)));
   }
-  // Only the final component can be missing from the managed directory. Follow relative links
-  // from their own parent and let the filesystem resolve directory links and '..'.
-  let path = main;
+  return droppedEntry(host, main, dropped);
+}
+
+/** Retirement removes a directory entry. A hard link under another name survives it. */
+function droppedEntry(host: SourceHost, file: string, dropped: string[]) {
+  // Resolve relative links from their own parent. Leave directory links and '..' to the filesystem.
+  let path = file;
   for (let hops = 0; hops <= 40; hops += 1) {
     if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      return sameFile(statSync(host.parts, { bigint: true }), dirname(path))
-        ? dropped.find((name) => basename(destination(host, name)) === basename(path))
+      const match = dropped.find((name) => basename(destination(host, name)) === basename(path));
+      return match && sameFile(statSync(host.parts, { bigint: true }), dirname(path))
+        ? match
         : undefined;
     }
     const target = readlinkSync(path);
     path = isAbsolute(target) ? target : `${dirname(path)}/${target}`;
   }
-  throw new Error('Cannot resolve the main list');
+  throw new Error('Cannot resolve the source file');
 }
 
 /** The main list stays in the remaining view. It must not lead back to a file being retired. */
@@ -455,7 +466,8 @@ export async function sources(
     const files = readdirSync(host.parts)
       .filter((name) => /\.(?:list|sources)$/u.test(name))
       .toSorted()
-      .map((name) => join(host.parts, name));
+      .map((name) => join(host.parts, name))
+      .filter((file) => !droppedEntry(host, file, dropped));
     // Every refresh of a declared source is finished here, so all of their files can count.
     const result = await judge(reader, host, {
       dropped: dropped.map((name) => ({
@@ -469,7 +481,7 @@ export async function sources(
       main,
       managed,
     });
-    return 'blocked' in result ? result : { ...result, main };
+    return 'blocked' in result ? result : { ...result, files, main };
   } catch {
     return { blocked: unexpected };
   }
@@ -522,9 +534,20 @@ async function beforeWrite(reader: Reader, groups: Groups, managed: Prior) {
   if (!next || 'blocked' in next) {
     return next;
   }
-  const paths = await checkPaths(reader.repositories!, next.dropped);
+  const host = reader.repositories!;
+  const paths = await checkPaths(host, next.dropped);
   if ('blocked' in paths) {
     return paths;
+  }
+  try {
+    if (
+      next.step?.action === 'retire' &&
+      next.files?.some((file) => droppedEntry(host, file, next.dropped))
+    ) {
+      return undefined;
+    }
+  } catch {
+    return { blocked: unexpected };
   }
   return paths.main === next.main ? next : undefined;
 }

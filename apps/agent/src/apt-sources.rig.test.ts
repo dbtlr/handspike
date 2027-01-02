@@ -254,6 +254,26 @@ echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/rare.asc] ${uri}/rare stable m
   await must(
     `handspike-agent approve apt --bundle ${bundle} --action source --action install --action upgrade --action uninstall --action retire --task update`,
   );
+  // Only the hard link would survive retirement. Keep the spare below the usable priority.
+  const copy = '/etc/apt/sources.list.d/copy.sources';
+  await pin('*', 'release o=spare', 50);
+  await must(`ln ${file} ${copy}`);
+  const linked = await plan();
+  expect(linked.steps).toMatchObject([{ action: 'retire' }]);
+  expect(linked.planId).not.toBeNull();
+  await must(`mv ${copy} /srv/off/; ln -s handspike-tools.sources ${copy}`);
+  const unchanged = await trust();
+  expect(await applyPlan(w.state, 'apt', linked.planId!)).toMatchObject({
+    outcome: 'refused',
+    reason: expect.stringContaining('No other source supplies signed-tool:arm64'),
+  });
+  expect(await trust()).toEqual(unchanged);
+  await stays('signed-tool:arm64');
+  await unpin();
+  await leaves(supplied('spare'));
+  await must(`mv ${copy} /srv/off/alias.sources`);
+  note('a fragment pointing back to the dropped source cannot replace it at review or apply');
+
   const reviewed = await leaves(supplied('spare'));
   expect(reviewed.planId).not.toBeNull();
   await configurePaths(node, `Dir::Etc::sourcelist "${file}";`);
