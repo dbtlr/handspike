@@ -25,6 +25,7 @@ import {
 import type { Change } from './apt-simulation.js';
 import {
   sources as reviewSources,
+  sourcePathProblem,
   sourceState,
   applySource,
   confirmRetirement,
@@ -511,6 +512,7 @@ export function aptChanges(
       return transact<Managed[string]>(reader, runApt, {
         native,
         patience,
+        recheckPaths: async () => sourcePathProblem(reader, groups, context.managed),
         replan: async () => plan(reader, context),
         requested: ({ action, key }) => action === 'uninstall' || wanted.has(key),
         startWithin: startBefore - performance.now(),
