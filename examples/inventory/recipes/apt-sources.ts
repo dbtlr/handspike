@@ -11,6 +11,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -363,7 +364,7 @@ function droppedMain(host: SourceHost, main: string, dropped: string[]) {
 
 /** Retirement removes a directory entry. A hard link under another name survives it. */
 function droppedEntry(host: SourceHost, file: string, dropped: string[]) {
-  // Resolve relative links from their own parent. Leave directory links and '..' to the filesystem.
+  // Resolve each parent before the next hop so directory aliases and '..' work without growing the path.
   let path = file;
   for (let hops = 0; hops <= 40; hops += 1) {
     if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
@@ -373,7 +374,7 @@ function droppedEntry(host: SourceHost, file: string, dropped: string[]) {
         : undefined;
     }
     const target = readlinkSync(path);
-    path = isAbsolute(target) ? target : `${dirname(path)}/${target}`;
+    path = isAbsolute(target) ? target : `${realpathSync.native(dirname(path))}/${target}`;
   }
   throw new Error('Cannot resolve the source file');
 }

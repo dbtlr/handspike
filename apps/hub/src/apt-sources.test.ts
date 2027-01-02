@@ -1088,6 +1088,22 @@ test('a fragment must still supply the package after the reviewed source file go
   expect(contents()).toEqual(before);
 });
 
+test('short relative links can reach a surviving hard link even when their combined text exceeds the path limit', async () => {
+  const { apply, copy, file, root } = await reviewedWithHardLink();
+  const segment = 'x'.repeat(180);
+  mkdirSync(join(root, segment));
+  linkSync(file, join(root, alone));
+  for (let i = 0; i < 25; i += 1) {
+    symlinkSync(`${segment}/../${i === 24 ? alone : i + 1}`, join(root, String(i)));
+  }
+  rmSync(copy);
+  symlinkSync('../0', copy);
+  expect(existsSync(copy)).toBe(true);
+  expect(await apply()).toMatchObject({ kind: 'applied', results: [{ outcome: 'verified' }] });
+  expect(existsSync(file)).toBe(false);
+  expect(existsSync(copy)).toBe(true);
+});
+
 test.each(['direct', 'symbolic', 'hard'])(
   'a %s link from the main list cannot replace a dropped source',
   async (kind) => {
